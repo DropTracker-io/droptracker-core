@@ -1013,6 +1013,7 @@ class NotificationService:
         if scope is not None and "nonce" not in kwargs and not relayed:
             kwargs["nonce"] = scope.nonce_for(getattr(channel, "id", None))
             kwargs["enforce_nonce"] = True
+        self._rewind_uploads(kwargs.get("files"), kwargs.get("file"))
         started_ms = time.time() * 1000
         result = await channel.send(*args, **kwargs)
         if relayed:
@@ -1033,6 +1034,29 @@ class NotificationService:
                 description="send",
             )
         return result
+
+    @staticmethod
+    def _rewind_uploads(*uploads) -> None:
+        """Seek every in-memory upload back to its start before a send.
+
+        interactions reads an upload with a bare ``.read()`` and never rewinds
+        it, so an ``interactions.File`` wrapping a BytesIO (every B2-hosted
+        screenshot since 2026-08-30) is empty on its second use. An event
+        message sent to several channels (team channels, per-clan channels)
+        reuses one attachment, and every channel after the first got a 0-byte
+        image: "Image failed to load" (bug #265). Path-backed Files reopen on
+        each send and need nothing."""
+        for upload in uploads:
+            items = upload if isinstance(upload, (list, tuple)) else [upload]
+            for item in items:
+                stream = getattr(item, "file", item)
+                seek = getattr(stream, "seek", None)
+                if seek is None or getattr(stream, "closed", False):
+                    continue
+                try:
+                    seek(0)
+                except Exception:
+                    pass
 
     @staticmethod
     def _without_embed(args, kwargs):
