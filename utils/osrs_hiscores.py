@@ -58,17 +58,20 @@ MAIN_BOARD = BOARDS["normal"]
 USER_AGENT = os.getenv(
     "HISCORES_USER_AGENT",
     "DropTracker-HiscoresPoller/1.0 (+https://www.droptracker.io; OSRS clan stats tracker; "
-    "at most two requests a second, backs off on errors)")
+    "at most four requests a second, backs off on errors)")
 # Where the pace starts, and the fastest and slowest it may tune itself to.
 INTERVAL_MS = int(os.getenv("HISCORES_INTERVAL_MS", "2000"))
 # The floor is half the pace Wise Old Man's own code allows itself: its
 # update-player job is limited to one start per 250 ms with 8 running at once
 # (server/src/jobs/handlers/update-player.job.ts, read 2026-11-16), straight
 # to the same endpoint with no proxy in the repository. We are not WOM, and
-# Jagex may know them, so we stop at two a second and still listen.
-MIN_INTERVAL_MS = int(os.getenv("HISCORES_MIN_INTERVAL_MS", "500"))
+# Jagex may know them, so we stop short of that and still listen. It was
+# 500 ms until 2026-12-01: at that pace the poller ran flat out all day
+# (about 128,000 lookups) and still could not keep every player inside 24
+# hours (94.8%), with nothing to spare after an evening of hiscores errors.
+MIN_INTERVAL_MS = int(os.getenv("HISCORES_MIN_INTERVAL_MS", "300"))
 MAX_INTERVAL_MS = 15000
-DAILY_CAP = int(os.getenv("HISCORES_DAILY_CAP", "150000"))
+DAILY_CAP = int(os.getenv("HISCORES_DAILY_CAP", "260000"))
 REQUEST_TIMEOUT = float(os.getenv("HISCORES_TIMEOUT", "15"))
 # Consecutive failures before the breaker opens, and how long it stays open.
 BREAKER_FAILURES = 5
@@ -284,7 +287,9 @@ async def wait_for_slot(redis_conn, deadline: float) -> bool:
     while time.monotonic() < deadline:
         if take_slot(redis_conn):
             return True
-        await asyncio.sleep(0.2)
+        # Look again well inside one interval. A fixed 0.2 s made a 500 ms
+        # pace an effective 600 ms: a sixth of the allowed requests never sent.
+        await asyncio.sleep(max(0.02, min(0.2, current_interval(redis_conn) / 10000.0)))
     return False
 
 

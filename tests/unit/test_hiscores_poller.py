@@ -339,7 +339,9 @@ class TestStoringReadings:
     def test_an_impossible_jump_is_flagged_but_a_long_gap_is_not(self, s):
         _rec(s, {"attack": 1_000_000}, when=NOW)
         assert _rec(s, {"attack": 40_000_000}, when=NOW + timedelta(hours=2)) == store.FLAGGED
-        assert _rec(s, {"attack": 40_000_000}, when=NOW + timedelta(days=30)) == store.FLAGGED  # same reading
+        assert _rec(s, {"attack": 40_000_000}, when=NOW + timedelta(hours=20)) == store.FLAGGED  # same reading
+        # Still the same a month on: the hiscores were right, and it becomes the baseline.
+        assert _rec(s, {"attack": 40_000_000}, when=NOW + timedelta(days=30)) == store.WRITTEN
         assert _rec(s, {"attack": 41_000_000}, when=NOW + timedelta(days=31)) == store.WRITTEN
 
     def test_a_repeated_flagged_reading_is_not_stored_again(self, s):
@@ -663,9 +665,9 @@ class TestPace:
 
     def test_a_rising_failure_share_slows_down(self):
         r = self._started()
-        r.set(hiscores.INTERVAL_KEY, 600)
+        r.set(hiscores.INTERVAL_KEY, 360)
         self._hour(r, 950, 50, NOW + timedelta(hours=1))
-        assert hiscores.current_interval(r) == 900
+        assert hiscores.current_interval(r) == 540
 
     def test_failures_never_slow_past_half_speed(self):
         """2026-11-20: five hours of 502s took 500 ms to 5.7 s."""
@@ -680,7 +682,7 @@ class TestPace:
     def test_the_everyday_error_rate_does_not_hold_the_pace_down(self):
         """2026-11-21: about 1% of requests failing pinned a slowed pace for 14 hours."""
         r = self._started()
-        r.set(hiscores.INTERVAL_KEY, 1000)
+        r.set(hiscores.INTERVAL_KEY, hiscores.MIN_INTERVAL_MS * 2)
         self._hour(r, 3500, 35, NOW + timedelta(hours=1))
         self._hour(r, 3500, 35, NOW + timedelta(hours=2))
         assert hiscores.current_interval(r) == hiscores.MIN_INTERVAL_MS
@@ -1120,6 +1122,24 @@ class TestStuckPlayersHeal:
         assert store.values_at(s, 7, NOW + timedelta(days=2))["taken_at"] == NOW + timedelta(hours=27)
         # And from there on, readings are judged against the new baseline.
         assert _rec(s, {"attack": 900}, {"zulrah": 5}, when=NOW + timedelta(hours=30)) == store.WRITTEN
+
+    def test_a_player_who_stopped_playing_heals_too(self, s):
+        """An unchanged reading is not stored, so the run never reached three
+        rows: 28 players were stuck behind a flag on 2026-12-01."""
+        _rec(s, {"attack": 9000}, {"zulrah": 80}, when=NOW)
+        assert _rec(s, {"attack": 500}, {"zulrah": 3}, when=NOW + timedelta(hours=2)) == store.FLAGGED
+        assert _rec(s, {"attack": 500}, {"zulrah": 3}, when=NOW + timedelta(hours=26)) == store.FLAGGED
+        assert len(_rows(s)) == 2
+        assert _rec(s, {"attack": 500}, {"zulrah": 3}, when=NOW + timedelta(hours=51)) == store.WRITTEN
+        assert [r.flagged for r in _rows(s)] == [False, True, False]
+        assert store.values_at(s, 7, NOW + timedelta(days=3))["skills"]["attack"] == 500
+        assert _rec(s, {"attack": 500}, {"zulrah": 3}, when=NOW + timedelta(hours=60)) == store.UNCHANGED
+
+    def test_an_unchanged_reading_after_contradictions_does_not_heal(self, s):
+        _rec(s, {"attack": 9000}, when=NOW)
+        _rec(s, {"attack": 500}, when=NOW + timedelta(hours=2))
+        _rec(s, {"attack": 300}, when=NOW + timedelta(hours=14))
+        assert _rec(s, {"attack": 300}, when=NOW + timedelta(hours=80)) == store.FLAGGED
 
     def test_not_before_a_day_has_passed(self, s):
         _rec(s, {"attack": 9000}, when=NOW)

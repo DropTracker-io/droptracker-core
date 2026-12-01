@@ -371,6 +371,12 @@ def plausibility_problem(previous_skills: Mapping[str, int], previous_activities
 # another account) and becomes the baseline.
 FLAG_HEAL_READINGS = 3
 FLAG_HEAL_SECONDS = 24 * 3600
+# A player who stopped playing gives the same reading every time, and an
+# unchanged reading is not stored, so their run never reached three rows and
+# never healed (28 players were stuck this way on 2026-12-01). The hiscores
+# saying the same thing for this long, across at least a daily re-read, is
+# the same evidence.
+FLAG_HEAL_UNCHANGED_SECONDS = 48 * 3600
 
 
 def flagged_run_is_consistent(flagged_rows, skills: Mapping[str, int],
@@ -383,6 +389,22 @@ def flagged_run_is_consistent(flagged_rows, skills: Mapping[str, int],
         return False
     chain = [(decode_skills(r.skills), decode_activities(r.activities), r.taken_at) for r in flagged_rows]
     chain.append((dict(skills), dict(activities), now))
+    for (a_skills, a_acts, a_at), (b_skills, b_acts, b_at) in zip(chain, chain[1:]):
+        if plausibility_problem(a_skills, a_acts, a_at, b_skills, b_acts, b_at):
+            return False
+    return True
+
+
+def unchanged_flag_has_held(flagged_rows, now: datetime) -> bool:
+    """Whether the hiscores have repeated the newest flagged reading, unchanged,
+    for long enough to be believed. ``flagged_rows`` is every hiscores row since
+    the last trusted one, oldest first; the caller has already established that
+    the new reading equals the last of them."""
+    if not flagged_rows or not all(r.flagged for r in flagged_rows):
+        return False
+    if (now - flagged_rows[-1].taken_at).total_seconds() < FLAG_HEAL_UNCHANGED_SECONDS:
+        return False
+    chain = [(decode_skills(r.skills), decode_activities(r.activities), r.taken_at) for r in flagged_rows]
     for (a_skills, a_acts, a_at), (b_skills, b_acts, b_at) in zip(chain, chain[1:]):
         if plausibility_problem(a_skills, a_acts, a_at, b_skills, b_acts, b_at):
             return False
@@ -436,9 +458,20 @@ def record_hiscores_snapshot(db_session, player_id: int, skills: Mapping[str, in
     last = latest(PlayerStatSnapshot.source == SOURCE_HISCORES)
     same = (last is not None and decode_skills(last.skills) == skills
             and decode_activities(last.activities) == decode_activities(activities_json))
+    healed = False
     if same and last.flagged:
-        return FLAGGED
-    if same and not pinned:
+        trusted = latest(PlayerStatSnapshot.source == SOURCE_HISCORES,
+                         PlayerStatSnapshot.flagged.is_(False))
+        run_query = db_session.query(PlayerStatSnapshot).filter(
+            PlayerStatSnapshot.player_id == player_id,
+            PlayerStatSnapshot.source == SOURCE_HISCORES)
+        if trusted is not None:
+            run_query = run_query.filter(PlayerStatSnapshot.taken_at > trusted.taken_at)
+        run = run_query.order_by(PlayerStatSnapshot.taken_at.asc()).all()
+        if not unchanged_flag_has_held(run, now):
+            return FLAGGED
+        healed = True   # the same reading is written again, trusted this time
+    if same and not pinned and not healed:
         return UNCHANGED
     if last is not None and last.taken_at >= now:
         return UNCHANGED
