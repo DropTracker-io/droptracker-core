@@ -30,6 +30,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import relationship
@@ -40,6 +41,21 @@ from .base import Base
 # these; keep them tuples (ordered — the UI renders selects in this order).
 PROJECT_STATUSES = ("active", "completed", "archived")
 TASK_STATUSES = ("planned", "in_progress", "blocked", "done")
+
+# Inbox vocabularies (see DevInboxItem). ``INBOX_STATES`` is ordered by how
+# urgently the owner owes something; the UI and digest render in this order.
+INBOX_SOURCES = ("ticket", "thread")
+INBOX_KINDS = ("ticket", "bug", "suggestion")
+INBOX_STATES = (
+    "awaiting_reply",       # the reporter spoke last
+    "fixed_unannounced",    # a fix is on record but nobody told the reporter
+    "needs_decision",       # answered, but no fix, task or verdict on record
+    "in_progress",          # linked to a dev task that is not done yet
+    "waiting_on_reporter",  # open ticket, staff spoke last
+    "resolved",
+)
+INBOX_OPEN_STATES = INBOX_STATES[:-1]
+INBOX_RESOLUTIONS = ("done", "wontfix", "no_action")
 
 
 class DevProject(Base):
@@ -167,3 +183,60 @@ class DevNote(Base):
 
     project = relationship("DevProject", back_populates="notes")
     task = relationship("DevTask", back_populates="notes")
+
+
+class DevInboxItem(Base):
+    """A community report (support ticket, bug or suggestion thread) tracked
+    until the owner has both dealt with it and told the reporter.
+
+    The source rows stay where they are (``tickets`` / ``suggestions``); this
+    row holds the signals needed to answer "what do I still owe on this?" and
+    the ``state`` derived from them by ``services/dev_inbox.derive_state``.
+    ``(source, ref_id)`` points back at the source row: bugs and suggestions
+    share the ``suggestions`` id space, so both are ``source='thread'`` and
+    ``kind`` says which.
+
+    A thread auto-archiving on Discord does NOT resolve the item — that is the
+    point. It leaves only when a fix is announced, the owner gives a verdict
+    (``resolution``), or a ticket is closed by a person.
+    """
+
+    __tablename__ = "dev_inbox_items"
+    __table_args__ = (
+        UniqueConstraint("source", "ref_id", name="uix_dev_inbox_source_ref"),
+        Index("idx_dev_inbox_state", "state"),
+        Index("idx_dev_inbox_task", "task_id"),
+        {"extend_existing": True},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source = Column(String(12), nullable=False)  # ticket|thread
+    ref_id = Column(Integer, nullable=False)
+    kind = Column(String(12), nullable=False)  # ticket|bug|suggestion
+    title = Column(String(300), nullable=False)
+    reporter = Column(String(100), nullable=True)
+    state = Column(String(24), nullable=False, default="awaiting_reply")
+    # Owner verdict; overrides the derived state until the reporter speaks again.
+    resolution = Column(String(16), nullable=True)  # done|wontfix|no_action
+    resolution_note = Column(String(500), nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    # The dev task covering this report. Many reports may share one task.
+    task_id = Column(
+        Integer, ForeignKey("dev_tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    # Fix on record: commit sha(s) or a free-text pointer, and when it landed.
+    fix_ref = Column(String(200), nullable=True)
+    fixed_at = Column(DateTime, nullable=True)
+    # "No reply needed" stamp: reporter messages at or before this are settled.
+    acked_at = Column(DateTime, nullable=True)
+    opened_at = Column(DateTime, nullable=True)
+    last_reporter_at = Column(DateTime, nullable=True)
+    last_staff_at = Column(DateTime, nullable=True)
+    # Mirrors tickets.status != closed / suggestions.is_open. Informational.
+    source_open = Column(Boolean, nullable=False, default=True)
+    message_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    synced_at = Column(DateTime, nullable=True)
+
+    task = relationship("DevTask")

@@ -25,6 +25,12 @@ All endpoints are developer-or-superadmin:
   POST   /api/v1/admin/dev/projects/{id}/notes          -> Note   (task_id optional)
   PATCH  /api/v1/admin/dev/notes/{id}                   -> Note
   DELETE /api/v1/admin/dev/notes/{id}                   -> { ok }
+
+Inbox (community reports tracked until dealt with AND answered; the rules live
+in services/dev_inbox.py):
+  GET    /api/v1/admin/dev/inbox[?view=open|all]        -> { items, counts }
+  POST   /api/v1/admin/dev/inbox/{id}/action            -> InboxItem
+         body.action: ack | resolve | reopen | link | unlink | fixed | promote
 """
 from __future__ import annotations
 
@@ -34,8 +40,21 @@ from datetime import datetime
 from quart import Blueprint, jsonify
 from sqlalchemy import func
 
-from db import DevNote, DevProject, DevSubtask, DevTask, PROJECT_STATUSES, TASK_STATUSES
+from db import (
+    DevInboxItem,
+    DevNote,
+    DevProject,
+    DevSubtask,
+    DevTask,
+    INBOX_OPEN_STATES,
+    INBOX_RESOLUTIONS,
+    INBOX_STATES,
+    PROJECT_STATUSES,
+    TASK_STATUSES,
+)
 from web_api.common import abort_problem, db_session, private_no_store
+from quart import request
+
 from web_api.deps import assert_developer, current_user_id, json_body, load_user
 
 dev_tracker_bp = Blueprint("v1_dev_tracker", __name__)
@@ -236,6 +255,18 @@ def _apply_completion_stamp(row, fields: dict, done_value: str) -> None:
         row.completed_at = None
 
 
+def _inbox_rules():
+    """services/dev_inbox, imported lazily (``services`` is a stub package
+    under the unit-test conftest, so route modules never import it at load)."""
+    from services import dev_inbox
+
+    return dev_inbox
+
+
+def _refresh_task_reports(s, task_id: int) -> None:
+    _inbox_rules().refresh_task_items(s, task_id)
+
+
 def _audit(actor_user_id, action, target, before=None, after=None):
     try:
         from db import AuditLog
@@ -432,6 +463,10 @@ async def update_task(task_id: int):
             for k, v in fields.items():
                 setattr(t, k, v)
             _touch_project(s, t.project_id)
+            if "status" in fields:
+                # A task finishing (or reopening) changes what its linked
+                # reports still need: done -> "fixed, not announced".
+                _refresh_task_reports(s, task_id)
             s.commit()
             return _task(t)
 
@@ -603,3 +638,155 @@ async def delete_note(note_id: int):
 
     await asyncio.to_thread(_delete)
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# Inbox — community reports (tickets, bugs, suggestions)
+# ---------------------------------------------------------------------------
+
+INBOX_ACTIONS = ("ack", "resolve", "reopen", "link", "unlink", "fixed", "promote")
+
+
+def _inbox_item(item: DevInboxItem, task: DevTask | None, project_name: str | None) -> dict:
+    return {
+        "id": item.id,
+        "source": item.source,
+        "ref_id": item.ref_id,
+        "kind": item.kind,
+        "title": item.title,
+        "reporter": item.reporter,
+        "state": item.state,
+        "resolution": item.resolution,
+        "resolution_note": item.resolution_note,
+        "resolved_at": _iso(item.resolved_at),
+        "fix_ref": item.fix_ref,
+        "fixed_at": _iso(_inbox_rules().effective_fixed_at(item, task)),
+        "acked_at": _iso(item.acked_at),
+        "opened_at": _iso(item.opened_at),
+        "last_reporter_at": _iso(item.last_reporter_at),
+        "last_staff_at": _iso(item.last_staff_at),
+        "source_open": bool(item.source_open),
+        "message_count": item.message_count or 0,
+        "synced_at": _iso(item.synced_at),
+        "task": None if task is None else {
+            "id": task.id,
+            "title": task.title,
+            "status": task.status,
+            "project_id": task.project_id,
+            "project_name": project_name,
+        },
+    }
+
+
+def _inbox_rows(s, items: list) -> list[dict]:
+    """Serialize items with their tasks/projects in two queries, not 2N."""
+    task_ids = {i.task_id for i in items if i.task_id is not None}
+    tasks = {}
+    projects = {}
+    if task_ids:
+        tasks = {t.id: t for t in s.query(DevTask).filter(DevTask.id.in_(task_ids)).all()}
+        project_ids = {t.project_id for t in tasks.values()}
+        projects = dict(
+            s.query(DevProject.id, DevProject.name).filter(DevProject.id.in_(project_ids)).all()
+        )
+    out = []
+    for i in items:
+        task = tasks.get(i.task_id)
+        out.append(_inbox_item(i, task, projects.get(task.project_id) if task else None))
+    return out
+
+
+@dev_tracker_bp.get("/admin/dev/inbox")
+async def list_inbox():
+    actor = current_user_id()
+    view = (request.args.get("view") or "open").strip()
+
+    def _load():
+        with db_session() as s:
+            _require_developer(s, actor)
+            q = s.query(DevInboxItem)
+            if view != "all":
+                q = q.filter(DevInboxItem.state.in_(INBOX_OPEN_STATES))
+            # Longest-waiting first inside each state; the client groups.
+            items = q.order_by(DevInboxItem.last_reporter_at.asc(), DevInboxItem.id.asc()).limit(1000).all()
+            counts = {state: 0 for state in INBOX_STATES}
+            for state, n in (
+                s.query(DevInboxItem.state, func.count(DevInboxItem.id))
+                .group_by(DevInboxItem.state)
+                .all()
+            ):
+                if state in counts:
+                    counts[state] = n
+            last_sync = s.query(func.max(DevInboxItem.synced_at)).scalar()
+            return {"items": _inbox_rows(s, items), "counts": counts, "last_sync": _iso(last_sync)}
+
+    payload = await asyncio.to_thread(_load)
+    return private_no_store(jsonify(payload))
+
+
+@dev_tracker_bp.post("/admin/dev/inbox/<int:item_id>/action")
+async def inbox_action(item_id: int):
+    actor = current_user_id()
+    body = await json_body()
+    action = str(body.get("action") or "").strip()
+    if action not in INBOX_ACTIONS:
+        abort_problem(422, "Invalid action", f"Action must be one of: {', '.join(INBOX_ACTIONS)}.")
+
+    def _apply():
+        with db_session() as s:
+            dev_inbox = _inbox_rules()
+            author = _require_developer(s, actor)
+            item = _get_or_404(s, DevInboxItem, item_id, "Inbox item")
+            if action == "ack":
+                # "No reply needed": settles everything said so far.
+                item.acked_at = datetime.now()
+            elif action == "resolve":
+                resolution = str(body.get("resolution") or "").strip()
+                if resolution not in INBOX_RESOLUTIONS:
+                    abort_problem(
+                        422, "Invalid resolution",
+                        f"Resolution must be one of: {', '.join(INBOX_RESOLUTIONS)}.",
+                    )
+                note = _clean_str(body.get("note"), field="note", limit=500, required=False)
+                dev_inbox.resolve_item(item, resolution, note)
+            elif action == "reopen":
+                dev_inbox.reopen_item(item)
+            elif action == "link":
+                try:
+                    task_id = int(body.get("task_id"))
+                except (TypeError, ValueError):
+                    abort_problem(422, "Invalid task", "'task_id' must be an integer.")
+                _get_or_404(s, DevTask, task_id, "Task")
+                item.task_id = task_id
+            elif action == "unlink":
+                item.task_id = None
+            elif action == "fixed":
+                fix_ref = _clean_str(body.get("fix_ref"), field="fix_ref", limit=80, required=False)
+                dev_inbox.record_fix(item, fix_ref)
+            elif action == "promote":
+                try:
+                    project_id = int(body.get("project_id"))
+                except (TypeError, ValueError):
+                    abort_problem(422, "Invalid project", "'project_id' must be an integer.")
+                _get_or_404(s, DevProject, project_id, "Project")
+                title = _clean_str(body.get("title"), field="title", limit=300, required=False)
+                label = "Ticket" if item.kind == "ticket" else item.kind.capitalize()
+                task = DevTask(
+                    project_id=project_id,
+                    title=title or f"{label} #{item.ref_id}: {item.title}"[:300],
+                    body_md=f"From {item.kind} #{item.ref_id}"
+                            + (f" (reported by {item.reporter})" if item.reporter else "") + ".",
+                    status="planned",
+                    author=author,
+                )
+                s.add(task)
+                s.flush()
+                item.task_id = task.id
+                _touch_project(s, project_id)
+            dev_inbox.refresh_item(s, item)
+            s.commit()
+            return _inbox_rows(s, [item])[0]
+
+    payload = await asyncio.to_thread(_apply)
+    _audit(actor, f"devtracker.inbox.{action}", f"dev_inbox_items:{item_id}", after=payload["state"])
+    return private_no_store(jsonify(payload))

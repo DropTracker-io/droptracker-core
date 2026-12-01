@@ -24,6 +24,15 @@ Usage (always via the venv):
     ./venv/bin/python -m scripts.project_tracker edit-task <task_id> [--title T] [--body B]
     ./venv/bin/python -m scripts.project_tracker delete {project|task|subtask|note} <id> --yes
 
+Inbox (community reports: tickets, bugs, suggestions — tracked until they are
+dealt with AND the reporter has been told; rules in services/dev_inbox.py):
+    ./venv/bin/python -m scripts.project_tracker inbox [--all] [--state S] [--json]
+    ./venv/bin/python -m scripts.project_tracker inbox-fixed {bug|suggestion|ticket} <id> [--ref <sha>]
+    ./venv/bin/python -m scripts.project_tracker inbox-link {bug|suggestion|ticket} <id> <task_id>
+    ./venv/bin/python -m scripts.project_tracker inbox-resolve {bug|suggestion|ticket} <id> {done|wontfix|no_action} [--note N]
+``inbox-fixed`` is the one to run after shipping a fix for a report: the item
+moves to "fixed, not announced" until someone replies in its thread.
+
 ``<project>`` accepts a numeric id or a (case-insensitive, unambiguous) name
 fragment. ``--author`` defaults to "agent" — set it to something more useful
 (e.g. "claude:loot-sweep-session") when it helps the owner trace who wrote what.
@@ -40,7 +49,13 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db.models.base import session  # noqa: E402
+from services import dev_inbox  # noqa: E402
 from db.models.dev_tracker import (  # noqa: E402
+    INBOX_KINDS,
+    INBOX_OPEN_STATES,
+    INBOX_RESOLUTIONS,
+    INBOX_STATES,
+    DevInboxItem,
     PROJECT_STATUSES,
     TASK_STATUSES,
     DevNote,
@@ -288,8 +303,11 @@ def cmd_task_status(args) -> None:
     if args.note:
         t.completion_note = args.note
     touch_project(t.project_id)
+    moved = dev_inbox.refresh_task_items(session, t.id)
     session.commit()
     print(f"task t{t.id} → {t.status}")
+    if moved and t.status == "done":
+        print(f"  {moved} linked report(s) now need a 'this is fixed' reply — see `inbox`")
 
 
 def cmd_add_subtask(args) -> None:
@@ -360,6 +378,93 @@ def cmd_delete(args) -> None:
     session.delete(row)
     session.commit()
     print(f"deleted {label} #{args.id}")
+
+
+# ---------------------------------------------------------------------------
+# Inbox (community reports)
+# ---------------------------------------------------------------------------
+
+INBOX_STATE_LABELS = {
+    "awaiting_reply": "Awaiting your reply",
+    "fixed_unannounced": "Fixed, reporter not told",
+    "needs_decision": "Answered, nothing on record",
+    "in_progress": "In progress (linked task)",
+    "waiting_on_reporter": "Waiting on the reporter",
+    "resolved": "Resolved",
+}
+
+
+def inbox_dict(i: DevInboxItem) -> dict:
+    return {
+        "id": i.id, "kind": i.kind, "ref_id": i.ref_id, "title": i.title,
+        "reporter": i.reporter, "state": i.state, "resolution": i.resolution,
+        "task_id": i.task_id, "fix_ref": i.fix_ref, "fixed_at": _iso(i.fixed_at),
+        "opened_at": _iso(i.opened_at), "last_reporter_at": _iso(i.last_reporter_at),
+        "last_staff_at": _iso(i.last_staff_at), "source_open": bool(i.source_open),
+    }
+
+
+def inbox_item_or_fail(kind: str, ref_id: int) -> DevInboxItem:
+    item = dev_inbox.ensure_item(session, kind, ref_id)
+    if item is None:
+        fail(f"no {kind} #{ref_id}")
+    return item
+
+
+def cmd_inbox(args) -> None:
+    q = session.query(DevInboxItem)
+    if args.state:
+        if args.state not in INBOX_STATES:
+            fail(f"state must be one of: {', '.join(INBOX_STATES)}")
+        q = q.filter(DevInboxItem.state == args.state)
+    elif not args.all:
+        q = q.filter(DevInboxItem.state.in_(INBOX_OPEN_STATES))
+    items = q.order_by(DevInboxItem.last_reporter_at.asc(), DevInboxItem.id.asc()).all()
+
+    def human():
+        if not items:
+            print("inbox is empty")
+        for state in INBOX_STATES:
+            rows = [i for i in items if i.state == state]
+            if not rows:
+                continue
+            print(f"\n{INBOX_STATE_LABELS[state]} ({len(rows)})")
+            for i in rows:
+                since = i.last_reporter_at or i.opened_at
+                extra = "".join((
+                    f"  task t{i.task_id}" if i.task_id else "",
+                    f"  fix {i.fix_ref}" if i.fix_ref else "",
+                    f"  [{i.resolution}]" if i.resolution else "",
+                ))
+                print(f"  {i.kind:<10} #{i.ref_id:<5} {since:%m-%d}  {i.title[:70]}{extra}"
+                      if since else f"  {i.kind:<10} #{i.ref_id:<5}        {i.title[:70]}{extra}")
+
+    emit([inbox_dict(i) for i in items], args.json, human)
+
+
+def cmd_inbox_fixed(args) -> None:
+    item = inbox_item_or_fail(args.kind, args.ref_id)
+    dev_inbox.record_fix(item, args.ref)
+    state = dev_inbox.refresh_item(session, item)
+    session.commit()
+    print(f"{item.kind} #{item.ref_id}: fix recorded → {state}")
+
+
+def cmd_inbox_link(args) -> None:
+    item = inbox_item_or_fail(args.kind, args.ref_id)
+    t = get_or_fail(DevTask, args.task_id, "task")
+    item.task_id = t.id
+    state = dev_inbox.refresh_item(session, item)
+    session.commit()
+    print(f"{item.kind} #{item.ref_id} linked to task t{t.id} → {state}")
+
+
+def cmd_inbox_resolve(args) -> None:
+    item = inbox_item_or_fail(args.kind, args.ref_id)
+    dev_inbox.resolve_item(item, args.resolution, args.note)
+    state = dev_inbox.refresh_item(session, item)
+    session.commit()
+    print(f"{item.kind} #{item.ref_id}: {args.resolution} → {state}")
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +556,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", type=int)
     p.add_argument("--yes", action="store_true")
     p.set_defaults(fn=cmd_delete)
+
+    def report_args(p):
+        p.add_argument("kind", choices=INBOX_KINDS)
+        p.add_argument("ref_id", type=int, help="the #N of the ticket / bug / suggestion")
+
+    p = sub.add_parser("inbox", help="list community reports that still need something")
+    p.add_argument("--all", action="store_true", help="include resolved items")
+    p.add_argument("--state", help="only this state")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_inbox)
+
+    p = sub.add_parser("inbox-fixed", help="record that a fix for a report shipped")
+    report_args(p)
+    p.add_argument("--ref", help="commit sha or other pointer to the fix")
+    p.set_defaults(fn=cmd_inbox_fixed)
+
+    p = sub.add_parser("inbox-link", help="link a report to the dev task covering it")
+    report_args(p)
+    p.add_argument("task_id", type=int)
+    p.set_defaults(fn=cmd_inbox_link)
+
+    p = sub.add_parser("inbox-resolve", help="close a report with a verdict")
+    report_args(p)
+    p.add_argument("resolution", choices=INBOX_RESOLUTIONS)
+    p.add_argument("--note")
+    p.set_defaults(fn=cmd_inbox_resolve)
 
     return ap
 

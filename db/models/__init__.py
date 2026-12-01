@@ -106,7 +106,10 @@ from .seasonal_quest_completion import SeasonalQuestCompletionEntry
 from .drop_split import DropSplit
 from .web import GroupAdmin, GroupEventManager, Announcement, AuditLog, DiscordOutbox, DocsPage, SiteRedirect, Suggestion, SuggestionMessage, PopupNotice, PopupNoticeReceipt
 from .feedback import FeedbackRequest, FeedbackReceipt, FeedbackResponse
-from .dev_tracker import DevProject, DevTask, DevSubtask, DevNote, PROJECT_STATUSES, TASK_STATUSES
+from .dev_tracker import (
+    DevProject, DevTask, DevSubtask, DevNote, DevInboxItem, PROJECT_STATUSES, TASK_STATUSES,
+    INBOX_SOURCES, INBOX_KINDS, INBOX_STATES, INBOX_OPEN_STATES, INBOX_RESOLUTIONS,
+)
 from .file_transfer import (
     FileTransfer,
     FileTransferVersion,
@@ -420,6 +423,12 @@ __all__ = [
     "DevSubtask",
     "DevNote",
     "PROJECT_STATUSES",
+    "DevInboxItem",
+    "INBOX_SOURCES",
+    "INBOX_KINDS",
+    "INBOX_STATES",
+    "INBOX_OPEN_STATES",
+    "INBOX_RESOLUTIONS",
     "TASK_STATUSES",
     "FileTransfer",
     "FileTransferVersion",
