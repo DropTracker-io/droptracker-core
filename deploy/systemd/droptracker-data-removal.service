@@ -1,5 +1,6 @@
-# Erases approved data-removal requests once their 7-day grace period ends,
-# and deletes their private JSON exports 7 days after that.
+# Restores undone removals, erases approved requests once their 12-hour grace
+# period ends, and deletes their private JSON exports 7 days after the erase
+# (the end of the undo window).
 # Triggered by droptracker-data-removal.timer; do not enable the service itself.
 #
 # Runs as `user` because that owns static/assets/img/user-upload (screenshots

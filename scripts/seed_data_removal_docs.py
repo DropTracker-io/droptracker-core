@@ -68,12 +68,15 @@ players.
 
 - **Straight away:** a removed account is hidden from every leaderboard, board
   and search.
-- **For 7 days:** nothing is deleted yet. You can cancel from Settings (or the
-  group's Roles & access page), or ask in your ticket.
-- **After 7 days:** the data is erased: drops, personal bests, collection log,
-  combat achievements, pets, deaths, points, badges and screenshots.
-- **For 7 more days:** we keep a private backup in case the removal was a
-  mistake. Then it is deleted for good.
+- **For 12 hours:** nothing is deleted yet. You can cancel from Settings (or
+  the group's Roles & access page), or ask in your ticket.
+- **After 12 hours:** the data is erased: drops, personal bests, collection
+  log, combat achievements, pets, deaths, points, badges and screenshots.
+- **For 7 days after that:** we keep a private backup, so the removal can
+  still be undone: press **Cancel** in Settings or ask in your ticket, and
+  the data is restored within the hour. Screenshots and the edited Discord
+  messages can't be brought back. After 7 days the backup is deleted for
+  good and the removal is final.
 
 Some things are handled differently so other people aren't affected:
 

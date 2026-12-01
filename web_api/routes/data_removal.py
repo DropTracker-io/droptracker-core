@@ -5,7 +5,8 @@ is asking and translate ``RemovalError`` into problem responses.
 
 * ``GET  /me/data-removal``                   the caller's requests
 * ``POST /me/players/<id>/data-removal``      ask to erase one claimed account
-* ``POST /me/data-removal/<id>/cancel``       withdraw before the purge
+* ``POST /me/data-removal/<id>/cancel``       withdraw before the purge, or
+                                              undo it within 7 days after
 * ``GET  /groups/<id>/data-removal``          the group's open request (admins)
 * ``POST /groups/<id>/data-removal``          owner asks to erase the group
 """
@@ -90,9 +91,13 @@ async def cancel_request(request_id: int):
         if req.ticket_id:
             # add_system_message has its own session; record after commit.
             s.commit()
-            add_system_message(req.ticket_id,
-                               f"The requester cancelled the removal of **{req.subject_name}**. "
-                               "Nothing will be erased.")
+            if req.status == "restore_requested":
+                msg = (f"The requester asked to undo the removal of **{req.subject_name}**. "
+                       "The data will be restored within the hour.")
+            else:
+                msg = (f"The requester cancelled the removal of **{req.subject_name}**. "
+                       "Nothing will be erased.")
+            add_system_message(req.ticket_id, msg)
         return status_payload(req)
 
     return private_no_store(jsonify(await _run(_apply)))

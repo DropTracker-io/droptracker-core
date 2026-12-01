@@ -27,7 +27,8 @@ anon = _load("discord_anonymize_under_test", "services/discord_anonymize.py")
 _consts = types.ModuleType("db.models.data_removal")
 for k, v in dict(KIND_PLAYER="player", KIND_GROUP="group", AWAITING="awaiting_verification",
                  SCHEDULED="scheduled", COMPLETED="completed", CANCELLED="cancelled",
-                 REJECTED="rejected", FAILED="failed").items():
+                 REJECTED="rejected", FAILED="failed", RESTORE_REQUESTED="restore_requested",
+                 RESTORED="restored", RESTORE_FAILED="restore_failed").items():
     setattr(_consts, k, v)
 _consts.OPEN_STATUSES = ("awaiting_verification", "scheduled")
 _consts.DataRemovalRequest = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
@@ -166,7 +167,8 @@ def _req(**kw):
                 status="awaiting_verification", requested_by_user_id=0, prior_hidden=None,
                 ticket_id=494, verification_phrase="DropTracker removal 123456",
                 purge_after=None, created_at=datetime(2026, 10, 20), decided_at=None,
-                completed_at=None, decided_by_user_id=None)
+                completed_at=None, decided_by_user_id=None, export_path=None,
+                export_expires_at=None)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -178,7 +180,7 @@ class TestDecisions:
         now = datetime(2026, 10, 20, 12)
         dr.approve(s, 7, 99, now=now)
         assert req.status == "scheduled"
-        assert req.purge_after == now + timedelta(days=7)
+        assert req.purge_after == now + timedelta(hours=12)
         assert req.prior_hidden == 0
         assert any("SET hidden = 1" in sql for sql, _ in s.sql)
 
@@ -196,10 +198,34 @@ class TestDecisions:
         dr.cancel(_S(_req()), 7, 12345, staff=True)
 
     def test_completed_cannot_be_cancelled_or_reapproved(self):
+        # No export left (expired): the removal is final.
         for fn in (lambda s: dr.cancel(s, 7, 0), lambda s: dr.approve(s, 7, 1)):
             with pytest.raises(dr.RemovalError) as e:
                 fn(_S(_req(status="completed")))
             assert e.value.status == 409
+
+    def test_cancel_after_erase_queues_restore_within_window(self):
+        req = _req(status="completed", export_path="/x.jsonl.gz",
+                   export_expires_at=datetime.now() + timedelta(days=3))
+        s = _S(req)
+        dr.cancel(s, 7, 0)
+        assert req.status == "restore_requested"
+        assert not s.sql  # nothing touched until the job restores
+
+    def test_cancel_after_window_is_too_late(self):
+        req = _req(status="completed", export_path="/x.jsonl.gz",
+                   export_expires_at=datetime.now() - timedelta(minutes=1))
+        with pytest.raises(dr.RemovalError) as e:
+            dr.cancel(_S(req), 7, 0)
+        assert e.value.status == 409 and req.status == "completed"
+
+    def test_staff_can_undo_someone_elses(self):
+        req = _req(status="completed", export_path="/x.jsonl.gz",
+                   export_expires_at=datetime.now() + timedelta(days=1))
+        with pytest.raises(dr.RemovalError):
+            dr.cancel(_S(req), 7, 12345)
+        dr.cancel(_S(req), 7, 12345, staff=True)
+        assert req.status == "restore_requested"
 
 
 class TestRequests:
@@ -243,6 +269,21 @@ class TestStatusPayload:
         g = dr.status_payload(_req(kind="group", verification_phrase="x"))
         assert g["verification_phrase"] is None
 
+    def test_completed_is_undoable_until_export_expires(self):
+        until = datetime.now() + timedelta(days=6)
+        p = dr.status_payload(_req(status="completed", export_path="/x",
+                                   export_expires_at=until))
+        assert p["can_cancel"] and p["restorable_until"] == int(until.timestamp())
+        gone = dr.status_payload(_req(status="completed", export_path=None,
+                                      export_expires_at=until))
+        assert not gone["can_cancel"] and gone["restorable_until"] is None
+
+    def test_placeholder_read_from_erase_result(self):
+        req = _req(result='{"db": {"placeholder_player_id": 77, '
+                          '"reassign web_event_completions.player_id": 3, "delete drops.player_id": 9}}')
+        assert dr._placeholder_from_result(req) == (77, [("web_event_completions", "player_id")])
+        assert dr._placeholder_from_result(_req(result=None)) == (None, [])
+
 
 class TestTicketCard:
     def _mod(self):
@@ -265,4 +306,15 @@ class TestTicketCard:
         m = self._mod()
         text = m.decision_text({"subject_name": "Of Fury", "kind": "player",
                                 "purge_after": 1761000000}, "approve", "joel")
-        assert "<t:1761000000:F>" in text and "hidden" in text
+        assert "<t:1761000000:F>" in text and "hidden" in text and "undone" in text
+
+    def test_card_states_both_windows(self):
+        m = self._mod()
+        dumped = " ".join(m.card_text(dr.status_payload(_req()), []))
+        assert "12 hours" in dumped and "7 days" in dumped
+
+    def test_undo_text(self):
+        m = self._mod()
+        text = m.decision_text({"subject_name": "Of Fury", "kind": "player",
+                                "status": "restore_requested"}, "cancel", "joel")
+        assert "undo" in text and "restored" in text

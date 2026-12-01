@@ -11,15 +11,20 @@ The flow, the same for both kinds:
    the game chatbox and posts a screenshot of their whole client; a group's
    admins are added to the ticket and pinged to confirm. Staff then press
    Approve or Reject (``services/data_removal_discord.py``).
-3. **Grace** (``GRACE``): an approved request is ``scheduled``. A player is
-   hidden from every board at once; the request can still be cancelled (by
-   the requester on the site, or by staff), which puts everything back.
+3. **Grace** (``GRACE``, 12 hours): an approved request is ``scheduled``. A
+   player is hidden from every board at once; the request can still be
+   cancelled (by the requester on the site, or by staff), which puts
+   everything back.
 4. **Purge** (``scripts/process_data_removals.py``, hourly timer): the data is
    written to a private JSON export, the bot's Discord posts about a player
    are anonymized (not deleted, so clan channel history stays readable), and
    the rows are erased with ``db/player_erasure.py`` / ``scripts/purge_group``.
-5. **Export expiry** (``EXPORT_RETENTION``): the export exists only so a
-   mistake can be undone by hand; the same run deletes it after a week.
+5. **Undo** (``EXPORT_RETENTION``, 7 days): the same Cancel (site or ticket)
+   on a ``completed`` request asks for it back (``restore_requested``); the
+   next hourly run restores the rows from the export (``db/erasure_restore``)
+   and rebuilds the Redis totals. Screenshots, 3D models and the anonymized
+   Discord posts do not come back. After 7 days the export is deleted and
+   the removal is final.
 
 Nothing blocks the data from coming back: a still-running plugin or a
 tracked clan's WOM roster recreates the player (owner decision, 2026-10-20).
@@ -44,11 +49,16 @@ from db.models.data_removal import (
     KIND_PLAYER,
     OPEN_STATUSES,
     REJECTED,
+    RESTORE_FAILED,
+    RESTORE_REQUESTED,
+    RESTORED,
     SCHEDULED,
     DataRemovalRequest,
 )
 
-GRACE = timedelta(days=7)
+#: Approval -> erase. Short: the undo window below is the safety net.
+GRACE = timedelta(hours=12)
+#: Erase -> export deleted. The removal can be undone until then.
 EXPORT_RETENTION = timedelta(days=7)
 EXPORT_DIR = os.getenv(
     "DATA_REMOVAL_EXPORT_DIR", "/store/droptracker/disc/private/data_removal_exports"
@@ -96,9 +106,18 @@ def ticket_opening_text(kind: str, subject_name: str, phrase: str | None) -> str
     )
 
 
+def can_undo(req: DataRemovalRequest, now: datetime | None = None) -> bool:
+    """An erased request whose export still exists can be restored."""
+    return (req.status == COMPLETED and bool(getattr(req, "export_path", None))
+            and getattr(req, "export_expires_at", None) is not None
+            and req.export_expires_at > (now or datetime.now()))
+
+
 def status_payload(req: DataRemovalRequest) -> dict:
     def ts(d):
         return int(d.timestamp()) if d else None
+
+    undo = can_undo(req)
 
     return {
         "id": req.id,
@@ -112,7 +131,9 @@ def status_payload(req: DataRemovalRequest) -> dict:
         "created_at": ts(req.created_at),
         "decided_at": ts(req.decided_at),
         "completed_at": ts(req.completed_at),
-        "can_cancel": req.status in OPEN_STATUSES,
+        # Before the erase this cancels; after it, it undoes (restores).
+        "can_cancel": req.status in OPEN_STATUSES or undo,
+        "restorable_until": ts(req.export_expires_at) if undo else None,
     }
 
 
@@ -281,11 +302,21 @@ def reject(s, request_id: int, staff_user_id: int | None, now: datetime | None =
 
 
 def cancel(s, request_id: int, actor_user_id: int | None, *, staff: bool = False):
-    """The requester (or staff) withdraws before the purge. A scheduled
-    player's visibility goes back to what it was before approval."""
+    """The requester (or staff) withdraws. Before the purge a scheduled
+    player's visibility goes back to what it was before approval. After the
+    purge, while the export exists, it queues a restore instead
+    (``restore_requested``; the hourly job runs it, since only that account
+    can read the export)."""
     req = _get(s, request_id)
     if not staff and req.requested_by_user_id != actor_user_id:
         raise RemovalError(403, "Not your request", "Only the person who asked can cancel it.")
+    if req.status == COMPLETED:
+        if not can_undo(req):
+            raise RemovalError(409, "Too late",
+                               "The 7-day undo window has passed; the removal is final.")
+        req.status = RESTORE_REQUESTED
+        _audit(s, actor_user_id, None, "data_removal.restore_request", req)
+        return req
     if req.status not in OPEN_STATUSES:
         raise RemovalError(409, "Too late", f"This request is already {req.status}.")
     if req.status == SCHEDULED and req.kind == KIND_PLAYER and req.prior_hidden is not None:
@@ -337,7 +368,7 @@ def _write_export(path: str, fill) -> tuple[int, int]:
 def export_group_rows(s, group_id: int, write) -> int:
     """Every group-scoped row purge_group deletes, plus the rows of the
     group's own events (by event_id)."""
-    from scripts.purge_group import UNLINKED, _fk_tables
+    from scripts.purge_group import UNLINKED, _fk_tables, _gc_where, _grandchild_fks
 
     n = 0
 
@@ -359,6 +390,29 @@ def export_group_rows(s, group_id: int, write) -> int:
     for table, col, extra in UNLINKED:
         emit(table, s.execute(text(f"SELECT * FROM `{table}` WHERE `{col}` = :g {extra}"),
                               {"g": group_id}).all())
+    # Rows purge_group deletes beyond the plain group_id sweep.
+    fk_children = _fk_tables(s)
+    for gc, gc_col, child, ref_col, child_col in _grandchild_fks(s, fk_children):
+        emit(gc, s.execute(text(f"SELECT * FROM `{gc}` WHERE "
+                                + _gc_where(gc, gc_col, child, ref_col, child_col)),
+                           {"g": group_id}).all())
+    emit("group_admins", s.execute(text(
+        "SELECT * FROM group_admins WHERE owner_group_id = :g"), {"g": group_id}).all())
+    threads = s.execute(text(
+        "SELECT thread_id FROM group_notices WHERE group_id = :g AND thread_id IS NOT NULL"),
+        {"g": group_id}).scalars().all()
+    if threads:
+        from sqlalchemy import bindparam as _bp
+
+        for table in ("chat_threads", "chat_participants", "chat_messages", "chat_reads"):
+            col = "id" if table == "chat_threads" else "thread_id"
+            emit(table, s.execute(text(f"SELECT * FROM `{table}` WHERE `{col}` IN :ids")
+                                  .bindparams(_bp("ids", expanding=True)),
+                                  {"ids": list(threads)}).all())
+    emit("chat_participants", s.execute(text(
+        "SELECT * FROM chat_participants WHERE party_type = 'group' AND party_id = :g"),
+        {"g": group_id}).all())
+
     event_ids = s.execute(text("SELECT id FROM web_events WHERE group_id = :g"),
                           {"g": group_id}).scalars().all()
     if event_ids:
@@ -374,7 +428,41 @@ def export_group_rows(s, group_id: int, write) -> int:
             emit(table, s.execute(text(f"SELECT * FROM `{table}` WHERE event_id IN :ids")
                                   .bindparams(bindparam("ids", expanding=True)),
                                   {"ids": list(event_ids)}).all())
+        # Rows the event cascade deletes or unlinks that carry no event_id
+        # (team members by team, bingo completions by cell, templates'
+        # source_event_id): one FK level below the event's own rows.
+        parents = {"web_events": ("id", list(event_ids))}
+        for table in tables:
+            pk = _pk_of(s, table)
+            if pk:
+                ids = s.execute(text(f"SELECT `{pk}` FROM `{table}` WHERE event_id IN :ids")
+                                .bindparams(bindparam("ids", expanding=True)),
+                                {"ids": list(event_ids)}).scalars().all()
+                if ids:
+                    parents[table] = (pk, list(ids))
+        has_event_id = set(tables)
+        for ptable, (pk, ids) in sorted(parents.items()):
+            fks = s.execute(text(
+                "SELECT table_name, column_name FROM information_schema.key_column_usage "
+                "WHERE table_schema = DATABASE() AND referenced_table_name = :t "
+                "AND referenced_column_name = :c"), {"t": ptable, "c": pk}).all()
+            for ctable, ccol in sorted(set(fks)):
+                if ctable in has_event_id or ctable == ptable:
+                    continue
+                for i in range(0, len(ids), 1000):
+                    emit(ctable, s.execute(
+                        text(f"SELECT * FROM `{ctable}` WHERE `{ccol}` IN :ids")
+                        .bindparams(bindparam("ids", expanding=True)),
+                        {"ids": ids[i:i + 1000]}).all())
     return n
+
+
+def _pk_of(s, table: str) -> str | None:
+    rows = s.execute(text(
+        "SELECT column_name FROM information_schema.key_column_usage "
+        "WHERE table_schema = DATABASE() AND table_name = :t AND constraint_name = 'PRIMARY'"
+    ), {"t": table}).scalars().all()
+    return rows[0] if len(rows) == 1 else None
 
 
 def run_player(s, req: DataRemovalRequest, *, apply: bool, bot_token: str | None) -> dict:
@@ -429,8 +517,36 @@ def run_group(s, req: DataRemovalRequest, *, apply: bool) -> dict:
     if not pg.purge_db(req.subject_id, name, apply=True):
         raise RuntimeError("purge_group refused (see its output)")
     pg.purge_redis(req.subject_id, apply=True)
+    icons = _save_group_icons(req)
     pg.purge_files(req.subject_id, apply=True)
-    return {"exported_rows": rows, "group": name}
+    return {"exported_rows": rows, "group": name, "saved_icons": icons}
+
+
+def _icon_dir() -> str:
+    from scripts.purge_group import ICON_DIR
+
+    return ICON_DIR
+
+
+def _saved_files_dir(req: DataRemovalRequest) -> str:
+    return os.path.join(EXPORT_DIR, f"{req.id}-files")
+
+
+def _save_group_icons(req: DataRemovalRequest) -> list[str]:
+    """Keep the uploaded icon beside the export so an undo can put it back
+    (the lootboard asset tree is regenerated, so it is not kept)."""
+    import shutil
+
+    src = _icon_dir()
+    names = [n for n in os.listdir(src) if n.startswith(f"{req.subject_id}-")] \
+        if os.path.isdir(src) else []
+    if not names:
+        return []
+    dst = _saved_files_dir(req)
+    os.makedirs(dst, mode=0o700, exist_ok=True)
+    for n in names:
+        shutil.copy2(os.path.join(src, n), os.path.join(dst, n))
+    return names
 
 
 def run_due(s, *, apply: bool, bot_token: str | None = None,
@@ -452,8 +568,9 @@ def run_due(s, *, apply: bool, bot_token: str | None = None,
                 if req.ticket_id:
                     add_system_message(req.ticket_id, (
                         f"The data for **{req.subject_name}** has been removed. "
-                        "A private backup is kept for 7 days in case of a mistake, "
-                        "then deleted for good."))
+                        "A private backup is kept for 7 days: until then the removal "
+                        "can be undone from the website (Cancel) or by staff. After "
+                        "that the backup is deleted and the removal is final."))
         except Exception as e:
             s.rollback()
             result = {"error": f"{type(e).__name__}: {e}"}
@@ -466,9 +583,14 @@ def run_due(s, *, apply: bool, bot_token: str | None = None,
 
 
 def expire_exports(s, *, apply: bool, now: datetime | None = None) -> list[str]:
+    """Delete exports past their retention. A restore that is queued (or
+    failed and needs staff) keeps its export: it is the only copy."""
+    import shutil
+
     now = now or datetime.now()
     rows = (s.query(DataRemovalRequest)
             .filter(DataRemovalRequest.export_path.isnot(None),
+                    DataRemovalRequest.status.notin_((RESTORE_REQUESTED, RESTORE_FAILED)),
                     DataRemovalRequest.export_expires_at <= now).all())
     gone = []
     for req in rows:
@@ -478,7 +600,177 @@ def expire_exports(s, *, apply: bool, now: datetime | None = None) -> list[str]:
                 os.unlink(req.export_path)
             except FileNotFoundError:
                 pass
+            shutil.rmtree(_saved_files_dir(req), ignore_errors=True)
             req.export_path = None
     if apply:
         s.commit()
     return gone
+
+
+# --------------------------------------------------------------------------- #
+# Undo (run by scripts/process_data_removals.py, before expiry)
+# --------------------------------------------------------------------------- #
+def restore_requested(s) -> list[DataRemovalRequest]:
+    return (s.query(DataRemovalRequest)
+            .filter(DataRemovalRequest.status == RESTORE_REQUESTED)
+            .order_by(DataRemovalRequest.id).all())
+
+
+def _placeholder_from_result(req: DataRemovalRequest) -> tuple[int | None, list[tuple[str, str]]]:
+    """The placeholder player an erase moved event rows to, and the
+    (table, column) pairs it moved. Read from the erase's result JSON."""
+    try:
+        res = json.loads(req.result or "{}")
+    except ValueError:
+        return None, []
+    db = res.get("db") or {}
+    moved = []
+    for key in db:
+        if key.startswith("reassign "):
+            table, _, col = key[len("reassign "):].partition(".")
+            moved.append((table, col))
+    return db.get("placeholder_player_id"), moved
+
+
+def _drop_placeholder(s, req: DataRemovalRequest) -> str | None:
+    """Delete the erase's placeholder player once nothing points at it."""
+    ph, moved = _placeholder_from_result(req)
+    if not ph:
+        return None
+    for table, col in moved:
+        left = s.execute(text(f"SELECT COUNT(*) FROM `{table}` WHERE `{col}` = :p"),
+                         {"p": ph}).scalar()
+        if left:
+            return f"kept placeholder {ph}: {table}.{col} still has {left} rows"
+    try:
+        with s.begin_nested():
+            s.execute(text("DELETE FROM players WHERE player_id = :p AND hidden = 1 "
+                           "AND player_name LIKE 'Removed player #%'"), {"p": ph})
+    except Exception as e:  # a reference we do not know about: keep it, it is hidden
+        return f"kept placeholder {ph}: {type(e).__name__}"
+    return f"deleted placeholder {ph}"
+
+
+def _restore_conflicts(s, req: DataRemovalRequest) -> list[str]:
+    """Rows created since the erase that would collide with the restore."""
+    from db import erasure_restore as er
+
+    out = []
+    if req.kind == KIND_PLAYER:
+        want = next((row for table, _a, row in er.read_export(req.export_path)
+                     if table == "players"), None)
+        if want is None:
+            return ["export has no players row"]
+        clash = s.execute(text(
+            "SELECT player_id, player_name FROM players WHERE player_id <> :p AND ("
+            " (wom_id IS NOT NULL AND wom_id = :w) OR"
+            " (account_hash IS NOT NULL AND account_hash = :h))"
+        ), {"p": want["player_id"], "w": want.get("wom_id"),
+            "h": want.get("account_hash")}).all()
+        out += [f"player {r.player_id} ({r.player_name}) was created since with the same "
+                "WOM id / account hash; merge or remove it first" for r in clash]
+    return out
+
+
+def run_restore(s, req: DataRemovalRequest, *, apply: bool) -> dict:
+    from db import erasure_restore as er
+
+    if not req.export_path or not os.path.exists(req.export_path):
+        raise RuntimeError("the export is gone; nothing to restore from")
+    conflicts = _restore_conflicts(s, req)
+    if conflicts:
+        raise RuntimeError("; ".join(conflicts))
+    stats = er.restore_rows(s, er.read_export(req.export_path), apply=apply)
+    summary = er.summarize(stats)
+    if not apply:
+        return {"would": summary}
+
+    notes = []
+    if req.kind == KIND_PLAYER:
+        s.execute(text("UPDATE players SET hidden = :h WHERE player_id = :p"),
+                  {"h": int(bool(req.prior_hidden)), "p": req.subject_id})
+        note = _drop_placeholder(s, req)
+        if note:
+            notes.append(note)
+        member_ids = [req.subject_id]
+    else:
+        member_ids = s.execute(text(
+            "SELECT DISTINCT player_id FROM user_group_association "
+            "WHERE group_id = :g AND player_id IS NOT NULL"), {"g": req.subject_id}
+        ).scalars().all()
+    s.commit()
+
+    if req.kind == KIND_GROUP:
+        notes.append(f"icons restored: {_restore_group_icons(req)}")
+    rebuilt = 0
+    try:
+        from services.redis_updates import force_update_player
+
+        for pid in member_ids:
+            try:
+                if force_update_player(pid, s):
+                    rebuilt += 1
+            except Exception as e:
+                notes.append(f"redis rebuild {pid}: {type(e).__name__}: {e}")
+    except Exception as e:
+        notes.append(f"redis rebuild skipped: {type(e).__name__}: {e}")
+    return {"restored": summary, "redis_players_rebuilt": rebuilt, "notes": notes}
+
+
+def _restore_group_icons(req: DataRemovalRequest) -> int:
+    import shutil
+
+    src = _saved_files_dir(req)
+    if not os.path.isdir(src):
+        return 0
+    n = 0
+    for name in os.listdir(src):
+        dst = os.path.join(_icon_dir(), name)
+        shutil.copy2(os.path.join(src, name), dst)
+        try:
+            os.chmod(dst, 0o666)  # webapi (debian) replaces icons; see cross-user writes
+        except OSError:
+            pass
+        n += 1
+    return n
+
+
+def run_restores(s, *, apply: bool) -> list[dict]:
+    from services.ticket_transcripts import add_system_message
+
+    out = []
+    for req in restore_requested(s):
+        try:
+            result = run_restore(s, req, apply=apply)
+            if apply:
+                req.status = RESTORED
+                req.result = json.dumps({"erase": _safe_json(req.result), "restore": result},
+                                        default=str)[:60000]
+                s.commit()
+                if req.ticket_id:
+                    add_system_message(req.ticket_id, (
+                        f"The removal of **{req.subject_name}** has been undone and the data "
+                        "restored. Screenshots and the edited Discord posts could not be "
+                        "brought back."))
+        except Exception as e:
+            s.rollback()
+            result = {"error": f"{type(e).__name__}: {e}"}
+            if apply:
+                req.status = RESTORE_FAILED
+                req.result = json.dumps({"erase": _safe_json(req.result), "restore": result},
+                                        default=str)[:60000]
+                s.commit()
+                if req.ticket_id:
+                    add_system_message(req.ticket_id, (
+                        f"Undoing the removal of **{req.subject_name}** failed; staff will "
+                        "look at it. The backup is kept until they do."))
+        out.append({"id": req.id, "kind": req.kind, "subject": req.subject_name,
+                    "restore": True, **result})
+    return out
+
+
+def _safe_json(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return raw

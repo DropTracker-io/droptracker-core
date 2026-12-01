@@ -5754,13 +5754,19 @@ def _cascade_delete_event(s, ev: Event) -> None:
     # tiles first; rules also hang off the tasks deleted below.
     if (getattr(ev, "kind", None) or "standard") == "conquest":
         from db.models import (ConquestBattle, ConquestEdge, ConquestHold,
-                               ConquestMap, ConquestRegion, ConquestRule,
-                               ConquestTile, ConquestTroops)
-        for model in (ConquestBattle, ConquestHold, ConquestTroops, ConquestEdge,
-                      ConquestRule, ConquestTile, ConquestRegion, ConquestMap):
+                               ConquestHotZone, ConquestMap, ConquestRegion,
+                               ConquestRule, ConquestTeamState, ConquestTile,
+                               ConquestTroops)
+        for model in (ConquestBattle, ConquestHold, ConquestTroops, ConquestHotZone,
+                      ConquestTeamState, ConquestEdge, ConquestRule, ConquestTile,
+                      ConquestRegion, ConquestMap):
             _wipe(model, model.event_id == event_id)
 
-    # Points / progress / completion ledger + prize-pot ledger (web52a).
+    # Points / progress / completion ledger + prize-pot ledger (web52a), and
+    # per-player kill effort (its team_id FK blocked team deletion: a group
+    # removal failed on it, request 4).
+    from db.models import EventEffort, EventGuest, EventWindow
+    _wipe(EventEffort, EventEffort.event_id == event_id)
     _wipe(EventPlayerPoints, EventPlayerPoints.event_id == event_id)
     _wipe(EventProgress, EventProgress.event_id == event_id)
     _wipe(EventCompletion, EventCompletion.event_id == event_id)
@@ -5791,6 +5797,8 @@ def _cascade_delete_event(s, ev: Event) -> None:
     # the channel/event teardown the caller already queued; these rows only
     # exist so the bot could find them, and their FK would block the delete.
     _wipe(EventSignupMessage, EventSignupMessage.event_id == event_id)
+    _wipe(EventGuest, EventGuest.event_id == event_id)
+    _wipe(EventWindow, EventWindow.event_id == event_id)
     if team_ids:
         _wipe(EventTeamMember, EventTeamMember.team_id.in_(team_ids))
 

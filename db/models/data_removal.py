@@ -2,15 +2,18 @@
 
 Both kinds go the same way. Someone asks on the site (typing the name to
 confirm), which opens a support ticket; staff verify ownership in that ticket
-and approve it; the data is then erased after a grace period during which the
-request can still be cancelled. See ``services/data_removal.py``.
+and approve it; the data is then erased 12 hours later (``purge_after``).
+Until then the request can be cancelled; for 7 days after the erase it can
+still be undone, which restores the data from the private export. See
+``services/data_removal.py``.
 
 Status flow::
 
     awaiting_verification --approve--> scheduled --(purge_after)--> completed
-            |                              |
-            +--reject/cancel--> rejected / cancelled <--cancel--+
-                                           scheduled --error--> failed
+            |                              |                           |
+            +--reject/cancel--> rejected / cancelled <--cancel--+      | undo (7 days)
+                                           scheduled --error--> failed  v
+                                 restored / restore_failed <-- restore_requested
 
 The row outlives the data on purpose: it is the record that a removal was
 asked for, by whom, approved by whom and when it ran. It holds names and ids,
@@ -29,6 +32,11 @@ COMPLETED = "completed"
 CANCELLED = "cancelled"
 REJECTED = "rejected"
 FAILED = "failed"
+# Undo after the erase: requested on the site or by staff, run by the hourly
+# job (which owns the export), then restored or restore_failed.
+RESTORE_REQUESTED = "restore_requested"
+RESTORED = "restored"
+RESTORE_FAILED = "restore_failed"
 
 OPEN_STATUSES = (AWAITING, SCHEDULED)
 

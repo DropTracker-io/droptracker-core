@@ -53,10 +53,10 @@ def card_text(req: dict, mentions: list[str]) -> tuple[str, str, str]:
             "confirm, or to object. Staff will not approve until the group's leaders agree."
         )
     what = (
-        "**What happens next:** once staff approve, removal is scheduled for **7 days** "
-        "later. During that time it can still be cancelled from the website or by staff. "
-        "Then the data is erased, and a private backup is kept for another 7 days in case "
-        "of a mistake before it is deleted for good."
+        "**What happens next:** once staff approve, the data is erased **12 hours** later; "
+        "until then the request can be cancelled from the website or by staff. A private "
+        "backup is kept for **7 days** after the erase: until then the removal can still "
+        "be undone the same way (Cancel). After that the backup is deleted for good."
     )
     if req["kind"] == "player":
         what += (" The account is hidden from every board as soon as removal is approved, "
@@ -87,7 +87,7 @@ def build_card(req: dict, mentions: list[str]):
                        custom_id=f"{PREFIX}approve:{req['id']}"),
                 Button(label="Reject", style=ButtonStyle.SECONDARY,
                        custom_id=f"{PREFIX}reject:{req['id']}"),
-                Button(label="Cancel request", style=ButtonStyle.SECONDARY,
+                Button(label="Cancel / undo", style=ButtonStyle.SECONDARY,
                        custom_id=f"{PREFIX}cancel:{req['id']}"),
             ),
             accent_color=_ACCENT,
@@ -168,9 +168,13 @@ def decision_text(req: dict, action: str, by: str) -> str:
         when = f"<t:{req['purge_after']}:F> (<t:{req['purge_after']}:R>)"
         extra = (" The account is now hidden from all boards." if req["kind"] == "player" else "")
         return (f"✅ Removal of **{req['subject_name']}** approved by {by}. "
-                f"The data will be erased {when}.{extra} It can still be cancelled until then.")
+                f"The data will be erased {when}.{extra} It can still be cancelled until "
+                "then, and undone for 7 days after.")
     if action == "reject":
         return f"Removal of **{req['subject_name']}** was rejected by {by}. Nothing was changed."
+    if req.get("status") == "restore_requested":
+        return (f"↩️ {by} asked to undo the removal of **{req['subject_name']}**. The data "
+                "will be restored within the hour.")
     return f"Removal of **{req['subject_name']}** was cancelled by {by}. Nothing will be erased."
 
 
