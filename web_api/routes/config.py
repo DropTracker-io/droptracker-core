@@ -603,3 +603,68 @@ async def get_group_pb_bosses(group_id: int):
 
     names, cached = await asyncio.to_thread(pb_boss_names)
     return private_no_store(jsonify({"bosses": names, "cached": cached}))
+
+
+def load_starting_values() -> dict:
+    """What a brand-new group starts with, per registry key, typed.
+
+    New groups are created as a copy of the template group's rows
+    (``db/group_creation.py::_clone_group_configurations``), and those rows
+    differ from the registry defaults on several keys (a new group starts at a
+    1,000 gp minimum, not the registry's 2.5M). The registry default only
+    describes a key with no row. So "changed from default" on the settings page
+    has to compare against this, not against ``field["default"]``.
+
+    Secrets, bot-managed message ids and the group's own name are left out:
+    none of them has a meaningful starting value.
+    """
+    from db.group_creation import TEMPLATE_GROUP_ID
+    from db.models.group import Group as _Group
+
+    with db_session() as s:
+        rows = (
+            s.query(GroupConfiguration)
+            .filter(GroupConfiguration.group_id == TEMPLATE_GROUP_ID)
+            .order_by(GroupConfiguration.id)
+            .all()
+        )
+        stored: dict = {}
+        for r in rows:
+            # Duplicate (group_id, config_key) rows exist; the lowest id is the
+            # one every reader's .first() sees.
+            stored.setdefault(r.config_key, _effective_stored_value(r))
+
+    # groups.description's own default, which is what a new group shows.
+    import inspect
+
+    desc = inspect.signature(_Group.__init__).parameters.get("description")
+    stored[GROUP_DESCRIPTION_CONFIG_KEY] = (
+        desc.default if desc is not None and isinstance(desc.default, str) else ""
+    )
+
+    out = {}
+    for key in all_config_keys():
+        if key in SENSITIVE_KEYS or key in MANAGED_KEYS or key == GROUP_NAME_CONFIG_KEY:
+            continue
+        field = get_config_field(key)
+        if field is None:
+            continue
+        out[key] = coerce_from_storage(field, stored.get(key))
+    return out
+
+
+@config_bp.get("/groups/<int:group_id>/config/starting-values")
+async def get_group_config_starting_values(group_id: int):
+    """GET /groups/{id}/config/starting-values (session + group admin): the
+    value a new group starts with for each key (see load_starting_values).
+    Group-scoped only for the admin check; the answer is the same for all."""
+    user_id = current_user_id()
+
+    def _authorize():
+        with db_session() as s:
+            user = load_user(s, user_id)
+            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+
+    await asyncio.to_thread(_authorize)
+    payload = await asyncio.to_thread(load_starting_values)
+    return private_no_store(jsonify(payload))
