@@ -1001,6 +1001,9 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
             field("Player", f"`{player}`")
         if team:
             field("Team", f"**{team}**")
+        if data.get("note"):
+            # A player's own words on a manual-task claim (ticket #551).
+            field("Note", str(data["note"])[:200], inline=False)
         review_url = data.get("review_url") or url
         if review_url:
             field("Review", f"[Open the review queue]({review_url})", inline=False)

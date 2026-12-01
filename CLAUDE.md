@@ -125,7 +125,7 @@ droptracker/
 │   ├── admin.py            # /create-group, /webhooks, etc.
 │   ├── group_admin.py      # Point adjustments, audit log
 │   ├── points.py           # /group-points (paged board), /my-points, /lookup
-│   ├── submissions.py      # /submit drop|clog|pb|ca|pet — manual submissions
+│   ├── submissions.py      # /submit drop|clog|pb|ca|pet|proof|event-task — manual submissions
 │   │                       #   (item/NPC autocomplete; forwards to /manual-submit)
 │   └── utils.py            # try_create_user, is_admin, is_user_authorized
 │
@@ -140,6 +140,7 @@ droptracker/
 │       ├── manual_policy.py     # Rules for web/manual (non-plugin) submissions
 │       ├── manual_discord.py    # Pure helpers for the Discord /submit commands
 │       ├── manual_names.py      # Typed item/NPC names: resolve, "did you mean?" buttons, aliases
+│       ├── manual_event_task.py # Player claims on custom event tasks → pending completion (ticket #551)
 │       └── point_awards.py      # check_and_award_points()
 │
 ├── db/

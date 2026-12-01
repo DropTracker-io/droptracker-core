@@ -9,6 +9,8 @@ Discord-side manual submissions, mirroring the website's /submit form:
 - /submit ca     — a completed combat achievement task
 - /submit pet    — a pet drop
 - /submit proof  — attach a screenshot to a submission already awaiting review
+- /submit event-task — proof for a manual (custom) event task, straight into
+  that event's review queue (data/submissions/manual_event_task.py)
 
 Proof stays OPTIONAL (plenty of submissions never touch an event), but the
 ``proof`` option is the first optional option on every subcommand, and a
@@ -61,6 +63,15 @@ from data.submissions.manual_discord import (
     resolve_pet_input,
     summarize_submission,
 )
+from data.submissions.manual_event_task import (
+    NOTE_MAX,
+    ClaimError as EventTaskClaimError,
+)
+from data.submissions.manual_event_task import eligible_tasks as eligible_event_tasks
+from data.submissions.manual_event_task import file_claim as file_event_task_claim
+from data.submissions.manual_event_task import filter_for_query as filter_event_tasks
+from data.submissions.manual_event_task import match_typed as match_typed_event_task
+from data.submissions.manual_event_task import parse_choice as parse_event_task_choice
 from data.submissions.manual_names import (
     ITEM_ALIASES,
     NPC_NAME_ALIASES,
@@ -1115,6 +1126,159 @@ class SubmissionCommands(Extension):
         embed = await self._attach_proof(ctx.author.id, screenshot, players, registry)
         return await ctx.send(embed=embed, ephemeral=True)
 
+    # ------------------------------------------------------------------
+    # /submit event-task  (ticket #551)
+    # ------------------------------------------------------------------
+
+    @slash_command(
+        name="submit",
+        description="Manually submit something you received to the DropTracker",
+        sub_cmd_name="event-task",
+        sub_cmd_description="Send proof for a manual (custom) event task so an organizer can approve it",
+    )
+    @slash_option(
+        name="task",
+        description="The event task (start typing — lists the manual tasks of events you're in)",
+        opt_type=OptionType.STRING,
+        required=True,
+        autocomplete=True,
+        max_length=100,
+    )
+    @slash_option(
+        name="screenshot",
+        description="Proof that you did it (PNG/JPEG/WebP/GIF, max 10 MB)",
+        opt_type=OptionType.ATTACHMENT,
+        required=True,
+    )
+    @slash_option(
+        name="note",
+        description="Anything the organizer should know, e.g. which skill you rolled",
+        opt_type=OptionType.STRING,
+        required=False,
+        max_length=NOTE_MAX,
+    )
+    async def submit_event_task(
+        self,
+        ctx: SlashContext,
+        task: str,
+        screenshot: Attachment,
+        note: str | None = None,
+    ):
+        await ctx.defer(ephemeral=True)
+        self._refresh_session()
+        embed = await self._run_event_task_claim(ctx, task, screenshot, note)
+        return await ctx.send(embed=embed, ephemeral=True)
+
+    async def _run_event_task_claim(self, ctx, task: str, screenshot: Attachment,
+                                    note: str | None) -> Embed:
+        players, err = self._claimed_players(ctx.author.id)
+        if err:
+            return self._error_embed(err)
+        user = session.query(User).filter(User.discord_id == str(ctx.author.id)).first()
+        if user is not None and self._rate_limited(user.user_id):
+            return self._error_embed(
+                "You're submitting too quickly — wait a minute and try again.")
+
+        err = proof_attachment_error(screenshot.content_type, screenshot.size)
+        if err:
+            return self._error_embed(err, title="Couldn't use that screenshot")
+
+        try:
+            tasks = eligible_event_tasks(session, [p.player_id for p in players])
+        except Exception as e:
+            print(f"[submit event-task] eligibility lookup failed: {e}")
+            try:
+                session.rollback()
+            except Exception:
+                pass
+            return self._error_embed("Couldn't load your events — try again in a moment.")
+        if not tasks:
+            return self._error_embed(
+                "None of your accounts is on a team in a running event with a "
+                "manual task left to complete. Tasks that track drops, kills or "
+                "XP count by themselves — use `/submit drop` (etc.) for those.",
+                title="No manual event tasks for you",
+            )
+
+        picked = parse_event_task_choice(task)
+        if picked is not None:
+            claim = next((t for t in tasks
+                          if (t.event_id, t.task_id, t.player_id) == picked), None)
+            matches = [claim] if claim else []
+        else:
+            matches = match_typed_event_task(tasks, task)
+        if not matches:
+            return self._error_embed(
+                f"`{task[:100]}` isn't a manual task you can submit for. Pick one "
+                "from the list that appears as you type.",
+                title="Task not found",
+            )
+        if len(matches) > 1:
+            listed = "\n".join(f"• {m.choice_name(True)}" for m in matches[:10])
+            return self._error_embed(
+                f"That matches more than one task — pick one from the list:\n{listed}",
+                title="Which task?",
+            )
+        claim = matches[0]
+
+        owner = next((p for p in players if p.player_id == claim.player_id), None)
+        url = await self._host_event_task_proof(owner, screenshot, claim)
+        if url is None:
+            return self._error_embed(
+                "Couldn't save that screenshot — try again in a moment.",
+                title="Couldn't submit that")
+        try:
+            completion_id = file_event_task_claim(
+                session, claim, proof_url=url, note=note,
+                actor_user_id=getattr(user, "user_id", None))
+        except EventTaskClaimError as e:
+            try:
+                session.rollback()
+            except Exception:
+                pass
+            return self._error_embed(str(e))
+        except Exception as e:
+            print(f"[submit event-task] claim failed: {e}")
+            try:
+                session.rollback()
+            except Exception:
+                pass
+            return self._error_embed("Couldn't submit that — try again in a moment.")
+
+        lines = [
+            f"**{claim.task_label}** for **{claim.team_name}** in **{claim.event_name}**"
+            f" (as `{claim.player_name}`).",
+            "An event organizer will review your screenshot — the tile counts once "
+            "they approve it.",
+        ]
+        if note:
+            lines.append(f"-# Note: {note.strip()[:NOTE_MAX]}")
+        embed = Embed(title="Sent for review", description="\n".join(lines),
+                      color=_COLOR_SUCCESS)
+        embed.set_thumbnail(url=url)
+        embed.set_footer(text=f"Submission #{completion_id}")
+        return embed
+
+    async def _host_event_task_proof(self, player, proof: Attachment, claim):
+        """Store the screenshot where /submit proof stores its own (Discord CDN
+        links expire, so they can't be the persisted proof_url)."""
+        if player is None:
+            return None
+        try:
+            _path, url = await download_player_image(
+                submission_type="proof",
+                file_name="event_task",
+                player=player,
+                attachment_url=proof.url,
+                file_extension=proof_extension(proof.content_type, proof.filename),
+                entry_id=int(time.time() * 1000),
+                entry_name=f"event_{claim.event_id}_task_{claim.task_id}",
+            )
+            return url
+        except Exception as e:
+            print(f"[submit event-task] proof upload failed: {e}")
+            return None
+
     @listen(MessageCreate)
     async def on_proof_dm(self, event: MessageCreate):
         """Attach a screenshot DM'd to the bot to whatever the sender was just
@@ -1211,6 +1375,27 @@ class SubmissionCommands(Extension):
     @submit_pet.autocomplete("source")
     async def npc_autocomplete(self, ctx: AutocompleteContext):
         await self._send_name_choices(ctx, _NPC_AC_SQL, dedupe_npc=True)
+
+    @submit_event_task.autocomplete("task")
+    async def event_task_autocomplete(self, ctx: AutocompleteContext):
+        self._refresh_session()
+        try:
+            players, err = self._claimed_players(ctx.author.id)
+            if err:
+                return await ctx.send(choices=[])
+            tasks = filter_event_tasks(
+                eligible_event_tasks(session, [p.player_id for p in players]),
+                ctx.input_text or "")
+            show_player = len({t.player_id for t in tasks}) > 1
+            choices = [{"name": t.choice_name(show_player), "value": t.value}
+                       for t in tasks[:25]]
+        except Exception:
+            try:
+                session.rollback()
+            except Exception:
+                pass
+            choices = []
+        await ctx.send(choices=choices)
 
     @submit_drop.autocomplete("account")
     @submit_clog.autocomplete("account")

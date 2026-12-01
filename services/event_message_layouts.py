@@ -1625,6 +1625,11 @@ def notification_context(notification_type: str, data: dict) -> dict:
     # Pending review: what the submission matched on (suggestion #229).
     if data.get("matched_target"):
         put("counted_line", f"**Counted** {data['matched_target']}")
+    elif data.get("source_type") == "claim" and data.get("note"):
+        # A player's claim on a manual task (ticket #551) matched nothing;
+        # the stored default layout has no note token, so their words ride
+        # on this line instead.
+        put("counted_line", f"**Note** {data['note']}")
 
     # Manual awards: the organizer's reason for granting credit (enqueued
     # only when one was written) — same text as the legacy embed's "Note".
