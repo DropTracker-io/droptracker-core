@@ -181,12 +181,15 @@ class TestXpSnapshotSubmissionsFeedTheHistory:
         assert self._hook()(Broken(), PID, self._exp_row(attack=5000)) is False
 
 
+from utils.stat_snapshots import client_boss_names, client_boss_scores  # noqa: E402
+
+
 class TestClientBossNames:
     def test_each_name_is_shown_beside_what_it_resolves_to(self):
-        names = store.client_boss_names({"zulrah": 5, "the nightmare": 2, "agility pyramid": 9})
+        names = client_boss_names({"zulrah": 5, "the nightmare": 2, "agility pyramid": 9})
         assert names["zulrah"] == "zulrah" and names["the nightmare"] == "nightmare"
         assert names["agility pyramid"] is None
 
     def test_scores_use_the_same_resolution(self):
-        scores = store.client_boss_scores({"zulrah": 5, "the nightmare": 2, "agility pyramid": 9})
+        scores = client_boss_scores({"zulrah": 5, "the nightmare": 2, "agility pyramid": 9})
         assert scores == {"zulrah": 5, "nightmare": 2}
