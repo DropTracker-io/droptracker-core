@@ -197,6 +197,12 @@ class Player(Base):
 
         Note:
             This method commits the session automatically if an association is removed.
+
+            ``add_group`` also writes the owning user's own row (``user_id`` set,
+            ``player_id`` NULL), so leaving has to take that one too, or the
+            user stays "in" the clan forever: the site's My groups and Nitro
+            boost credit both read it (ticket #557). See
+            ``_drop_user_membership``.
         """
         from sqlalchemy.orm import object_session
 
@@ -206,9 +212,60 @@ class Player(Base):
             player_id=self.player_id, group_id=group.group_id).first()
         if existing_association:
             self.groups.remove(group)
+            self._drop_user_membership(sess, group.group_id)
             sess.commit()
             return True
         return False
+
+    def _drop_user_membership(self, sess, group_id: int) -> bool:
+        """Delete this player's user's own membership row for ``group_id``,
+        unless the user still belongs there some other way.
+
+        Kept when another of the user's players is still in the group (the
+        user is still a member through it), or when the user holds a
+        ``GroupAdmin`` grant there (group creation writes the creator's row
+        with no player behind it, and an owner whose main left the clan is
+        still that clan's owner). Does not commit; the caller does.
+
+        Returns True when a row was deleted.
+        """
+        if self.user_id is None:
+            return False
+        from sqlalchemy import delete
+        from .web import GroupAdmin
+
+        other_player_in_group = (
+            sess.query(user_group_association.c.id)
+            .join(Player, Player.player_id == user_group_association.c.player_id)
+            .filter(
+                Player.user_id == self.user_id,
+                Player.player_id != self.player_id,
+                user_group_association.c.group_id == group_id,
+            )
+            .first()
+        )
+        if other_player_in_group is not None:
+            return False
+        admin_grant = (
+            sess.query(GroupAdmin.group_id)
+            .filter(GroupAdmin.user_id == self.user_id, GroupAdmin.group_id == group_id)
+            .first()
+        )
+        if admin_grant is not None:
+            return False
+
+        result = sess.execute(
+            delete(user_group_association).where(
+                user_group_association.c.user_id == self.user_id,
+                user_group_association.c.group_id == group_id,
+                user_group_association.c.player_id.is_(None),
+            )
+        )
+        if self.user is not None:
+            # The relationship collection was loaded before the delete; let it
+            # reload instead of handing back the group we just left.
+            sess.expire(self.user, ["groups"])
+        return bool(result.rowcount)
 
     def get_groups(self, session_to_use: None) -> List:
         """
