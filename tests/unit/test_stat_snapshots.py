@@ -193,3 +193,32 @@ class TestClientBossNames:
     def test_scores_use_the_same_resolution(self):
         scores = client_boss_scores({"zulrah": 5, "the nightmare": 2, "agility pyramid": 9})
         assert scores == {"zulrah": 5, "nightmare": 2}
+
+
+class TestSettledBossCount:
+    """A plugin count the hiscores have since shown to be too high."""
+
+    READ = datetime(2026, 12, 2, 12, 0)
+
+    def _count(self, plugin, hours_before_reading, hiscores):
+        from datetime import timedelta
+        from utils.stat_snapshots import settled_boss_count
+        return settled_boss_count(plugin, self.READ - timedelta(hours=hours_before_reading), hiscores, self.READ)
+
+    def test_a_count_that_sat_above_the_hiscores_gives_way(self):
+        assert self._count(333, 500, 316) == 316
+
+    def test_a_count_raised_this_session_stands(self):
+        # The hiscores only catch up at logout: ahead mid-session is not wrong.
+        assert self._count(120, 2, 117) == 120
+
+    def test_a_count_at_or_below_the_hiscores_is_never_raised(self):
+        assert self._count(40, 500, 44) == 40 and self._count(44, 500, 44) == 44
+
+    def test_a_boss_the_hiscores_did_not_rank_stands(self):
+        assert self._count(30, 500, None) == 30 and self._count(30, 500, 0) == 30
+
+    def test_nothing_to_judge_by_stands(self):
+        from utils.stat_snapshots import settled_boss_count
+        assert settled_boss_count(30, None, 20, self.READ) == 30
+        assert settled_boss_count(30, self.READ, 20, None) == 30

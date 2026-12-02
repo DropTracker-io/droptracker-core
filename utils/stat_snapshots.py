@@ -12,7 +12,7 @@ XP at that time because a row is only written when the values changed.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from utils.xp_history import SKILLS, period_starts, skill_summary
@@ -173,19 +173,68 @@ def plugin_boss_scores(db_session, player_id: int,
     from db.models import NpcList, PlayerNpcKc
 
     rows = (
-        db_session.query(NpcList.npc_name, PlayerNpcKc.kill_count)
+        db_session.query(NpcList.npc_name, PlayerNpcKc.kill_count, PlayerNpcKc.updated_at)
         .join(NpcList, NpcList.npc_id == PlayerNpcKc.npc_id)
         .filter(PlayerNpcKc.player_id == player_id)
         .all()
     )
+    truth, truth_at = _latest_hiscores_counts(db_session, player_id) if rows else ({}, None)
     out: Dict[str, int] = {}
-    for name, kill_count in rows:
+    for name, kill_count, updated_at in rows:
         metric = metric_for(name)
         if metric in PLUGIN_COUNT_DIFFERS:
             continue
-        if metric and kill_count and kill_count > out.get(metric, 0):
-            out[metric] = int(kill_count)
+        if metric and kill_count:
+            count = settled_boss_count(int(kill_count), updated_at, truth.get(metric), truth_at)
+            if count > out.get(metric, 0):
+                out[metric] = count
     return out
+
+
+def _latest_hiscores_counts(db_session, player_id: int) -> Tuple[Dict[str, int], Optional[datetime]]:
+    """The newest trusted hiscores reading's activities and its time."""
+    try:
+        from db.models import PlayerStatSnapshot
+
+        row = (
+            _usable(db_session, player_id)
+            .filter(PlayerStatSnapshot.source == SOURCE_HISCORES)
+            .order_by(PlayerStatSnapshot.taken_at.desc())
+            .first()
+        )
+        if row is None:
+            return {}, None
+        return decode_activities(row.activities), row.taken_at
+    except Exception:
+        return {}, None
+
+
+# OSRS logs every account out after six hours, so a hiscores reading is never
+# older than that as a record of the game's own counts. A plugin count last
+# raised longer than this before the reading, and still above it, was wrong.
+WATERMARK_SETTLED = timedelta(hours=7)
+
+
+def settled_boss_count(plugin_count: int, plugin_updated_at: Optional[datetime],
+                       hiscores_count: Optional[int], hiscores_at: Optional[datetime]) -> int:
+    """The plugin's count for a boss, unless the hiscores have since shown it
+    to be too high.
+
+    The plugin's count is an estimate (a starting figure plus one per loot
+    event) and the stored value only ever rises, so one overcount stays for
+    good: 179 of 80,091 stored counts sat above the hiscores on 2026-12-02,
+    most by one or two, one by 789. A count that is merely ahead mid-session
+    is not wrong, which is what the wait is for.
+
+    The stored count itself (``player_npc_kc``) is left as it is: it is also
+    the memory of which kill-count milestones were announced, and lowering it
+    would announce them again.
+    """
+    if (isinstance(hiscores_count, int) and hiscores_count > 0 and plugin_count > hiscores_count
+            and plugin_updated_at is not None and hiscores_at is not None
+            and hiscores_at - plugin_updated_at >= WATERMARK_SETTLED):
+        return hiscores_count
+    return plugin_count
 
 
 def same_bucket(a: datetime, b: datetime) -> bool:
