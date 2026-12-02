@@ -497,18 +497,138 @@ def _friendly_row_error(exc) -> str:
     return f"Unexpected error: {str(exc)[:180]} — fix and re-save to retry."
 
 
-async def _sync_members(bot, guild, row, desired: set) -> bool:
+# --------------------------------------------------------------------------- #
+# Players not in the server yet
+# --------------------------------------------------------------------------- #
+# A roster holds people who are not (yet) in the clan's Discord. Discord answers
+# 404 for them. They used to be written into ``member_state`` as handled, and
+# nothing ever looked again: a player who joined the server after the sync
+# never got their team role (event 196, 2026-12-02). The core bot has no
+# GUILD_MEMBERS intent, so it cannot hear the join; instead each absentee is
+# retried on a backoff, tracked per row in a Redis hash
+# (uid -> "retry_at:attempts") and an index set of rows that have any.
+# Losing it to a flushed cache just means one early retry per absentee.
+_ABSENT_BACKOFF_SECONDS = (900, 3600, 3 * 3600, 6 * 3600)
+ABSENT_ROWS_KEY = "events:team_discord:absent_rows"
+
+
+def _absent_key(row_id) -> str:
+    return f"events:team_discord:absent:{int(row_id)}"
+
+
+def _absent_load(redis_client, row_id) -> dict:
+    """{uid: (retry_at, attempts)} for the row; {} when Redis can't answer."""
+    conn = _raw_redis(redis_client)
+    if conn is None or row_id is None:
+        return {}
+    try:
+        raw = conn.hgetall(_absent_key(row_id)) or {}
+    except Exception:
+        return {}
+    out = {}
+    for uid, val in raw.items():
+        uid = uid.decode() if isinstance(uid, bytes) else str(uid)
+        val = val.decode() if isinstance(val, bytes) else str(val)
+        try:
+            at, n = val.split(":", 1)
+            out[uid] = (float(at), int(n))
+        except ValueError:
+            out[uid] = (0.0, 1)
+    return out
+
+
+def _absent_save(redis_client, row_id, absent: dict) -> None:
+    conn = _raw_redis(redis_client)
+    if conn is None or row_id is None:
+        return
+    try:
+        key = _absent_key(row_id)
+        conn.delete(key)
+        if absent:
+            conn.hset(key, mapping={uid: f"{at:.0f}:{n}"
+                                    for uid, (at, n) in absent.items()})
+            # Outlives the longest backoff; a row that goes quiet ages out.
+            conn.expire(key, 7 * 86400)
+            conn.sadd(ABSENT_ROWS_KEY, str(int(row_id)))
+        else:
+            conn.srem(ABSENT_ROWS_KEY, str(int(row_id)))
+    except Exception:
+        pass  # best effort
+
+
+def _absent_due_row_ids(redis_client, now: float) -> set:
+    """Rows with an absentee whose backoff has elapsed: they need another
+    member pass. Rows whose list emptied or expired leave the index."""
+    conn = _raw_redis(redis_client)
+    if conn is None:
+        return set()
+    due = set()
+    try:
+        members = conn.smembers(ABSENT_ROWS_KEY) or set()
+    except Exception:
+        return set()
+    for raw in members:
+        rid = raw.decode() if isinstance(raw, bytes) else str(raw)
+        try:
+            rid_int = int(rid)
+        except ValueError:
+            continue
+        absent = _absent_load(redis_client, rid_int)
+        if not absent:
+            try:
+                conn.srem(ABSENT_ROWS_KEY, rid)
+            except Exception:
+                pass
+            continue
+        if any(at <= now for at, _n in absent.values()):
+            due.add(rid_int)
+    return due
+
+
+def _redirty_absent_rows(session, redis_client) -> None:
+    """Flag rows whose absentees are due a retry as ``members_dirty``."""
+    from db.models import EventTeamDiscord
+
+    due = _absent_due_row_ids(redis_client, time.time())
+    if not due:
+        return
+    try:
+        (session.query(EventTeamDiscord)
+         .filter(EventTeamDiscord.id.in_(sorted(due)),
+                 EventTeamDiscord.sync_status.in_(("synced", "pending")))
+         .update({EventTeamDiscord.members_dirty: True},
+                 synchronize_session=False))
+        session.commit()
+    except Exception as exc:  # noqa: BLE001 — never end the pass over this
+        session.rollback()
+        print(f"[team-discord] absentee re-dirty failed: {exc}")
+
+
+async def _sync_members(bot, guild, row, desired: set, redis_client=None) -> bool:
     """Diff ``desired`` Discord ids against the snapshot the bot last applied
     and add/remove the role + thread membership accordingly. Only ids this
     reconciler added are ever removed — a member an admin tagged by hand is
     never stripped. Returns True when fully converged (may take several ticks
-    for large rosters — MEMBER_OPS_LIMIT)."""
+    for large rosters — MEMBER_OPS_LIMIT).
+
+    A rostered player who is not in the server (404) is NOT written into
+    ``member_state``: they go on the row's absentee list (see "Players not in
+    the server yet" below) and are retried on a backoff, so joining the server
+    later still gets them their role. Waiting absentees don't hold the row
+    dirty."""
     try:
         state = set(json.loads(row.member_state)) if row.member_state else set()
     except (ValueError, TypeError):
         state = set()
 
-    to_add = sorted(desired - state)
+    now = time.time()
+    absent = _absent_load(redis_client, row.id)
+    # Off the roster (or got the role some other way): forget them.
+    for uid in [u for u in absent if u not in desired or u in state]:
+        absent.pop(uid)
+    waiting = {uid for uid, (retry_at, _n) in absent.items() if retry_at > now}
+
+    to_add = sorted(desired - state - waiting)
     to_remove = sorted(state - desired)
     ops = 0
 
@@ -568,8 +688,16 @@ async def _sync_members(bot, guild, row, desired: set) -> bool:
         if "error" in results:
             had_errors = True
             continue  # transient — retry on the next members_dirty pass
-        # Applied, or definitively absent from the guild: handled either way
-        # (absent members get picked up on the next dirty pass after joining).
+        if "absent" in results:
+            # Not in the server (yet). Never "handled": that is how players who
+            # joined the clan's Discord after the sync stayed role-less for a
+            # whole event. Retry on a backoff instead.
+            _n = absent.get(uid, (0, 0))[1] + 1
+            delay = _ABSENT_BACKOFF_SECONDS[min(_n, len(_ABSENT_BACKOFF_SECONDS)) - 1]
+            absent[uid] = (now + delay, _n)
+            waiting.add(uid)
+            continue
+        absent.pop(uid, None)
         state.add(uid)
 
     for uid in to_remove:
@@ -591,6 +719,7 @@ async def _sync_members(bot, guild, row, desired: set) -> bool:
         state.discard(uid)
 
     row.member_state = json.dumps(sorted(state))
+    _absent_save(redis_client, row.id, absent)
     if had_forbidden:
         # Actionable, plain-English surface for the web UI (the raw Discord
         # error is useless to a non-technical leader).
@@ -599,7 +728,9 @@ async def _sync_members(bot, guild, row, desired: set) -> bool:
             "Server Settings → Roles, move the DropTracker role ABOVE the "
             "team roles and make sure it has 'Manage Roles'. Team pings and "
             "channel access won't work until then.")
-    converged = state == desired and not had_errors and not had_forbidden
+    # Converged = everyone is applied or waiting out an absentee backoff.
+    converged = ((desired - state) <= waiting and not (state - desired)
+                 and not had_errors and not had_forbidden)
     if converged and getattr(row, "last_error", None):
         row.last_error = None
     return converged
@@ -828,6 +959,9 @@ async def _reconcile_pass(bot, session_factory, redis_client) -> None:
     session = session_factory()
     try:
         now = datetime.now()
+        # Players who weren't in the server last time get another look once
+        # their backoff elapses (they may have joined since).
+        _redirty_absent_rows(session, redis_client)
         # Pending rows holding back a channel rename (see RenameDeferred) sit
         # out provisioning until Discord will take it, so they don't eat the
         # ROW_LIMIT page every tick; their member sync still runs meanwhile.
@@ -968,7 +1102,8 @@ async def _reconcile_pass(bot, session_factory, redis_client) -> None:
                     # is the idle-in-transaction pathology that starved the
                     # pool on 2026-07-17. The write-back below starts fresh.
                     session.commit()
-                    converged = await _sync_members(bot, guild, row, desired)
+                    converged = await _sync_members(bot, guild, row, desired,
+                                                     redis_client=redis_client)
                     row.members_dirty = not converged
                     session.commit()
                     # _sync_members swallows per-member Forbiddens and reports

@@ -334,6 +334,21 @@ def _queue_rank_roles(player_id) -> None:
         print(f"[player_claims] Failed to request rank roles for player {player_id}: {exc}")
 
 
+def _queue_event_team_roles(player_id) -> None:
+    """Event teams this player is on get their Discord team role granted (or,
+    on unclaim, withdrawn) on the bot's next pass: the role sync keys on the
+    owning user's Discord id, so a claim changes who should hold it.
+    Best-effort, like the nickname job — the claim has already committed."""
+    try:
+        from services.event_team_discord import mark_player_teams_dirty
+
+        if mark_player_teams_dirty(session, [player_id]):
+            session.commit()
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        print(f"[player_claims] Failed to flag event team roles for player {player_id}: {exc}")
+
+
 @_release_scoped_session
 def preview_claim(
     rsn: str, *, discord_id: Optional[str] = None, guild_id=None
@@ -408,6 +423,7 @@ def claim_player(
             # Re-claiming is also how a member fixes their nickname.
             _queue_nickname(discord_id, facts["player_name"])
             _queue_rank_roles(player.player_id)
+            _queue_event_team_roles(player.player_id)
             return result
         return ClaimResult(
             status="claimed_by_other",
@@ -436,6 +452,7 @@ def claim_player(
     if not hardcore:
         _queue_nickname(discord_id, facts["player_name"])
         _queue_rank_roles(player.player_id)
+    _queue_event_team_roles(player.player_id)
 
     result = ClaimResult(status="claimed", **facts)
     if group:
@@ -490,6 +507,7 @@ def unclaim_player(
     # Registered / Unregistered follow claimed RSNs; ask the role sync for a pass.
     from services.discord_roles import request_sync
     request_sync()
+    _queue_event_team_roles(player.player_id)
 
     return UnclaimResult(
         status="unclaimed",

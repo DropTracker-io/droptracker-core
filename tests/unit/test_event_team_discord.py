@@ -371,3 +371,72 @@ class TestLiveChannelStatuses:
         # The only genuine reason to stop writing: the channel is being torn
         # down (event ended / team removed).
         assert "delete_pending" not in etd.LIVE_CHANNEL_STATUSES
+
+
+# ── mark_player_teams_dirty (claims re-sync team roles) ──────────────────────
+
+class TestMarkPlayerTeamsDirty:
+    """An RSN claim changes who should hold a team role, but is not a roster
+    edit. Without this, players who registered after their team's last sync
+    never got the role (event 196, 2026-12-02)."""
+
+    def _db(self, monkeypatch):
+        import types
+
+        import sqlalchemy as sa
+        from sqlalchemy.orm import declarative_base, sessionmaker
+
+        Base = declarative_base()
+
+        class Event(Base):
+            __tablename__ = "web_events"
+            id = sa.Column(sa.Integer, primary_key=True)
+            status = sa.Column(sa.String(16))
+
+        class EventTeamMember(Base):
+            __tablename__ = "web_event_team_members"
+            team_id = sa.Column(sa.Integer, primary_key=True)
+            player_id = sa.Column(sa.Integer, primary_key=True)
+            event_id = sa.Column(sa.Integer)
+
+        class EventTeamDiscord(Base):
+            __tablename__ = "web_event_team_discord"
+            id = sa.Column(sa.Integer, primary_key=True)
+            team_id = sa.Column(sa.Integer)
+            members_dirty = sa.Column(sa.Boolean, default=False)
+
+        engine = sa.create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        models = types.SimpleNamespace(Event=Event, EventTeamMember=EventTeamMember,
+                                       EventTeamDiscord=EventTeamDiscord)
+        monkeypatch.setitem(sys.modules, "db.models", models)
+        s = sessionmaker(bind=engine)()
+        s.add_all([
+            Event(id=1, status="draft"), Event(id=2, status="past"),
+            Event(id=3, status="active"),
+            EventTeamMember(team_id=10, player_id=100, event_id=1),
+            EventTeamMember(team_id=20, player_id=100, event_id=2),
+            EventTeamMember(team_id=30, player_id=200, event_id=3),
+            EventTeamDiscord(id=1, team_id=10, members_dirty=False),
+            EventTeamDiscord(id=2, team_id=20, members_dirty=False),
+            EventTeamDiscord(id=3, team_id=30, members_dirty=False),
+        ])
+        s.commit()
+        return s, EventTeamDiscord
+
+    def _dirty(self, s, model):
+        s.expire_all()
+        return {r.id for r in s.query(model).filter(model.members_dirty.is_(True))}
+
+    def test_flags_only_live_events_of_that_player(self, monkeypatch):
+        s, model = self._db(monkeypatch)
+        assert etd.mark_player_teams_dirty(s, [100]) == 1
+        s.commit()
+        assert self._dirty(s, model) == {1}  # past event 2 and player 200 untouched
+
+    def test_no_teams_is_a_no_op(self, monkeypatch):
+        s, model = self._db(monkeypatch)
+        assert etd.mark_player_teams_dirty(s, [999]) == 0
+        assert etd.mark_player_teams_dirty(s, []) == 0
+        assert etd.mark_player_teams_dirty(s, [None]) == 0
+        assert self._dirty(s, model) == set()

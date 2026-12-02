@@ -620,6 +620,36 @@ def mark_team_members_dirty(session, event_id: int, team_id=None) -> None:
     query.update({EventTeamDiscord.members_dirty: True}, synchronize_session=False)
 
 
+def mark_player_teams_dirty(session, player_ids) -> int:
+    """A player's Discord identity changed (RSN claimed or unclaimed): flag
+    the team-Discord rows of every draft/active event team they are on, so
+    the bot grants or withdraws the team role on its next tick. Roster edits
+    flip the flag themselves; a claim is not a roster edit, which is how
+    players who registered after their team's last sync never got the role
+    (event 196, 2026-12-02). Returns the number of rows flagged. Caller owns
+    the commit."""
+    from db.models import Event, EventTeamDiscord, EventTeamMember
+
+    ids = sorted({int(p) for p in (player_ids or []) if p is not None})
+    if not ids:
+        return 0
+    team_ids = [
+        tid for (tid,) in
+        session.query(EventTeamMember.team_id)
+        .join(Event, Event.id == EventTeamMember.event_id)
+        .filter(EventTeamMember.player_id.in_(ids),
+                Event.status.in_(("draft", "active")))
+        .distinct()
+        .all()
+    ]
+    if not team_ids:
+        return 0
+    return (session.query(EventTeamDiscord)
+            .filter(EventTeamDiscord.team_id.in_(team_ids))
+            .update({EventTeamDiscord.members_dirty: True},
+                    synchronize_session=False)) or 0
+
+
 def orphan_team_discord_payloads(session, event_id: int, team_id=None) -> list:
     """``{"guild_id","role_id","channel_id","voice_channel_id","channel_kind"}``
     dicts for every row that carries live Discord objects — enqueued on

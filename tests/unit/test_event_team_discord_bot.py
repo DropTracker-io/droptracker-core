@@ -122,7 +122,8 @@ class TestSyncMembersOutcomes:
     errors are retried (never silently marked handled — the 2026-07-17
     outage regression)."""
 
-    def _run(self, outcomes: dict, desired: set, state=None):
+    def _run(self, outcomes: dict, desired: set, state=None, redis_client=None,
+             row_id=7):
         import asyncio
         import json
 
@@ -144,18 +145,82 @@ class TestSyncMembersOutcomes:
         class Bot:
             http = Http()
 
-        row = SimpleNamespace(guild_id="1", role_id="2", channel_id=None,
+        row = SimpleNamespace(id=row_id, guild_id="1", role_id="2", channel_id=None,
                               channel_kind=None, last_error=None,
                               member_state=json.dumps(sorted(state)) if state else None)
-        converged = asyncio.get_event_loop().run_until_complete(
-            bot_mod._sync_members(Bot(), None, row, desired))
+        self.calls = []
+        http = Bot.http
+        orig = http.add_guild_member_role
+
+        async def _counting(gid, uid, rid, reason=None):
+            self.calls.append(str(uid))
+            return await orig(gid, uid, rid, reason)
+
+        http.add_guild_member_role = _counting
+        try:
+            converged = asyncio.get_event_loop().run_until_complete(
+                bot_mod._sync_members(Bot(), None, row, desired,
+                                      redis_client=redis_client))
+        finally:
+            del http.add_guild_member_role
         return converged, set(json.loads(row.member_state)), row
 
-    def test_ok_and_absent_are_handled(self):
+    def test_absent_is_not_marked_applied(self):
+        # Event 196 (2026-12-02): a 404 used to land in member_state, so a
+        # player who joined the server later never got the role.
+        rc = _RedisClient()
         converged, state, _row = self._run(
-            {"10": "ok", "11": "absent"}, {"10", "11"})
+            {"10": "ok", "11": "absent"}, {"10", "11"}, redis_client=rc)
+        assert converged  # waiting out a backoff doesn't hold the row dirty
+        assert state == {"10"}
+        absent = bot_mod._absent_load(rc, 7)
+        assert set(absent) == {"11"}
+        assert absent["11"][1] == 1
+        assert "7" in rc.client.store[bot_mod.ABSENT_ROWS_KEY]
+
+    def test_waiting_absentee_not_retried_before_backoff(self, monkeypatch):
+        rc = _RedisClient()
+        self._run({"11": "absent"}, {"11"}, redis_client=rc)
+        self.calls = []
+        _c, _s, _r = self._run({"11": "absent"}, {"11"}, redis_client=rc)
+        assert self.calls == []
+        assert bot_mod._absent_due_row_ids(rc, bot_mod.time.time()) == set()
+
+    def test_absentee_retried_after_backoff_and_applied_once_joined(self):
+        rc = _RedisClient()
+        self._run({"11": "absent"}, {"11"}, redis_client=rc)
+        far = bot_mod.time.time() + 10 * 86400
+        assert bot_mod._absent_due_row_ids(rc, far) == {7}
+        # Backoff elapsed: rewind the stored retry time.
+        rc.client.store[bot_mod._absent_key(7)]["11"] = "0:1"
+        converged, state, _row = self._run({"11": "ok"}, {"11"}, redis_client=rc)
+        assert self.calls == ["11"]
+        assert converged and state == {"11"}
+        assert bot_mod._absent_load(rc, 7) == {}
+        assert "7" not in rc.client.store[bot_mod.ABSENT_ROWS_KEY]
+
+    def test_absentee_backoff_escalates(self):
+        rc = _RedisClient()
+        self._run({"11": "absent"}, {"11"}, redis_client=rc)
+        rc.client.store[bot_mod._absent_key(7)]["11"] = "0:1"
+        self._run({"11": "absent"}, {"11"}, redis_client=rc)
+        at, n = bot_mod._absent_load(rc, 7)["11"]
+        assert n == 2
+        assert at - bot_mod.time.time() > bot_mod._ABSENT_BACKOFF_SECONDS[0]
+
+    def test_absentee_off_roster_forgotten(self):
+        rc = _RedisClient()
+        self._run({"11": "absent"}, {"11"}, redis_client=rc)
+        converged, state, _row = self._run({}, set(), redis_client=rc)
+        assert converged and state == set()
+        assert bot_mod._absent_load(rc, 7) == {}
+
+    def test_redis_down_absent_still_not_applied(self):
+        rc = _RedisClient(broken=True)
+        converged, state, _row = self._run(
+            {"10": "ok", "11": "absent"}, {"10", "11"}, redis_client=rc)
         assert converged
-        assert state == {"10", "11"}
+        assert state == {"10"}
 
     def test_forbidden_not_marked_handled(self):
         # Audit P0-11: a 403 (bot role below the team role / Manage Roles
@@ -1002,6 +1067,28 @@ class _FakeRedis:
         return [m.encode() for m, _s in items]
 
 
+    # Hashes + sets (the absentee list).
+    def hgetall(self, key):
+        self._check()
+        return {k.encode(): v.encode() for k, v in self.store.get(key, {}).items()}
+
+    def hset(self, key, mapping):
+        self._check()
+        self.store.setdefault(key, {}).update({str(k): str(v) for k, v in mapping.items()})
+
+    def sadd(self, key, *members):
+        self._check()
+        self.store.setdefault(key, set()).update(str(m) for m in members)
+
+    def srem(self, key, *members):
+        self._check()
+        self.store.get(key, set()).difference_update(str(m) for m in members)
+
+    def smembers(self, key):
+        self._check()
+        return {m.encode() for m in self.store.get(key, set())}
+
+
 class _RedisClient:
     def __init__(self, **kwargs):
         self.client = _FakeRedis(**kwargs)
@@ -1443,7 +1530,7 @@ class _ReconcileHarness:
         monkeypatch.setattr(bot_mod, "drain_team_discord_orphans", _no_orphans)
         self.member_syncs = []
 
-        async def _sync_members(bot, guild, row, desired):
+        async def _sync_members(bot, guild, row, desired, redis_client=None):
             self.member_syncs.append(row.id)
             return True
 
