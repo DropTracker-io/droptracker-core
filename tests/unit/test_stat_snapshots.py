@@ -222,3 +222,69 @@ class TestSettledBossCount:
         from utils.stat_snapshots import settled_boss_count
         assert settled_boss_count(30, None, 20, self.READ) == 30
         assert settled_boss_count(30, self.READ, 20, None) == 30
+
+
+class TestCorrectingStoredBossCounts:
+    """The stored count comes down; what was announced is remembered."""
+
+    READ = datetime(2026, 12, 2, 12, 0)
+
+    class _Query:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def join(self, *a, **k):
+            return self
+
+        def filter(self, *a, **k):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _Session:
+        def __init__(self, rows):
+            self._rows, self.flushed = rows, 0
+
+        def query(self, *a):
+            return TestCorrectingStoredBossCounts._Query(self._rows)
+
+        def flush(self):
+            self.flushed += 1
+
+    def _row(self, kc, hours_before, announced=None):
+        from datetime import timedelta
+        from types import SimpleNamespace
+        return SimpleNamespace(kill_count=kc, announced_kc=announced,
+                               updated_at=self.READ - timedelta(hours=hours_before))
+
+    def _run(self, rows, hiscores):
+        from utils.stat_snapshots import correct_plugin_boss_counts
+        session = self._Session(rows)
+        metric = lambda name: None if name == "Goblin" else name.lower().replace(" ", "_")
+        return correct_plugin_boss_counts(session, 7, hiscores, self.READ, metric), session
+
+    def test_a_count_that_sat_above_the_hiscores_comes_down_and_is_remembered(self):
+        spindel = self._row(333, 500)
+        changed, session = self._run([(spindel, "Spindel")], {"spindel": 316})
+        assert changed == [("Spindel", 333, 316)] and session.flushed == 1
+        assert (spindel.kill_count, spindel.announced_kc) == (316, 333)
+
+    def test_the_highest_ever_seen_is_never_lowered(self):
+        spindel = self._row(333, 500, announced=340)
+        self._run([(spindel, "Spindel")], {"spindel": 316})
+        assert (spindel.kill_count, spindel.announced_kc) == (316, 340)
+
+    def test_ahead_mid_session_right_or_low_counts_are_left_alone(self):
+        fresh, right, low = self._row(120, 2), self._row(44, 500), self._row(40, 500)
+        changed, session = self._run(
+            [(fresh, "Vorkath"), (right, "Zulrah"), (low, "Kraken")],
+            {"vorkath": 117, "zulrah": 44, "kraken": 60})
+        assert changed == [] and session.flushed == 0
+        assert (fresh.kill_count, right.kill_count, low.kill_count) == (120, 44, 40)
+
+    def test_nothing_to_judge_by_is_left_alone(self):
+        goblin, sol, unranked = self._row(9, 500), self._row(24, 500), self._row(30, 500)
+        changed, _ = self._run([(goblin, "Goblin"), (sol, "Sol Heredit"), (unranked, "Scorpia")],
+                               {"sol_heredit": 3})
+        assert changed == []

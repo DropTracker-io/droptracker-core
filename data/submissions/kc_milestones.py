@@ -224,11 +224,17 @@ async def record_kill_count(session, player_id: int, npc_id: int, new_kc: int) -
                 advanced=True,
             )
 
-    prev = int(row.kill_count)
+    stored = int(row.kill_count)
+    # Milestones are judged against the highest count ever seen, not the
+    # stored one: the stored count can be corrected downward when the plugin's
+    # estimate ran high, and a kill count passing the same milestone twice
+    # must not announce it twice.
+    prev = max(stored, int(getattr(row, "announced_kc", None) or 0))
+    if new_kc > stored:
+        row.kill_count = new_kc
     if prev >= new_kc:
         return KcResult(previous=prev, current=prev, is_first_kill=False, seeded=False, advanced=False)
 
-    row.kill_count = new_kc
     return KcResult(
         previous=prev,
         current=new_kc,

@@ -83,3 +83,46 @@ class TestShouldSeedSilently:
         # counter (the Fortis Colosseum trap), a relink, or an outage — all
         # likelier than a legitimate grind between two plugin reports.
         assert should_seed_silently(100, 101 + KC_SEED_GAP_BOUND) is True
+
+
+class TestRecordKillCountAfterACorrection:
+    """A stored count can be corrected downward (web168a); a milestone it had
+    already passed must not be announced a second time on the way back up."""
+
+    def _record(self, monkeypatch, row, new_kc):
+        import asyncio
+        from types import SimpleNamespace  # noqa: F401
+        from data.submissions import kc_milestones as kc
+
+        async def locked(session, player_id, npc_id):
+            return row
+
+        monkeypatch.setattr(kc, "_lock_watermark_row", locked)
+        return asyncio.run(kc.record_kill_count(object(), 7, 99, new_kc))
+
+    def _row(self, kill_count, announced_kc=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(kill_count=kill_count, announced_kc=announced_kc)
+
+    def test_a_normal_advance_is_unchanged(self, monkeypatch):
+        row = self._row(498)
+        result = self._record(monkeypatch, row, 500)
+        assert (result.previous, result.current, result.advanced) == (498, 500, True)
+        assert row.kill_count == 500
+
+    def test_climbing_back_past_an_announced_milestone_is_silent(self, monkeypatch):
+        # Announced at 501 when the plugin ran high; corrected to the real 498.
+        row = self._row(498, announced_kc=501)
+        result = self._record(monkeypatch, row, 500)
+        assert result.advanced is False and row.kill_count == 500
+
+    def test_going_beyond_the_highest_ever_seen_announces_from_there(self, monkeypatch):
+        row = self._row(498, announced_kc=501)
+        result = self._record(monkeypatch, row, 600)
+        assert (result.previous, result.current, result.advanced) == (501, 600, True)
+        assert row.kill_count == 600
+
+    def test_a_lower_report_changes_nothing(self, monkeypatch):
+        row = self._row(498, announced_kc=501)
+        result = self._record(monkeypatch, row, 490)
+        assert result.advanced is False and row.kill_count == 498

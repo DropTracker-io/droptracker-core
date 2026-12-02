@@ -216,6 +216,8 @@ def _store_db(player_id: int, account_varbit, reading, pinned: bool, now: dateti
             account_type=account_varbit, pinned=pinned, now=now)
         if outcome == "written":
             _shadow_player_ehb(session, player_id, reading, account_varbit)
+        if outcome in ("written", "unchanged"):
+            _correct_plugin_counts(session, player_id, reading, now)
         session.commit()
         return outcome
     except Exception:
@@ -223,6 +225,22 @@ def _store_db(player_id: int, account_varbit, reading, pinned: bool, now: dateti
         raise
     finally:
         session.close()
+
+
+def _correct_plugin_counts(session, player_id: int, reading, now: datetime) -> None:
+    """A trusted hiscores reading settles any stored plugin boss count that
+    has sat above it (`stat_snapshots.correct_plugin_boss_counts`). Never raises."""
+    try:
+        from utils.stat_snapshots import correct_plugin_boss_counts
+        from utils.wiseoldman import wom_boss_metric
+
+        with session.begin_nested():
+            changed = correct_plugin_boss_counts(session, player_id, reading.activities, now, wom_boss_metric)
+        for name, old, new in changed:
+            log.info("hiscores: player %s %s kill count %s -> %s (the plugin's count ran high)",
+                     player_id, name, old, new)
+    except Exception:
+        log.debug("plugin boss count correction failed", exc_info=True)
 
 
 def _shadow_player_ehb(session, player_id: int, reading, account_varbit) -> None:

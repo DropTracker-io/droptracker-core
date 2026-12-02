@@ -191,6 +191,45 @@ def plugin_boss_scores(db_session, player_id: int,
     return out
 
 
+def correct_plugin_boss_counts(db_session, player_id: int, hiscores_activities: Mapping[str, int],
+                               hiscores_at: datetime, metric_for: Callable[[str], Optional[str]]) -> list:
+    """Bring ``player_npc_kc.kill_count`` down to the hiscores' figure where
+    it sat above it (`settled_boss_count`). Returns ``[(npc_name, old, new)]``
+    for what changed. The caller commits.
+
+    ``announced_kc`` keeps the old, higher figure, so the kill count rising
+    past a milestone again does not announce it again (see the model).
+    Counters that are not the hiscores' counter (`PLUGIN_COUNT_DIFFERS`) and
+    bosses the reading did not rank are left alone: there is nothing to judge
+    them by.
+    """
+    from db.models import NpcList, PlayerNpcKc
+
+    if not hiscores_activities:
+        return []
+    rows = (
+        db_session.query(PlayerNpcKc, NpcList.npc_name)
+        .join(NpcList, NpcList.npc_id == PlayerNpcKc.npc_id)
+        .filter(PlayerNpcKc.player_id == player_id)
+        .all()
+    )
+    changed = []
+    for row, name in rows:
+        metric = metric_for(name)
+        if not metric or metric in PLUGIN_COUNT_DIFFERS or not counts_only_up(metric):
+            continue
+        old = int(row.kill_count)
+        new = settled_boss_count(old, row.updated_at, hiscores_activities.get(metric), hiscores_at)
+        if new >= old:
+            continue
+        row.announced_kc = max(old, int(row.announced_kc or 0))
+        row.kill_count = new
+        changed.append((name, old, new))
+    if changed:
+        db_session.flush()
+    return changed
+
+
 def _latest_hiscores_counts(db_session, player_id: int) -> Tuple[Dict[str, int], Optional[datetime]]:
     """The newest trusted hiscores reading's activities and its time."""
     try:
@@ -226,9 +265,8 @@ def settled_boss_count(plugin_count: int, plugin_updated_at: Optional[datetime],
     most by one or two, one by 789. A count that is merely ahead mid-session
     is not wrong, which is what the wait is for.
 
-    The stored count itself (``player_npc_kc``) is left as it is: it is also
-    the memory of which kill-count milestones were announced, and lowering it
-    would announce them again.
+    This is the reading side, for a count nobody has corrected yet. The
+    stored count itself is brought down by `correct_plugin_boss_counts`.
     """
     if (isinstance(hiscores_count, int) and hiscores_count > 0 and plugin_count > hiscores_count
             and plugin_updated_at is not None and hiscores_at is not None
