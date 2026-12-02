@@ -694,6 +694,14 @@ async def _participants(now: datetime) -> list:
     return _participants_cache["rows"]
 
 
+def more_to_do(taken: int, stats: dict) -> bool:
+    """Whether the host loop should come straight back after this cycle:
+    work was left over, or the batch was full (so more is very likely due)."""
+    if stats.get("blocked"):
+        return False
+    return bool(stats.get("more")) or taken >= BATCH
+
+
 async def run_cycle(redis_conn=None, now: Optional[datetime] = None) -> dict:
     """One pass: plan, then look up the most urgent few. Never raises."""
     stats = {"due": 0, "polled": 0, "skipped": None}
@@ -731,6 +739,13 @@ async def run_cycle(redis_conn=None, now: Optional[datetime] = None) -> dict:
         deadline = time.monotonic() + CYCLE_BUDGET_SECONDS
         async with aiohttp.ClientSession() as http:
             await work(http, redis_conn, items, deadline, stats)
+        # A full batch that finished inside the budget is not the end of the
+        # work, only of the batch: come straight back. At 500 ms a batch never
+        # finished in time, so this never showed; at 300 ms it did, and the
+        # host loop rested a minute after every 36 seconds of work. Lookups
+        # an hour FELL from 6,000 to 4,200 when the pace was raised
+        # (2026-12-01 to 12-02).
+        stats["more"] = more_to_do(len(items), stats)
         stats.pop("blocked", None)
         stats["requests_today"] = hiscores.requests_today(redis_conn)
         stats["interval_ms"] = hiscores.current_interval(redis_conn)

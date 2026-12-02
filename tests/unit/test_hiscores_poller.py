@@ -1058,6 +1058,15 @@ class TestWork:
                                 _time.monotonic() + 0.05, stats))
         assert stats["more"] is True and 0 < stats["polled"] < 50
 
+    def test_a_full_batch_that_finished_in_time_still_says_there_is_more(self, monkeypatch):
+        """2026-12-02: at 300 ms a batch finished inside its budget, the loop
+        rested a minute after each, and lookups an hour fell by a third."""
+        monkeypatch.setattr(poller, "BATCH", 120)
+        assert poller.more_to_do(120, {"more": False}) is True
+        assert poller.more_to_do(40, {"more": False}) is False
+        assert poller.more_to_do(40, {"more": True}) is True
+        assert poller.more_to_do(120, {"more": False, "blocked": True}) is False
+
     def test_event_participants_go_before_the_background_tier(self, monkeypatch):
         order = []
 
