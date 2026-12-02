@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  group {gid} {name!r}: {n}")
         for r in stale[: args.show]:
             print(f"  row {r['id']}: user {r['user_id']} -> group {r['group_id']} {r['group_name']!r}")
-        if len(stale) > args.show:
+        if args.show and len(stale) > args.show:
             print(f"  ... {len(stale) - args.show} more")
 
         if not args.apply:
