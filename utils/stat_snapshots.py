@@ -131,13 +131,33 @@ def client_boss_scores(kill_counts: Optional[Mapping[str, Any]]) -> Dict[str, in
     for name, count in (kill_counts or {}).items():
         if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
             continue
-        slug = metric_slug(name)
-        slug = _CLIENT_BOSS_ALIASES.get(slug, slug)
-        if slug not in bosses:
-            slug = slug[4:] if slug.startswith("the_") else f"the_{slug}"
-        if slug in bosses and count > out.get(slug, 0):
+        slug = _client_boss_metric(name, bosses, metric_slug)
+        if slug and count > out.get(slug, 0):
             out[slug] = count
     return out
+
+
+def _client_boss_metric(name: str, bosses, metric_slug) -> Optional[str]:
+    slug = metric_slug(name)
+    slug = _CLIENT_BOSS_ALIASES.get(slug, slug)
+    if slug not in bosses:
+        slug = slug[4:] if slug.startswith("the_") else f"the_{slug}"
+    return slug if slug in bosses else None
+
+
+def client_boss_names(kill_counts: Optional[Mapping[str, Any]]) -> Dict[str, Optional[str]]:
+    """Each client kill-count name beside the hiscores metric it resolves to
+    (None when it resolves to nothing), for checking the name table against
+    what clients really send. Never raises."""
+    try:
+        from utils import efficiency
+        from utils.osrs_hiscores import metric_slug
+
+        bosses = set(efficiency.tables()["bosses"])
+        return {str(name): _client_boss_metric(str(name), bosses, metric_slug)
+                for name in (kill_counts or {})}
+    except Exception:
+        return {}
 
 
 def plugin_boss_scores(db_session, player_id: int,

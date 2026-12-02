@@ -115,6 +115,31 @@ async def state_sync():
     return jsonify({"accepted": True, **result}), 200
 
 
+def _record_kill_count_names(kill_counts) -> None:
+    """Tally which kill-count names clients send and what each resolves to,
+    in Redis hash ``state_sync:kc_names`` (field ``metric|name``, ``-`` for a
+    name that resolves to nothing; kept 30 days, at most 3000 names). A boss
+    whose client name is not in the alias table shows up here under ``-``.
+    Never raises."""
+    if not kill_counts:
+        return
+    try:
+        from utils.redis import redis_client
+        from utils.stat_snapshots import client_boss_names
+
+        conn = redis_client.client
+        key = "state_sync:kc_names"
+        if conn.hlen(key) >= 3000:
+            return
+        pipe = conn.pipeline()
+        for name, metric in client_boss_names(kill_counts).items():
+            pipe.hincrby(key, f"{metric or '-'}|{name[:64]}", 1)
+        pipe.expire(key, 30 * 86400)
+        pipe.execute()
+    except Exception:
+        pass
+
+
 def _record_sync_cost(source, body_bytes: int, seconds: float) -> None:
     """Count what progress syncs cost, per hour and per trigger, in Redis hash
     ``state_sync:cost:{YYYYMMDDHH}`` (kept three days): how many, how long
@@ -286,6 +311,7 @@ def _apply_snapshot(player_name, acc_hash, snapshot):
         diary_tiers = parse_diary_tiers(snapshot.get("diary_tiers"))
         skills = parse_skills(snapshot.get("skills"))
         kill_counts = parse_kill_counts(snapshot.get("kill_counts"))
+        _record_kill_count_names(kill_counts)
 
         previous_items = {
             row.item_id: row.quantity
