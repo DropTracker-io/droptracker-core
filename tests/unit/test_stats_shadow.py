@@ -140,6 +140,16 @@ class TestValuesAt:
         assert got["skills"]["attack"] == 1200 and got["activities"] == {"zulrah": 44, "vorkath": 9}
         assert got["source"] == "plugin" and got["taken_at"] == T0 + timedelta(hours=2)
 
+    def test_a_newer_hiscores_reading_overrules_the_plugins_boss_count(self, s):
+        """2026-12-02: a plugin count above the hiscores, kept for days by 'higher wins'."""
+        _plugin(s, 7, T0, kc={"spindel": 333, "zulrah": 40}, attack=1200)
+        _hiscores(s, 7, T0 + timedelta(minutes=5), {"attack": 1200, "hitpoints": 1154}, {"spindel": 316, "zulrah": 44})
+        got = store.values_at(s, 7, T0 + timedelta(hours=1))
+        assert got["activities"] == {"spindel": 316, "zulrah": 44} and got["skills"]["attack"] == 1200
+        # While the plugin is the newer of the two it may still be ahead.
+        _plugin(s, 7, T0 + timedelta(hours=2), kc={"spindel": 318}, attack=1300)
+        assert store.values_at(s, 7, T0 + timedelta(hours=3))["activities"]["spindel"] == 318
+
     def test_plugin_counters_that_do_not_match_the_hiscores_are_never_used(self, s):
         # The plugin's Colosseum chest count is not Sol Heredit's kill count.
         _hiscores(s, 7, T0, {"attack": 900}, {"sol_heredit": 3, "zulrah": 40})

@@ -543,6 +543,13 @@ def values_at(db_session, player_id: int, when: datetime) -> Optional[dict]:
     have every boss but lag until logout. XP and kill counts only ever go up,
     so the two newest rows (one per source) are merged by taking the higher
     value of each metric. ``source`` names whichever row is newer.
+
+    One exception: where a hiscores row is NEWER than the plugin row, its
+    count for a boss replaces the plugin's. The hiscores are the game's own
+    record as of the last logout, so a later hiscores count that is lower
+    means the plugin's was wrong, and "higher wins" kept that wrong number
+    for good (9 bosses on a handful of players, 2026-12-02: a plugin count 1
+    to 17 above the hiscores, days running).
     """
     from db.models import PlayerStatSnapshot
 
@@ -568,6 +575,12 @@ def values_at(db_session, player_id: int, when: datetime) -> Optional[dict]:
                 skills[skill] = xp
         for metric, score in _activities_of(row).items():
             if score > activities.get(metric, 0):
+                activities[metric] = score
+    by_source = {row.source: row for row in rows}
+    plugin_row, hiscores_row = by_source.get(SOURCE_PLUGIN), by_source.get(SOURCE_HISCORES)
+    if plugin_row is not None and hiscores_row is not None and hiscores_row.taken_at > plugin_row.taken_at:
+        for metric, score in _activities_of(hiscores_row).items():
+            if counts_only_up(metric):
                 activities[metric] = score
     newest = max(rows, key=lambda r: r.taken_at)
     return {"skills": skills, "activities": activities,
