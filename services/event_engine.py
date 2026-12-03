@@ -1754,6 +1754,8 @@ def _event_to_dict(event) -> dict:
         "requires_confirmation": bool(event.requires_confirmation),
         "submission_policy": getattr(event, "submission_policy", None) or "all",
         "message_config": getattr(event, "message_config", None),
+        # Hidden boards keep a tile's full requirement out of progress posts.
+        "tasks_visibility": getattr(event, "tasks_visibility", None) or "public",
         "has_bingo": bool(event.has_bingo),
         "kind": getattr(event, "kind", None) or "standard",
         "board_size": int(event.board_size or 5),
@@ -4136,7 +4138,9 @@ def _maybe_enqueue_progress(session, event: dict, task: dict, team_id, player_id
                             player_name, previous: int, current: int,
                             proof_url: Optional[str] = None,
                             matched_target: Optional[str] = None,
-                            threshold: Optional[int] = None) -> None:
+                            threshold: Optional[int] = None,
+                            received_qty: Optional[int] = None,
+                            include=None) -> None:
     """Enqueue an ``event_task_progress`` notification when the event's
     message_config asks for one ('all': every increment; 'milestones': only
     when a 25/50/75% threshold was crossed). Completion itself is announced
@@ -4260,7 +4264,68 @@ def _maybe_enqueue_progress(session, event: dict, task: dict, team_id, player_id
         return
     if effective == "milestones" and not crossed_pcts:
         return
+    _add_progress_item_detail(session, event, task, team_id, base_payload,
+                              matched_target, received_qty, target_threshold, include)
     _enqueue_notification(session, "event_task_progress", event, player_id, base_payload)
+
+
+# Task types whose ledger ``matched_target`` is an ITEM name (kc tasks carry
+# the boss name there, which must not be looked up as an item icon).
+_ITEM_TARGET_TASK_TYPES = ("item_collection", "pet_collection")
+
+
+def _add_progress_item_detail(session, event: dict, task: dict, team_id, payload: dict,
+                              matched_target, received_qty, threshold: int,
+                              include=None) -> None:
+    """Suggestion #267: name the item behind a progress post and what the tile
+    still needs. Adds ``received_item`` (+ ``received_qty``) — the sender turns
+    it into the section thumbnail and the "Received" line — and ``remaining``
+    segments (:func:`utils.task_progress.remaining_requirements`) for finite
+    item-list tiles.
+
+    Gated like the completion message's item line: the event's
+    ``item_details`` config (default on). ``remaining`` is also skipped on a
+    hidden board (it would spell out the tile's whole requirement) and on
+    repeatable tasks (the list resets every lap). Never raises — a progress
+    post without the extras is still a progress post."""
+    try:
+        from services.event_notifications import effective_message_config
+
+        if not effective_message_config(event.get("message_config")).get("item_details", True):
+            return
+        if task.get("type") not in _ITEM_TARGET_TASK_TYPES:
+            return
+        kind = _list_kind(task)
+        if matched_target:
+            payload["received_item"] = matched_target
+            if kind == "point_collection":
+                # Ledger quantity is a point credit there, not an item count.
+                payload["points_based"] = True
+            elif received_qty:
+                payload["received_qty"] = int(received_qty)
+        if (team_id is None
+                or (event.get("tasks_visibility") or "public") == "admins"
+                or _tr.is_repeatable(repeat_cap(event, task))):
+            return
+        if kind not in DISTINCT_ITEM_KINDS and kind != "groups":
+            return
+        from db.models import EventCompletion
+
+        rows = list(
+            session.query(EventCompletion)
+            .filter(EventCompletion.task_id == task["id"],
+                    EventCompletion.team_id == team_id,
+                    EventCompletion.status.in_(("auto", "confirmed", "manual")))
+            .all()
+        )
+        if include is not None and all(r.id != include.id for r in rows):
+            rows.append(include)
+        remaining = _tp.remaining_requirements(
+            rows, kind, parse_task_config(task.get("config")), threshold)
+        if remaining:
+            payload["remaining"] = remaining
+    except Exception as detail_err:
+        print(f"progress item detail failed for task {task.get('id')}: {detail_err}")
 
 
 def _current_leader(session, event_id: int, strict: bool = False):
@@ -5599,7 +5664,9 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
                 previous_progress - base, int(progress.progress or 0) - base,
                 proof_url=completion.proof_url,
                 matched_target=completion.matched_target,
-                threshold=threshold)
+                threshold=threshold,
+                received_qty=completion.quantity,
+                include=completion)
         return result
 
     if not repeatable or _tr.is_maxed(new_count, cap):

@@ -389,6 +389,48 @@ def _received_item_text(data: dict) -> Optional[str]:
     return label
 
 
+# Caps for the "still needed" line: a 40-item collection-log tile must not
+# turn one progress post into a wall of names.
+_REMAINING_MAX_NAMES = 8
+_REMAINING_MAX_SEGMENTS = 4
+
+
+def _remaining_text(data: dict) -> Optional[str]:
+    """What a tile still needs (suggestion #267), from the ``remaining``
+    segments the engine attaches to progress posts — e.g. ``Bandos tassets,
+    Bandos boots`` when every listed item is still needed, ``2 more of
+    Armadyl hilt, Zamorak hilt, Saradomin hilt`` when only some are. Several
+    segments (a ``groups`` tile) are joined with `` · ``. None when absent,
+    so the line drops. Shared by the legacy embed and the V2 layout token."""
+    segments = (data or {}).get("remaining")
+    if not isinstance(segments, list):
+        return None
+    parts = []
+    for seg in segments[:_REMAINING_MAX_SEGMENTS]:
+        if not isinstance(seg, dict):
+            continue
+        items = [str(i) for i in (seg.get("items") or []) if i]
+        if not items:
+            continue
+        shown = items[:_REMAINING_MAX_NAMES]
+        names = ", ".join(shown)
+        if len(items) > len(shown):
+            names += f" +{len(items) - len(shown)} more"
+        try:
+            need = int(seg.get("need") or 0)
+        except (TypeError, ValueError):
+            need = 0
+        if seg.get("all") or need <= 0:
+            parts.append(names)
+        elif len(items) == 1:
+            parts.append(names if need == 1 else f"{format_gp(need)}× {names}")
+        else:
+            parts.append(f"{format_gp(need)} more of {names}")
+    if len(segments) > _REMAINING_MAX_SEGMENTS and parts:
+        parts.append(f"+{len(segments) - _REMAINING_MAX_SEGMENTS} more groups")
+    return " · ".join(parts) or None
+
+
 def fmt_pts(value) -> str:
     """Loot Sweep points are decimal-valued (a 1-pointer's 2nd receipt is 0.8),
     so render them tersely: ``9``, ``10.4`` — trailing ``.0`` dropped."""
@@ -883,8 +925,17 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
             spec["fields"].append(
                 {"name": "Progress", "value": f"`{format_gp(current)} / {format_gp(target)}`", "inline": True}
             )
-        if data.get("task_icon"):
-            spec["thumbnail"] = data["task_icon"]
+        # The item behind this step and what the tile still needs
+        # (suggestion #267; enriched at enqueue when item_details is on).
+        received = _received_item_text(data)
+        if received:
+            field("Received", received, inline=True)
+        remaining = _remaining_text(data)
+        if remaining:
+            field("Still needed", remaining, inline=False)
+        thumb = data.get("completion_icon") or data.get("task_icon")
+        if thumb:
+            spec["thumbnail"] = thumb
 
     elif notification_type == "event_board_turn":
         dice = data.get("dice") or []

@@ -321,3 +321,94 @@ def progress_from_rows(rows, progress_kind: str, config: dict, threshold: int) -
         # folds through ``points_fold``.)
         return count_progress_from_rows(rows, threshold)
     return count_progress_from_rows(rows, threshold)
+
+
+def _listed_item_names(items) -> list:
+    """``(normalized, display)`` pairs for an item list, in config order,
+    de-duplicated. Entries may be bare strings or ``{item_name|name}`` dicts."""
+    seen: set = set()
+    out: list = []
+    for it in (items or []):
+        raw = it if isinstance(it, str) else (
+            (it or {}).get("item_name") or (it or {}).get("name")
+            if isinstance(it, dict) else None)
+        key = norm(raw)
+        if key and key not in seen:
+            seen.add(key)
+            out.append((key, " ".join(str(raw).split())))
+    return out
+
+
+def remaining_requirements(rows, kind: Optional[str], config: dict,
+                           threshold: int) -> list:
+    """What a list task still needs, for "still needed" progress lines
+    (suggestion #267). Returns segments ``{"items": [display names],
+    "need": n}`` — ``need`` more drops from ``items`` — or ``[]`` when the
+    task is done or its kind has no finite list to name. ``all`` is True
+    when every listed item is still needed (render the bare list).
+
+    - :data:`DISTINCT_ITEM_KINDS`: one segment of the listed items not yet
+      collected; ``need`` is what the distinct fold still lacks, so a manual
+      wildcard row (counts, but names no item) shrinks ``need`` without
+      ticking off a name — the line then reads "N more of …".
+    - ``groups``: one segment per unsatisfied group. Distinct-mode groups
+      list their missing items; a quantity ``any_of`` group lists all of its
+      items, since any of them still counts.
+
+    Every other kind (count, any_of, point_collection, any_path) returns
+    ``[]``: the progress bar already says how much is left, and an any_path
+    task has no single list to name. Pure: same row shape as the folds."""
+    config = config if isinstance(config, dict) else {}
+    if kind in DISTINCT_ITEM_KINDS:
+        listed = _listed_item_names(config.get("items")) or _listed_item_names(
+            config.get("any_of"))
+        if not listed:
+            return []
+        have = {norm(getattr(r, "matched_target", None)) for r in rows
+                if not _is_coin_bonus(r)}
+        need = threshold - distinct_progress_from_rows(rows, threshold)
+        missing = [disp for key, disp in listed if key not in have]
+        if need <= 0 or not missing:
+            return []
+        need = min(need, len(missing))
+        return [{"items": missing, "need": need, "all": need == len(missing)}]
+    if kind == "groups":
+        raw_groups = [g for g in (config.get("groups") or []) if isinstance(g, dict)]
+        parsed = parse_requirement_groups(config)
+        if not parsed:
+            return []
+        # parse_requirement_groups skips item-less groups; walk the raw list
+        # the same way so display names line up with the parsed tuples.
+        displays = [d for d in (_listed_item_names(g.get("items")) for g in raw_groups) if d]
+        distinct: list = [set() for _ in parsed]
+        folded = [0] * len(parsed)
+        for r in rows:
+            if _is_coin_bonus(r):
+                continue
+            name = norm(getattr(r, "matched_target", None))
+            if not name:
+                continue
+            for gi, (mode, names, _need) in enumerate(parsed):
+                if name in names:
+                    if mode in DISTINCT_GROUP_MODES:
+                        distinct[gi].add(name)
+                    else:
+                        folded[gi] += _qty(r)
+                    break
+        segments: list = []
+        for gi, (mode, _names, need) in enumerate(parsed):
+            disp = displays[gi] if gi < len(displays) else []
+            if mode in DISTINCT_GROUP_MODES:
+                left = need - len(distinct[gi])
+                items = [d for key, d in disp if key not in distinct[gi]]
+            else:
+                left = need - folded[gi]
+                items = [d for _key, d in disp]
+            if left > 0 and items:
+                if mode in DISTINCT_GROUP_MODES:
+                    left = min(left, len(items))
+                segments.append({"items": items, "need": left,
+                                 "all": (mode in DISTINCT_GROUP_MODES
+                                         and left == len(items))})
+        return segments
+    return []

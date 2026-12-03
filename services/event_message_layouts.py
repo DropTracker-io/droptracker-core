@@ -232,15 +232,20 @@ DEFAULT_LAYOUTS = {
         "accent_color": "#3498DB",
         "blocks": [
             {
-                # One "task tile": progress text on the left, the target item/
-                # NPC/skill icon (task_icon) as the thumbnail on the right.
+                # One "task tile": progress text on the left, the icon of the
+                # item that drove this step on the right (completion_icon —
+                # the sender falls back to the tile's own icon for non-item
+                # tasks; suggestion #267). The received / still-needed lines
+                # drop when unresolved (item_details off, non-list tiles).
                 # Degrades to a plain text block when the icon can't resolve.
                 "type": "section",
                 "content": "### \U0001F4C8 {team_name} — {task_label}\n"
                            "-# Passed **{milestone_pct}%**\n"
                            "{progress_bar} `{progress} / {target}`\n"
+                           "**Received** {received_line}\n"
+                           "**Still needed** {remaining_line}\n"
                            "-# by {player_name}",
-                "thumbnail": "{task_icon}",
+                "thumbnail": "{completion_icon}",
             },
         ],
     },
@@ -677,10 +682,13 @@ TOKEN_DOCS = {
     "points": {"help": "Points awarded", "sample": "25"},
     "bonus_points": {"help": "Bonus points awarded", "sample": "50"},
     "team_score": {"help": "The team's total score", "sample": "120"},
-    "received_line": {"help": "The item that finished the task and how much of the "
+    "received_line": {"help": "The item that finished (or advanced) the task and how much of the "
                               "requirement it filled (drops when the task is named "
                               "after the item)",
                       "sample": "**Bandos chestplate** — filled the whole requirement"},
+    "remaining_line": {"help": "What the tile still needs: the items not collected yet "
+                               "(item-list tiles only; drops when unknown)",
+                       "sample": "2 more of Armadyl hilt, Zamorak hilt, Saradomin hilt"},
     "counted_line": {"help": "What the submission matched on: the item, boss or pet "
                              "that counted toward the task (drops when unknown)",
                      "sample": "**Counted** Fire light"},
@@ -911,7 +919,8 @@ TYPE_META = {
         "label": "Task progress", "group": "Progress",
         "description": "A team crossed a progress milestone on a task.",
         "tokens": ("team_name", "player_name", "task_label", "milestone_pct",
-                   "progress_bar", "progress", "target", "task_icon"),
+                   "progress_bar", "progress", "target", "task_icon",
+                   "completion_icon", "received_line", "remaining_line"),
         "standings": False,
     },
     "event_line": {
@@ -1534,7 +1543,7 @@ def notification_context(notification_type: str, data: dict) -> dict:
     so their lines drop out of the rendered message."""
     from services.event_notifications import (
         BOARD_TURN_LINE_KEYS, _completion_item_redundant, _fmt_minutes_left, _fmt_ts,
-        _received_item_text, event_url, fmt_pts, format_gp,
+        _received_item_text, _remaining_text, event_url, fmt_pts, format_gp,
         line_bonus_summary, sweep_contributor_lines,
     )
 
@@ -1602,7 +1611,10 @@ def notification_context(notification_type: str, data: dict) -> dict:
     # progress messages; completion_icon prefers a real proof screenshot and
     # falls back to the task icon. Both resolved by the sender.
     put("task_icon", data.get("task_icon"))
-    put("completion_icon", data.get("completion_icon"))
+    put("completion_icon", data.get("completion_icon")
+        # Progress layouts thumbnail {completion_icon} since suggestion #267;
+        # rows queued before the sender resolved it still show the tile icon.
+        or (data.get("task_icon") if notification_type == "event_task_progress" else None))
 
     # Task progress — abbreviated K/M/B above 100,000 (a 10,000,000 GP target
     # reads as "10.00M") so large loot_value/xp_target tasks stay readable;
@@ -1621,6 +1633,8 @@ def notification_context(notification_type: str, data: dict) -> dict:
     # text as the legacy embed's "Received" field so both renderers agree.
     if not _completion_item_redundant(data):
         put("received_line", _received_item_text(data))
+    # Progress posts (suggestion #267): what the tile still needs.
+    put("remaining_line", _remaining_text(data))
 
     # Pending review: what the submission matched on (suggestion #229).
     if data.get("matched_target"):

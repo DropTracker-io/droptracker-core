@@ -3641,10 +3641,11 @@ class NotificationService:
                 task_icon = self._resolve_task_icon_url(db_session, data.get('task_id'))
                 if task_icon:
                     data['task_icon'] = task_icon
-                if notification_type in ('event_completion',
+                if notification_type in ('event_completion', 'event_task_progress',
                                          'event_competition_bonus') + _SWEEP_TYPES:
                     # Section thumbnail = the item that was received (falls back
-                    # to the task tile when there's no resolvable item). Sweep
+                    # to the task tile when there's no resolvable item; progress
+                    # posts too since suggestion #267). Sweep
                     # group/set completions prefer the group's custom boss art
                     # when the payload carries one. The proof screenshot is NOT
                     # the thumbnail — it rides below as the full image
