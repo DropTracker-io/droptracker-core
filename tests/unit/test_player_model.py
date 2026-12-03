@@ -116,6 +116,8 @@ class TestPruneProtection:
         pm = sys.modules["services.player_model"]
 
         monkeypatch.setattr(pm, "MODEL_ROOT", str(tmp_path))
+        # Local backend: a box whose .env enables B2 would prune in the bucket.
+        monkeypatch.setattr(pm, "_b2_enabled", lambda: False)
         directory = pm.model_dir(7)
         os.makedirs(directory)
 
@@ -145,6 +147,8 @@ class TestPruneProtection:
         pm = sys.modules["services.player_model"]
 
         monkeypatch.setattr(pm, "MODEL_ROOT", str(tmp_path))
+        # Local backend: a box whose .env enables B2 would prune in the bucket.
+        monkeypatch.setattr(pm, "_b2_enabled", lambda: False)
         directory = pm.model_dir(8)
         os.makedirs(directory)
         for i in range(6):
