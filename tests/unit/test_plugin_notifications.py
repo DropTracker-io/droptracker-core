@@ -863,6 +863,15 @@ class TestFanOutDisplay:
         assert by_player[1]["data"]["team_score"] == 500
         assert by_player[1]["id"] == by_player[3]["id"]
 
+    def test_only_player_ids_narrows_the_audience(self, wired):
+        # bug #266: an individual race's bonus is the earner's news only, and
+        # the narrowing never reaches past the resolved audience.
+        pushed, _ = wired
+        assert pn.fan_out_event_notification(
+            object(), "event_started", {"id": 9, "name": "Bingo"}, {},
+            only_player_ids={3, 99}) == 1
+        assert [pid for pid, _ in pushed] == [3]
+
     def test_a_compose_failure_still_delivers_the_plain_envelope(self, wired, monkeypatch):
         pushed, display = wired
 

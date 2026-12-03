@@ -5473,8 +5473,14 @@ def _competition_side_effects(session, event: dict, task: dict, completion,
         }
         _enqueue_notification(session, "event_competition_bonus", event,
                               player_id, payload)
-        # In-game plugin inbox: "+N pts — <reason>". Best-effort; unit-test
-        # stubs lack the plugin module.
+        # In-game plugin inbox: "+N pts — <reason>". It follows the event's
+        # bonus-award switch like the Discord post does, and in an individual
+        # race it goes to the player who earned it only: SOTW/BOTW put the
+        # whole clan on one team, so the team audience was every member, for
+        # every other member's bonus (bug #266). Best-effort; unit-test stubs
+        # lack the plugin module.
+        if not _competition_bonus_in_game_wanted(event):
+            return result
         try:
             from services.plugin_notifications import (
                 fan_out_event_notification, resolve_item_icon_id,
@@ -5492,13 +5498,27 @@ def _competition_side_effects(session, event: dict, task: dict, completion,
                 icon = resolve_item_icon_id(session, completion.matched_target)
                 if icon:
                     plugin_payload["icon_item_id"] = icon
-            fan_out_event_notification(session, "event_task_progress", event,
-                                       plugin_payload)
+            fan_out_event_notification(
+                session, "event_task_progress", event, plugin_payload,
+                only_player_ids=(None if config.is_team_race else {player_id}))
         except ImportError:
             pass
         except Exception as plugin_err:
             print(f"competition plugin fan-out failed: {plugin_err}")
     return result
+
+
+def _competition_bonus_in_game_wanted(event: dict) -> bool:
+    """Whether a competition bonus award may reach players in game: the
+    event's ``event_competition_bonus`` switch, the one that also mutes its
+    Discord post (bug #266)."""
+    try:
+        from services.event_notifications import (effective_message_config,
+                                                  should_send_event_message)
+    except ImportError:  # unit-test stubs
+        return True
+    return should_send_event_message(
+        effective_message_config(event.get("message_config")), "event_competition_bonus")
 
 
 def _revoke_competition(session, event: dict, task: dict, team_id, completion) -> dict:

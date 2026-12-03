@@ -1914,8 +1914,12 @@ def player_pref_enabled(session, player_id, pref_type: str) -> bool:
 
 
 def fan_out_event_notification(session, notification_type: str, event: dict,
-                               data: dict) -> int:
+                               data: dict, only_player_ids=None) -> int:
     """Deliver one event notification to every in-game recipient.
+
+    ``only_player_ids`` narrows the audience to those players (still only
+    the ones on the resolved team/event): a competition bonus in an
+    individual race is the earner's news, not the whole clan's (bug #266).
 
     The ``notification_queue`` row this mirrors carries only the *acting*
     player; the in-game audience is the whole team (or all event
@@ -1951,6 +1955,9 @@ def fan_out_event_notification(session, notification_type: str, event: dict,
             else:
                 team_of = _event_player_teams(read_session, event_id)
                 player_ids = list(team_of)
+            if only_player_ids is not None:
+                wanted = {int(p) for p in only_player_ids if p is not None}
+                player_ids = [pid for pid in player_ids if pid in wanted]
             if not player_ids:
                 return 0
             disabled = _players_with_type_disabled(

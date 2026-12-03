@@ -692,3 +692,47 @@ class TestTeamScoreWrite:
         assert engine._set_competition_team_score(session, 1, 13.0) == 13
         assert isinstance(team.score, int)
         assert engine._set_competition_team_score(session, None, 5) is None
+
+
+# ── in-game bonus delivery (bug #266) ────────────────────────────────────────
+
+class TestBonusInGameDelivery:
+    """A bonus award reaches players in game only while the event's
+    ``event_competition_bonus`` switch is on, and in an individual race only
+    the earner hears about it (SOTW/BOTW put the whole clan on one team)."""
+
+    def _run(self, monkeypatch, message_config=None, config=BOTW_CONFIG):
+        _en_path = os.path.join(_ROOT, "services", "event_notifications.py")
+        _en_spec = importlib.util.spec_from_file_location("_en_for_comp_ut", _en_path)
+        en = importlib.util.module_from_spec(_en_spec)
+        _en_spec.loader.exec_module(en)
+        monkeypatch.setitem(sys.modules, "services.event_notifications", en)
+        calls = []
+        fake_pn = SimpleNamespace(
+            fan_out_event_notification=lambda s, ntype, ev, data, only_player_ids=None:
+                calls.append((ntype, data, only_player_ids)) or 1,
+            resolve_item_icon_id=lambda s, name: None,
+        )
+        monkeypatch.setitem(sys.modules, "services.plugin_notifications", fake_pn)
+        monkeypatch.setattr(engine, "_publish", lambda *a: None)
+        monkeypatch.setattr(engine, "_enqueue_notification", lambda *a, **k: None)
+        progress = SimpleNamespace(progress=0, completed=False)
+        team = SimpleNamespace(id=1, score=1)
+        kill = _ledger_row(1, 5, 1)
+        bonus = _ledger_row(2, 5, 5, note="bonus:time_under:2 | 0:55", source_type="pb")
+        session = _Session(ledger=[kill, bonus], progress=progress, team=team)
+        event = {"id": 7, "name": "E", "message_config": message_config}
+        engine._apply_competition(session, None, event, _task(config), bonus,
+                                  player_name="Alice")
+        return calls
+
+    def test_individual_race_tells_only_the_earner(self, monkeypatch):
+        calls = self._run(monkeypatch)
+        assert len(calls) == 1
+        ntype, data, only = calls[0]
+        assert ntype == "event_task_progress" and data["points"] == 5
+        assert only == {5}
+
+    def test_switching_bonus_awards_off_silences_the_game_too(self, monkeypatch):
+        off = json.dumps({"toggles": {"event_competition_bonus": False}})
+        assert self._run(monkeypatch, message_config=off) == []
