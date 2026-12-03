@@ -168,3 +168,39 @@ class TestRestrictedEventRequests:
         r = await client.get("/api/v1/events/42")
         assert r.status_code == 404
         assert (await r.get_json())["title"] == "Event not found"
+
+
+class TestMemberGroupIdsOwnedAccounts:
+    """bug #262: a clan membership row may name only the player (user_id
+    NULL). It must still count for the user who owns that account."""
+
+    def test_membership_query_matches_user_or_owned_player(self):
+        from sqlalchemy.dialects import mysql
+
+        seen = []
+
+        class _Q:
+            def __init__(self, *cols):
+                self.cols = cols
+
+            def filter(self, *conds):
+                seen.extend(conds)
+                return self
+
+            def all(self):
+                return []
+
+        class _S:
+            def query(self, *cols):
+                return _Q(*cols)
+
+        assert evr._member_group_ids(_S(), 3742) == set()
+        sql = " ".join(
+            str(c.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
+            for c in seen)
+        assert "user_group_association.user_id = 3742" in sql
+        assert "user_group_association.player_id IN" in sql
+        assert "players.user_id = 3742" in sql
+
+    def test_anonymous_viewer_belongs_nowhere(self):
+        assert evr._member_group_ids(object(), None) == set()

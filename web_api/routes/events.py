@@ -542,13 +542,23 @@ def _assert_roster_capacity(s, ev: Event, team_id: int, player_ids, *,
 def _member_group_ids(s, viewer_id) -> set[int]:
     """Group ids the viewer belongs to: membership rows
     (user_group_association) plus explicit web admin grants (group_admins) —
-    the same union the /me groups list reports."""
+    the same union the /me groups list reports.
+
+    A membership row may name only the PLAYER (user_id NULL: the clan roster
+    sync writes accounts, and a later RSN claim doesn't backfill the user).
+    Those count for the viewer through the accounts they own, or a clan's own
+    members are refused its private events (bug #262: 330 of Frontier PvM's
+    439 rows, 2 of a bingo's 28 players)."""
     if viewer_id is None:
         return set()
+    from sqlalchemy import select
+
+    own_players = select(Player.player_id).where(Player.user_id == viewer_id)
     gids = {
         gid
         for (gid,) in s.query(user_group_association.c.group_id)
-        .filter(user_group_association.c.user_id == viewer_id)
+        .filter(sa_or(user_group_association.c.user_id == viewer_id,
+                    user_group_association.c.player_id.in_(own_players)))
         .all()
         if gid is not None
     }
@@ -1097,21 +1107,8 @@ async def list_events():
             if group_id is None and mine:
                 if viewer_id is None:
                     return []  # anonymous "mine" is empty, never the global list
-                # Memberships (user_group_association) + web admin grants —
-                # the same union /me reports as the user's groups.
-                my_gids = {
-                    gid
-                    for (gid,) in s.query(user_group_association.c.group_id)
-                    .filter(user_group_association.c.user_id == viewer_id)
-                    .all()
-                    if gid is not None
-                }
-                my_gids |= {
-                    gid
-                    for (gid,) in s.query(GroupAdmin.group_id)
-                    .filter(GroupAdmin.user_id == viewer_id)
-                    .all()
-                }
+                # Memberships (user or owned account) + web admin grants.
+                my_gids = _member_group_ids(s, viewer_id)
                 # Include clan-vs-clan events my groups accepted as opponents,
                 # matching the per-group listing below.
                 participant_event_ids = s.query(EventGroup.event_id).filter(
