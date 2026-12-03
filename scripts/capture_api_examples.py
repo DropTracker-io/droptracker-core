@@ -111,10 +111,37 @@ def plan(sections: list[str]) -> list[dict]:
     for key in sections:
         if key in ("identity", "drop_ids"):
             continue
-        include = "drops,drop_ids&max_drops=2&since={since}" if key == "drops" else key
+        include = ("drops,drop_ids&max_drops=2&since={since}&until={until}"
+                   if key == "drops" else key)
         out.append(dict(id=f"section:{key}", scope="group", section=key,
                         path=f"/v2/players/{p}?include={include}"))
     return out
+
+
+def drops_window() -> tuple[int, int]:
+    """A drop-feed window (at most the API's 7 days) ending at PLAYER's latest
+    drop, so the drops example is never empty.
+
+    The docs promise a ``drop_id`` on each drop, and a capture that just took
+    "the last week" showed none in a week the player did not play (2026-11-24),
+    which is what web's data-api-docs test caught. Falls back to the last week
+    when the player has no drops at all.
+    """
+    from sqlalchemy import text
+    from db.models import Session
+
+    now = int(datetime.now(timezone.utc).timestamp())
+    session = Session()
+    try:
+        latest = session.execute(text(
+            "SET STATEMENT max_statement_time=5 FOR "
+            "SELECT UNIX_TIMESTAMP(MAX(d.date_added)) FROM drops d "
+            "JOIN players p ON p.player_id = d.player_id WHERE p.player_name = :name"
+        ), {"name": PLAYER}).scalar()
+    finally:
+        session.close()
+    until = min(now, int(latest) + 60) if latest else now
+    return until - 7 * 86400 + 60, until
 
 
 async def capture() -> dict:
@@ -153,12 +180,12 @@ async def capture() -> dict:
     app = data_api.create_app()
     client = app.test_client()
     registry = getattr(sect, "REGISTRY", None) or getattr(sect, "SECTIONS", {})
-    since = int(datetime.now(timezone.utc).timestamp()) - 7 * 86400
+    since, until = drops_window()
     examples = []
     for item in plan(list(registry)):
         current["scope"] = item["scope"]
         current["group"] = item.get("group", GROUP_ID)
-        path = item["path"].format(since=since)
+        path = item["path"].format(since=since, until=until)
         response = await client.get(path)
         body = await response.get_json()
         shown = body
