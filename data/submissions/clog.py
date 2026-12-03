@@ -4,6 +4,8 @@ from datetime import datetime
 
 from sqlalchemy.exc import IntegrityError
 
+from utils import clog_slots
+
 from .common import (
     is_side_world,
     get_world_model,
@@ -223,6 +225,15 @@ async def clog_processor(clog_data, external_session=None, world_type="main"):
     if npc_id is None:
         print(f"We did not find an npc for {npc_name}, aborting")
         return
+    reading = clog_slots.plugin_reading(clog_data) if not clog_entry else None
+    if reading is not None:
+        # The varp the plugin read can be behind by one, by more, or already
+        # current; chain from the last count instead of always adding one
+        # (bug #264, utils/clog_slots).
+        raw_done, raw_total = reading
+        slots_unlocked = clog_slots.estimate(
+            raw_done, raw_total, clog_slots.load_anchor(world_type, player_id), item_name)
+        reported_slots = slots_unlocked
     if not clog_entry:
         clog_entry = clog_model(
             player_id=player_id,
@@ -283,6 +294,8 @@ async def clog_processor(clog_data, external_session=None, world_type="main"):
     print("Committing session")
     session.commit()
 
+    if is_new_clog and reading is not None and slots_unlocked:
+        clog_slots.save_anchor(world_type, player_id, slots_unlocked, item_name)
     if is_new_clog:
         # A pet's slot: the pet processor reads this to tell a new pet that
         # went to Probita from a duplicate (bug #244, utils/pet_notifications).

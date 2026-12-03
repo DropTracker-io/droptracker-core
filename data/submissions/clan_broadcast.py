@@ -1260,6 +1260,17 @@ async def _record_for_subject(
         # double-count a plugin one: no reconciliation needed.
         return _process_chat_delve(session, use_external_session, parsed, subject, stamp)
 
+    if parsed.kind == "collection_log" and parsed.extra.get("log_slots"):
+        # The game's own count for this unlock: it re-anchors the plugin
+        # count chain (bug #264), even when the plugin's copy wins below.
+        try:
+            from utils.clog_slots import record_truth
+
+            record_truth(world_type, subject.player_id, parsed.extra.get("log_slots"),
+                         parsed.item_name, stamp.timestamp())
+        except Exception:
+            pass
+
     if subject.account_hash and not _is_temp_account_hash(subject.account_hash):
         # Plugin-user reconciliation. Their own structured submission is
         # strictly richer, so it wins whenever it exists — but the plugin can
