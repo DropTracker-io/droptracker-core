@@ -140,6 +140,29 @@ def test_heard_line_is_not_delivered_and_clears_the_flag(monkeypatch):
     assert not muted.is_flagged(SLUG, 1)
 
 
+def test_a_clanmate_outside_the_bridge_groups_still_hears_the_line(monkeypatch):
+    # bug #263: clanmate 2 is online in the clan (a witness) but in no group
+    # with the bridge on, so clan_chat drops their copy before the claim. The
+    # copy is still noted as a witness, and the sender is not muted.
+    fake, pushed = _env(monkeypatch, online=[1, 2])
+    fake.hashes[SEEN] = {"1": 1, "_shown": 1}
+    muted.note_witness(SLUG, DIGEST, 2)
+    _say()
+    counts = muted.process_due_checks(now=muted.time.time() + 60)
+    assert counts["heard"] == 1 and counts["unheard"] == 0
+    assert pushed == []
+    assert not muted.is_flagged(SLUG, 1)
+
+
+def test_the_senders_own_witness_mark_proves_nothing(monkeypatch):
+    fake, pushed = _env(monkeypatch, online=[1, 2])
+    fake.hashes[SEEN] = {"1": 1, "_shown": 1}
+    muted.note_witness(SLUG, DIGEST, 1)
+    _say()
+    assert muted.process_due_checks(now=muted.time.time() + 60)["unheard"] == 1
+    assert muted.is_flagged(SLUG, 1)
+
+
 def _heard_key(player_id=1):
     return muted.HEARD_KEY_TEMPLATE.format(clan_slug=SLUG, player_id=player_id)
 

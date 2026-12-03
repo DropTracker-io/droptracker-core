@@ -100,24 +100,45 @@ async def clan_chat_processor(chat_data, external_session=None, world_type="main
     if not first_relay_delivery(relayer.player_id, chat_data.get("guid")):
         return SubmissionResponse(True, "Line already received (plugin retry)")
 
-    if not relayer_within_rate_limit(relayer.player_id):
-        return SubmissionResponse(False, "Clan chat rate limit exceeded")
-
     slug = clan_slug(clan_name)
     if not slug:
         return SubmissionResponse(False, "Missing clan name")
 
+    def _line_digest():
+        raw = hashlib.sha256(f"{sender}|{message}".encode("utf-8")).hexdigest()[:24]
+        # Every client censors profanity for itself ("Bowfa" -> "Bow*a"), so
+        # one line reaches us in several spellings. They must share one
+        # digest, or each mirrors separately and a censored self line looks
+        # unheard (muted).
+        return canonical_line_digest(slug, sender, message, raw)
+
+    def _note_witness():
+        # A copy we won't keep still proves the game delivered the line to
+        # this clanmate. Their plugin counts as a witness for the muted check
+        # (it is online in the clan), so their copy must count too, or the
+        # sender is flagged muted when only such clanmates are around
+        # (bug #263).
+        if is_own_line(chat_data.get("self"), sender, relayer.player_name):
+            return
+        try:
+            from services import clan_chat_muted
+
+            clan_chat_muted.note_witness(slug, _line_digest(), relayer.player_id)
+        except Exception:
+            pass
+
+    if not relayer_within_rate_limit(relayer.player_id):
+        _note_witness()
+        return SubmissionResponse(False, "Clan chat rate limit exceeded")
+
     bound = bridge_bound_groups(session, relayer.player_id, slug)
     if not bound:
+        _note_witness()
         return SubmissionResponse(
             False, "No group of yours has the clan chat bridge enabled for this clan"
         )
 
-    digest = hashlib.sha256(f"{sender}|{message}".encode("utf-8")).hexdigest()[:24]
-    # Every client censors profanity for itself ("Bowfa" -> "Bow*a"), so one
-    # line reaches us in several spellings. They must share one digest, or each
-    # mirrors separately and a censored self line looks unheard (muted).
-    digest = canonical_line_digest(slug, sender, message, digest)
+    digest = _line_digest()
     claimed = claim_relayed_line(
         f"chatbridge:seen:{slug}:{digest}", relayer.player_id, CHAT_SEEN_TTL_SECONDS
     )

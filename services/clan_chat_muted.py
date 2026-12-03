@@ -83,6 +83,14 @@ DELIVERED_TTL_SECONDS = 180
 #: check window.
 SEEN_KEY_TEMPLATE = "chatbridge:seen:{clan_slug}:{digest}"
 
+#: Copies of a line from clanmates whose plugin is online in the clan (so they
+#: count as witnesses, see _online) but who belong to no group with the bridge
+#: on for it: clan_chat drops those copies before the claim, so they never
+#: reach the seen hash. Without this the line looked unheard and a relayer
+#: whose only listeners were such clanmates was flagged muted (bug #263).
+WITNESS_KEY_TEMPLATE = "chatbridge:witness:{clan_slug}:{digest}"
+WITNESS_TTL_SECONDS = 60
+
 
 def _redis():
     from utils.redis import RedisClient
@@ -143,6 +151,19 @@ def mark_heard(clan_slug: str, player_id) -> None:
     flag and records the proof the next unheard line is weighed against."""
     try:
         _mark_heard(_redis(), clan_slug, int(player_id))
+    except Exception:
+        pass
+
+
+def note_witness(clan_slug: str, digest: str, relayer_id) -> None:
+    """Record that a clanmate's game delivered this line to them, when their
+    copy is not otherwise kept (no bridge-bound group). Best-effort."""
+    try:
+        key = WITNESS_KEY_TEMPLATE.format(clan_slug=clan_slug, digest=digest)
+        pipe = _redis().pipeline()
+        pipe.sadd(key, str(int(relayer_id)))
+        pipe.expire(key, WITNESS_TTL_SECONDS)
+        pipe.execute()
     except Exception:
         pass
 
@@ -246,11 +267,12 @@ def _settle(record: dict) -> str:
     pipe = client.pipeline()
     pipe.hgetall(SEEN_KEY_TEMPLATE.format(clan_slug=slug, digest=digest))
     pipe.smembers(DELIVERED_KEY_TEMPLATE.format(clan_slug=slug, digest=digest))
-    seen, delivered_raw = pipe.execute()
+    pipe.smembers(WITNESS_KEY_TEMPLATE.format(clan_slug=slug, digest=digest))
+    seen, delivered_raw, witnesses_raw = pipe.execute()
     delivered = _decode_ids(delivered_raw)
     flag_key = MUTED_FLAG_KEY_TEMPLATE.format(clan_slug=slug, player_id=sender_id)
 
-    if _heard_by_others(seen, sender_id):
+    if _heard_by_others(seen, sender_id) or (_decode_ids(witnesses_raw) - {sender_id}):
         _mark_heard(client, slug, sender_id)
         return "heard"
 

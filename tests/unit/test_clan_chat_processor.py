@@ -79,3 +79,53 @@ def test_only_the_relayer_can_speak_for_themselves():
     assert cc.is_own_line("true", "Someone Else", "Muted Mike") is False
     assert cc.is_own_line(None, "Muted Mike", "Muted Mike") is False
     assert cc.is_own_line("true", "Muted Mike", "") is False
+
+
+def _past_auth(monkeypatch, bound):
+    """Auth succeeds; the bridge and muted modules are recorded fakes."""
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cc, "select_session_and_flag", lambda _ext: (object(), False))
+    relayer = SimpleNamespace(player_id=7, player_name="Relayer")
+
+    async def ok_auth(_session, _name, _hash, _key):
+        return relayer, True, True
+
+    monkeypatch.setattr(cc, "ensure_player_and_auth", ok_auth)
+    witnesses = []
+    fake_bridge = SimpleNamespace(
+        is_bridge_echo=lambda s: False,
+        bridge_bound_groups=lambda s, pid, slug: dict(bound),
+        canonical_line_digest=lambda slug, sender, msg, d: d,
+        claim_relayed_line=lambda *a: True,
+        first_relay_delivery=lambda *a: True,
+        push_mirror_line=lambda *a, **k: True,
+        relayer_within_rate_limit=lambda pid: True,
+    )
+    fake_muted = SimpleNamespace(
+        note_witness=lambda slug, digest, pid: witnesses.append((slug, digest, pid)),
+    )
+    monkeypatch.setitem(sys.modules, "services.clan_chat_bridge", fake_bridge)
+    monkeypatch.setitem(sys.modules, "services.clan_chat_muted", fake_muted)
+    monkeypatch.setattr(sys.modules["services"], "clan_chat_muted", fake_muted, raising=False)
+    return witnesses
+
+
+def test_an_unbound_clanmates_copy_is_noted_as_a_witness(monkeypatch):
+    # bug #263: the copy is not mirrored, but it proves the game delivered the
+    # line, so the sender must not be flagged muted for it.
+    witnesses = _past_auth(monkeypatch, bound={})
+    response = _run("Muted Mike")
+    assert response.success is False and "No group" in response.message
+    assert len(witnesses) == 1
+    slug, digest, pid = witnesses[0]
+    assert slug == "the best clan" and pid == 7 and digest
+
+
+def test_an_unbound_relayers_own_line_is_no_witness(monkeypatch):
+    witnesses = _past_auth(monkeypatch, bound={})
+    payload = _payload("Relayer")
+    payload["self"] = "true"
+    asyncio.run(cc.clan_chat_processor(payload))
+    assert witnesses == []
