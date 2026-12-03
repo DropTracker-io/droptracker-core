@@ -192,6 +192,71 @@ def _player_rank(player_id: int, partition: int) -> tuple[Optional[int], Optiona
         return None, None
 
 
+# How long one game mode's ranked board is reused. A batch run generates
+# thousands of player cards against the same closed month, so each mode's
+# board is built once per run rather than once per card.
+_MODE_BOARD_TTL = 300.0
+
+
+def _player_account_type(player_id: int) -> Optional[str]:
+    """The player's current game mode, or None if it has never been synced."""
+    try:
+        from web_api.common import player_account_types
+
+        return player_account_types().get(int(player_id))
+    except Exception:
+        return None
+
+
+def _mode_board(partition: int, mode: str) -> Optional[list[int]]:
+    """Player ids on the monthly board who share ``mode``, best first.
+
+    Same narrowing as the public ``?account_type=`` board
+    (web_api/routes/leaderboards.py): hidden players drop out before ranking,
+    so the card's number matches what the player sees on that board.
+    """
+    try:
+        from web_api.common import (
+            _rc, cache_get, cache_set, decode_member, hidden_player_ids,
+            leaderboard_key, player_account_types,
+        )
+
+        cache_key = f"recap:mode_board:{partition}:{mode}"
+        board = cache_get(cache_key, _MODE_BOARD_TTL)
+        if board is not None:
+            return board
+        conn = _rc()
+        if conn is None:
+            return None
+        types = player_account_types()
+        if not types:
+            return None
+        hidden = hidden_player_ids()
+        board = []
+        for member_raw in conn.zrevrange(leaderboard_key(partition), 0, -1):
+            pid = decode_member(member_raw)
+            if pid is None or pid in hidden or types.get(pid) != mode:
+                continue
+            board.append(pid)
+        cache_set(cache_key, board)
+        return board
+    except Exception:
+        return None
+
+
+def _player_mode_rank(
+    player_id: int, partition: int, mode: str
+) -> tuple[Optional[int], Optional[int]]:
+    """``(rank, ranked_players)`` among players of one game mode, 1-based."""
+    board = _mode_board(partition, mode)
+    if not board:
+        return None, None
+    try:
+        return board.index(int(player_id)) + 1, len(board)
+    except ValueError:
+        return None, len(board)
+
+
 # Groups that exist on the leaderboard but are not clans anyone competes with:
 # 0/1 are internal, and 2 ("DropTracker.io") is the global group every tracked
 # player belongs to. Mirrors the filter in web_api/routes/leaderboards.py
@@ -1000,6 +1065,28 @@ def compute_player_month(session, player_id: int, period: str) -> Optional[dict]
         "previous_position": prev_rank,
         "previous_of": prev_ranked,
     }
+    # Suggestion #268: an ironman measures themselves against other ironmen,
+    # not against mains with a GE. Exact mode (a hardcore ranks among
+    # hardcores), using the mode they hold when the card is generated: a
+    # hardcore who died mid-month is ranked as a regular ironman. Regular
+    # accounts and players who never synced a mode keep the global rank only.
+    mode = _player_account_type(player_id)
+    if mode and mode != "normal":
+        mode_rank, mode_ranked = _player_mode_rank(player_id, partition, mode)
+        if mode_rank:
+            prev_mode_rank, prev_mode_ranked = _player_mode_rank(
+                player_id, prev_partition, mode
+            )
+            payload["rank"].update({
+                "account_type": mode,
+                "mode_position": mode_rank,
+                "mode_of": mode_ranked,
+                "mode_percentile": (
+                    round(100.0 * mode_rank / mode_ranked, 1) if mode_ranked else None
+                ),
+                "mode_previous_position": prev_mode_rank,
+                "mode_previous_of": prev_mode_ranked,
+            })
     return _finalize(payload, period)
 
 
