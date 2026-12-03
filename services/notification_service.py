@@ -5525,6 +5525,9 @@ class NotificationService:
                 "{task_tier}": task_tier,
                 "{next_tier_points}": ca_state["next_tier_points"],
                 "{points_left}": ca_state["points_left"],
+                # The reward tier this task reached (suggestion #269); blank on
+                # any other task, which drops a line written for tier unlocks.
+                "{completed_tier}": data.get('completed_tier') or None,
             }
             value_dict.update(self._group_points_placeholder_map(data))
             value_dict.update(self._plugin_version_placeholder_map(data))
@@ -5545,8 +5548,13 @@ class NotificationService:
 
             # Send message
             formatted_name = get_formatted_name(player_name, group_id, db_session, player_id=player_id)
+            completed_tier = data.get('completed_tier')
             content = self._message_text(group_id, "ca", value_dict, formatted_name,
-                                         custom_embeds=upgrade_active)
+                                         custom_embeds=upgrade_active,
+                                         fallback=(notification_text.completed_ca_tier_content(
+                                             str(completed_tier), formatted_name)
+                                                   if completed_tier else None),
+                                         prefer_fallback=bool(completed_tier))
             notification_text.apply_footer(embed, group_id, "ca", value_dict)
             
             if image_url:

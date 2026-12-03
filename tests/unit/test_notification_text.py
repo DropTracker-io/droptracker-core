@@ -265,3 +265,13 @@ class TestCompletedCollectionLog:
         assert nt.plain_content("clog", values, "**Roalfe**") == (
             "**Roalfe** added **Bran** to their collection log (813/1,612)"
         )
+
+
+def test_completed_ca_tier_content():
+    """Suggestion #269: the built-in line for a CA tier unlock."""
+    from services import notification_text as nt
+    import sys
+    nt = sys.modules["services.notification_text"]
+    assert nt.completed_ca_tier_content("Elite", "@Roalfe") == (
+        "@Roalfe has reached the Elite tier of combat achievements!"
+    )

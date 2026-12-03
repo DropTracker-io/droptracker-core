@@ -586,6 +586,13 @@ TOKEN_DOCS: Dict[str, Dict[str, Any]] = {
         "optional": True,
     },
     "kc_received": {"help": "Kill count when the slot was filled", "sample": "412"},
+    # Combat achievements: only on the task that reaches a new reward tier
+    # (suggestion #269), so a line holding it disappears on every other task.
+    "completed_tier": {
+        "help": "The combat achievement tier this task reached (blank unless it reached one)",
+        "sample": "Elite",
+        "optional": True,
+    },
     # Optional: the client sends these only when it could read the game's
     # counters, so a "813/1,612" line has to be able to disappear.
     "slots_unlocked": {
@@ -820,7 +827,7 @@ TYPE_META: Dict[str, Dict[str, Any]] = {
         "label": "Combat achievement",
         "group": "Achievements",
         "description": "Posted when a member completes a combat achievement task.",
-        "tokens": ("task_name", "task_tier", "points_awarded", "total_points", "current_tier",
+        "tokens": ("task_name", "task_tier", "completed_tier", "points_awarded", "total_points", "current_tier",
                    "next_tier", "next_tier_points", "points_left",
                    "progress") + _POINTS_TOKENS + _MEDIA_TOKENS,
     },

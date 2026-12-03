@@ -362,3 +362,39 @@ async def test_nowait_does_not_refresh_a_fresh_table(monkeypatch):
     monkeypatch.setattr(ca_tiers, "_fetch_from_wiki", must_not_run)
     assert tier_thresholds_nowait() == CURRENT
     assert ca_tiers._refresh_task is None
+
+
+class TestUnlockedTier:
+    """Suggestion #269: the reward tier a completion reached."""
+
+    T = {"Easy": 41, "Medium": 169, "Hard": 436, "Elite": 1100,
+         "Master": 1965, "Grandmaster": 2697}
+
+    def test_crossing_a_threshold_names_the_tier(self):
+        from services.ca_tiers import unlocked_tier
+        assert unlocked_tier(1102, 4, self.T) == "Elite"
+
+    def test_landing_exactly_on_the_threshold_counts(self):
+        from services.ca_tiers import unlocked_tier
+        assert unlocked_tier(1100, 3, self.T) == "Elite"
+
+    def test_already_past_the_threshold_is_none(self):
+        from services.ca_tiers import unlocked_tier
+        assert unlocked_tier(1100 + 5, 4, self.T) is None
+        assert unlocked_tier(1099, 3, self.T) is None
+
+    def test_unknown_totals_are_none(self):
+        from services.ca_tiers import unlocked_tier
+        assert unlocked_tier(0, 4, self.T) is None
+        assert unlocked_tier(None, 4, self.T) is None
+        assert unlocked_tier(1102, None, self.T) is None
+        assert unlocked_tier(3, 6, self.T) is None
+
+    def test_first_easy_task_reaching_easy(self):
+        from services.ca_tiers import unlocked_tier
+        assert unlocked_tier(41, 1, self.T) == "Easy"
+
+    def test_falls_back_to_pinned_table(self):
+        from services.ca_tiers import FALLBACK_TIER_POINTS, unlocked_tier
+        gm = FALLBACK_TIER_POINTS["Grandmaster"]
+        assert unlocked_tier(gm, 6, None) == "Grandmaster"

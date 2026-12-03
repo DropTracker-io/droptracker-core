@@ -862,6 +862,16 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "options": ["EASY", "MEDIUM", "HARD", "ELITE", "MASTER", "GRANDMASTER"],
         "seasonal": True,
     },
+    # Suggestion #269: utils/ca_notify + services/ca_tiers.unlocked_tier.
+    {
+        "key": "ca_notify_mode",
+        "label": "Which combat achievements to post",
+        "category": "achievements",
+        "type": "select",
+        "help": "Every task at or above the minimum tier, or only the task that takes a member into a new reward tier (for example \"has reached the Elite tier\"). With tier unlocks only, the minimum tier is the lowest reward tier to announce. Worked out from the points total the plugin reports, so manual submissions never count as a tier unlock.",
+        "default": "all",
+        "options": ["all", "tier_unlocks"],
+    },
 
     # --- Achievement diaries ---
     # (TS categorises this under "drops".)

@@ -273,6 +273,34 @@ def ca_progress(points_total: Any, thresholds: Optional[Mapping[str, int]] = Non
     }
 
 
+def unlocked_tier(points_total: Any, points_awarded: Any,
+                  thresholds: Optional[Mapping[str, int]] = None) -> Optional[str]:
+    """The reward tier this completion unlocked, or None (suggestion #269).
+
+    The plugin sends the task's own points and the game's total *after* the
+    task, so the tier is unlocked when the total before the task sat below a
+    threshold the total after it reaches. One task is worth at most six
+    points and no two thresholds are that close, but should a total ever skip
+    two tiers the higher one is named. Anything unreadable is None: a wrong
+    "reached Grandmaster" post is worse than a missed one.
+    """
+    try:
+        after = int(points_total)
+        gained = int(points_awarded)
+    except (TypeError, ValueError):
+        return None
+    if after <= 0 or gained <= 0 or gained > after:
+        return None
+    before = after - gained
+    table = dict(thresholds) if thresholds else dict(FALLBACK_TIER_POINTS)
+    reached = None
+    for tier in CA_TIER_ORDER:
+        need = table.get(tier)
+        if need is not None and before < need <= after:
+            reached = tier
+    return reached
+
+
 def ca_tier_summary(points_total: Any,
                     thresholds: Optional[Mapping[str, int]] = None) -> Dict[str, Any]:
     """The tier fields of an API response: typed, and None where unknown.

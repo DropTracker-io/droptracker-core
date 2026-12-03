@@ -285,6 +285,21 @@ async def ca_processor(ca_data, external_session=None, world_type="main"):
             points = 1
     if is_new_ca:
         debug_print("New CA entry, creating notification")
+        # Suggestion #269: name the reward tier this task unlocked. The plugin
+        # never sends "completed", so it is worked out from the game's own
+        # total (after the task) less the task's points. A manual submission's
+        # total is whatever the submitter typed, so it never unlocks a tier.
+        if ca_data.get("intake_source") == "manual":
+            completed_tier = None
+        elif not completed_tier:
+            try:
+                from services.ca_tiers import get_tier_thresholds, unlocked_tier
+                completed_tier = unlocked_tier(
+                    points_total, points_awarded, await get_tier_thresholds()
+                )
+            except Exception as e:
+                debug_print(f"CA tier unlock check failed: {e}")
+                completed_tier = None
         player_groups = get_player_groups_with_global(session, player)
         # Per-group manual policy (suggestion #45): suppress this group's
         # notification for a manual submission it doesn't trust (non-drop
@@ -354,6 +369,16 @@ async def ca_processor(ca_data, external_session=None, world_type="main"):
                         else:
                             debug_print("Tier meets minimum notification tier")
                             tier_notify_ok = True
+            # Suggestion #269: "tier unlocks only" posts the task that reaches
+            # a reward tier, and the minimum tier then applies to that tier.
+            from utils.ca_notify import notify_mode as _ca_notify_mode, tier_unlock_wanted
+            if _ca_notify_mode(gc.get_effective(session, group_id, "ca_notify_mode")) == "tier_unlocks":
+                tier_notify_ok = gc.is_truthy(ca_notify_val) and tier_unlock_wanted(
+                    completed_tier,
+                    gc.get_effective(session, group_id, f"{config_prefix}min_ca_tier_to_notify"),
+                )
+                if not tier_notify_ok:
+                    debug_print(f"Group {group_id} posts CA tier unlocks only; {task_name} is not one it wants")
             notify_reason = "config" if tier_notify_ok else None
             if notify_reason is None and int(group_points_result.get("total_points_awarded", 0)) > 0:
                 # Notifications are off (or the tier is below the minimum) but

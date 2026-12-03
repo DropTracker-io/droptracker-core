@@ -170,6 +170,17 @@ def completed_clog_content(page: str, player_mention: str) -> str:
     )
 
 
+#: The built-in line for the task that reaches a new combat achievement tier.
+COMPLETED_CA_TIER_CONTENT = "{player_mention} has reached the {completed_tier} tier of combat achievements!"
+
+
+def completed_ca_tier_content(tier: str, player_mention: str) -> str:
+    """:data:`COMPLETED_CA_TIER_CONTENT`, rendered (suggestion #269)."""
+    return COMPLETED_CA_TIER_CONTENT.replace(PLAYER_MENTION, player_mention).replace(
+        "{completed_tier}", tier
+    )
+
+
 # --- message text lookup -----------------------------------------------------
 
 def _row_content(group_id: int, embed_type: str) -> Tuple[bool, Optional[str]]:
@@ -379,6 +390,7 @@ PLAIN_CONTENT: Dict[str, Tuple[str, ...]] = {
         "{player_mention} set a new personal best at **{npc_name}**: **{personal_best}**",
     ),
     "ca": (
+        "{player_mention} reached the **{completed_tier}** combat achievement tier with **{task_name}**",
         "{player_mention} completed the {task_tier} combat achievement **{task_name}**",
         "{player_mention} completed the combat achievement **{task_name}**",
     ),
