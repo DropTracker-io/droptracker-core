@@ -125,3 +125,6 @@ private/
 
 # Local MCP server (mcp_server/): kept out of the repository on purpose.
 /mcp_server/
+
+# Backups the repair scripts write before --apply (row snapshots, not source)
+scripts/data/
