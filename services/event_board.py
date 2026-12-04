@@ -124,17 +124,44 @@ def _board_rows(session, event) -> list:
     return out
 
 
-def _standings(session, event_id: int, limit: int) -> list:
+def _standings(session, event_id: int, limit: int, event=None) -> list:
     from db.models import EventTeam
 
-    rows = (
+    query = (
         session.query(EventTeam)
         .filter(EventTeam.event_id == event_id)
         .order_by(EventTeam.score.desc(), EventTeam.id.asc())
-        .limit(limit)
-        .all()
     )
-    return [{"name": t.name, "score": int(t.score or 0)} for t in rows]
+    # web169a (suggestion #261): a running event's projected partial points,
+    # added to the score (folded, which can reorder teams, so every team is
+    # read) or shown beside it (separate).
+    projected, mode = {}, "folded"
+    if event is not None and getattr(event, "partial_points", False):
+        try:
+            from services.event_partial_points import display_mode, projected_partial
+
+            projected, mode = projected_partial(session, event), display_mode(event)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "projected partial points failed for event %s", event_id)
+    if not projected:
+        return [{"name": t.name, "score": int(t.score or 0)}
+                for t in query.limit(limit).all()]
+    rows = []
+    for t in query.all():
+        banked, extra = int(t.score or 0), int(projected.get(t.id, 0))
+        if mode == "folded":
+            rows.append({"name": t.name, "score": banked + extra})
+        elif extra:
+            rows.append({"name": t.name, "score": banked,
+                         "score_text": f"{banked} pts (+{extra} partial)"})
+        else:
+            rows.append({"name": t.name, "score": banked})
+    if mode == "folded":
+        rows.sort(key=lambda r: -r["score"])  # stable: ties keep id order
+    return rows[:limit]
 
 
 def _is_competition(event) -> bool:
@@ -441,7 +468,7 @@ async def _refresh_event_board_locked(bot, session, event, *,
             # roster team); team standings on a team race.
             standings = (_competition_board_data(session, event, top_n)[0]
                          if _is_competition(event)
-                         else _standings(session, event.id, top_n))
+                         else _standings(session, event.id, top_n, event=event))
             # Threads/announcement channels can't host a LAUNCH_ACTIVITY
             # callback — render an Activity Link URL button (client-side
             # launch) instead.

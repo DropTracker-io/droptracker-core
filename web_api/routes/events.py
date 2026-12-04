@@ -294,6 +294,54 @@ def _assert_event_not_past(ev: Event) -> None:
                       extra={"code": "event_past"})
 
 
+# web169a (suggestion #261). Mirrors services.event_partial_points.DISPLAY_MODES
+# (services is a stub package in the unit suite, so it is not imported here).
+_PARTIAL_DISPLAY_MODES = ("folded", "separate")
+
+
+def _partial_display(raw) -> str:
+    return raw if raw in _PARTIAL_DISPLAY_MODES else "folded"
+
+
+def _projected_partial(s, ev, team_ids=None) -> dict:
+    """``{team_id: points}`` a running event would pay in partial points if it
+    ended now. Fails soft to ``{}``: standings must render regardless."""
+    if not getattr(ev, "partial_points", False):
+        return {}
+    try:
+        from services.event_partial_points import projected_partial
+
+        return projected_partial(s, ev, team_ids=team_ids) or {}
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "projected partial points failed for event %s", getattr(ev, "id", None))
+        return {}
+
+
+def _partial_fields(score, projected: int, display: str) -> dict:
+    """A team row's score fields: ``score`` is what standings show and rank by
+    (banked + projected when folded), ``score_banked`` what the team has
+    actually been paid, ``partial_projected`` the projection on its own."""
+    banked = score_num(score)
+    if not projected:
+        return {"score": banked}
+    shown = banked
+    if display == "folded":
+        total = round(float(score or 0) + projected, 2)
+        shown = int(total) if total == int(total) else total
+    return {"score": shown, "score_banked": banked, "partial_projected": int(projected)}
+
+
+def _rank_with_partial(teams: list, projected: dict, display: str) -> list:
+    """``teams`` (already score-desc, id-asc) re-ranked on the shown score when
+    projected partial points are folded in; unchanged otherwise."""
+    if display != "folded" or not projected:
+        return teams
+    return sorted(teams, key=lambda t: (-(float(t.score or 0) + projected.get(t.id, 0)), t.id))
+
+
 def _summary(ev: Event) -> dict:
     return {
         "id": ev.id,
@@ -333,6 +381,9 @@ def _summary(ev: Event) -> dict:
         "team_chat_tags": getattr(ev, "team_chat_tags", True) is not False,
         # web156a: unfinished "points from a list" tasks pay their share at the end.
         "partial_points": bool(getattr(ev, "partial_points", False)),
+        # web169a (suggestion #261): live standings add the projected partial
+        # points to the score ("folded") or show them beside it ("separate").
+        "partial_points_display": _partial_display(getattr(ev, "partial_points_display", None)),
         "signups_open": _signups_open(ev),
         "signups_close_at": _ts(_signup_close_at(ev)),
         # Recurring schedule (web82a) — the cheap, query-free half: whether
@@ -804,6 +855,8 @@ def _detail(s, ev: Event, viewer_id: int | None = None) -> dict:
     from services.event_teams import assign_short_tags
 
     chat_tags = assign_short_tags(sorted(teams_rows, key=lambda t: t.id))
+    projected = _projected_partial(s, ev, team_ids)  # web169a, suggestion #261
+    partial_display = _partial_display(getattr(ev, "partial_points_display", None))
     teams = []
     for tm in teams_rows:
         members = members_by_team.get(tm.id, [])
@@ -816,7 +869,7 @@ def _detail(s, ev: Event, viewer_id: int | None = None) -> dict:
             } if show_effort else {}),
             "id": tm.id,
             "name": tm.name,
-            "score": score_num(tm.score),
+            **_partial_fields(tm.score, projected.get(tm.id, 0), partial_display),
             "group_id": getattr(tm, "group_id", None),  # clan bound (clan_vs_clan)
             "color": getattr(tm, "color", None),  # admin accent; null = palette default
             # In-game clan-chat badge (web103a): the admin's override (null =
@@ -1390,6 +1443,11 @@ async def get_event_team(event_id: int, team_id: int):
             team = next((tm for tm in all_teams if tm.id == team_id), None)
             if team is None:
                 return None
+            # web169a (suggestion #261): projected partial points; folded,
+            # they count toward the rank too.
+            projected = _projected_partial(s, ev)
+            partial_display = _partial_display(getattr(ev, "partial_points_display", None))
+            all_teams = _rank_with_partial(all_teams, projected, partial_display)
             rank = all_teams.index(team) + 1
 
             member_rows = (
@@ -1634,7 +1692,7 @@ async def get_event_team(event_id: int, team_id: int):
                 "team": {
                     "id": team.id,
                     "name": team.name,
-                    "score": score_num(team.score),
+                    **_partial_fields(team.score, projected.get(team.id, 0), partial_display),
                     "group_id": getattr(team, "group_id", None),
                     "color": getattr(team, "color", None),
                     "rank": rank,
@@ -2052,15 +2110,20 @@ async def get_event_teams(event_id: int):
             except Exception:
                 pot = None
 
+            # web169a (suggestion #261): projected partial points; folded,
+            # they count toward the rank too.
+            projected = _projected_partial(s, ev)
+            partial_display = _partial_display(getattr(ev, "partial_points_display", None))
             teams = []
-            for rank, tm in enumerate(all_teams, start=1):
+            for rank, tm in enumerate(
+                    _rank_with_partial(all_teams, projected, partial_display), start=1):
                 pids = roster_by_team.get(tm.id, [])
                 top_contribs = sorted(points_by_team.get(tm.id, []),
                                       key=lambda r: -r[1])[:_TEAMS_TOP_CONTRIBUTORS]
                 teams.append({
                     "id": tm.id,
                     "name": tm.name,
-                    "score": score_num(tm.score),
+                    **_partial_fields(tm.score, projected.get(tm.id, 0), partial_display),
                     "rank": rank,
                     "group_id": getattr(tm, "group_id", None),
                     "color": getattr(tm, "color", None),
@@ -4797,6 +4860,7 @@ async def create_event():
                 allow_late_signups=bool(body.get("allow_late_signups")),
                 team_chat_tags=body.get("team_chat_tags") is not False,
                 partial_points=bool(body.get("partial_points")),
+                partial_points_display=_partial_display(body.get("partial_points_display")),
                 submission_policy=submission_policy,
                 join_code=join_code or None,
                 discord_guild_id=discord_guild_id,
@@ -4958,6 +5022,7 @@ def _event_settings_snapshot(ev) -> dict:
         "roster_clan_sync": bool(getattr(ev, "roster_clan_sync", False)),
         "team_chat_tags": getattr(ev, "team_chat_tags", True) is not False,
         "partial_points": bool(getattr(ev, "partial_points", False)),
+        "partial_points_display": _partial_display(getattr(ev, "partial_points_display", None)),
         "starts_at": starts_at.isoformat() if starts_at else None,
         "ends_at": ends_at.isoformat() if ends_at else None,
         # web82a — a schedule change moves when submissions count, which is
@@ -5257,6 +5322,11 @@ async def update_event(event_id: int):
 
                         s.flush()
                         sync_partial_points(s, ev)
+            if "partial_points_display" in body:
+                # web169a (suggestion #261): how live standings show the
+                # partial points a team would be paid if the event ended now.
+                ev.partial_points_display = _partial_display(
+                    body.get("partial_points_display"))
             if "roster_clan_sync" in body:
                 # web152a: keep the roster equal to the clan. Needs a host
                 # clan — a staff-hosted event's per-clan rosters are picked

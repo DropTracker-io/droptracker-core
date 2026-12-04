@@ -195,3 +195,44 @@ def test_bingo_unwind_leaves_partial_rows_alone(db):
     (row,) = _partial_rows(s, m)
     assert row.status == "auto" and row.quantity == 6
     assert a.score == 26
+
+
+class TestProjected:
+    """What a running event would pay if it ended now (suggestion #261)."""
+
+    def test_live_event_projects_without_writing(self, db):
+        s, m, ev, task, a, b = db
+        ev.status = "active"
+        assert pp.projected_partial(s, ev) == {a.id: 6}
+        assert a.score == 20 and _partial_rows(s, m) == []
+
+    def test_team_filter(self, db):
+        s, m, ev, task, a, b = db
+        ev.status = "active"
+        assert pp.projected_partial(s, ev, team_ids=[b.id]) == {}
+        assert pp.projected_partial(s, ev, team_ids=[a.id]) == {a.id: 6}
+        assert pp.projected_partial(s, ev, team_ids=[]) == {}
+
+    def test_ended_event_projects_nothing(self, db):
+        """The payout is already in an ended event's score."""
+        s, m, ev, task, a, b = db
+        assert pp.projected_partial(s, ev) == {}
+
+    def test_setting_off_or_other_kind_projects_nothing(self, db):
+        s, m, ev, task, a, b = db
+        ev.status = "active"
+        ev.partial_points = False
+        assert pp.projected_partial(s, ev) == {}
+        ev.partial_points, ev.kind = True, "board_game"
+        assert pp.projected_partial(s, ev) == {}
+
+    def test_display_mode_and_shown_score(self, db):
+        s, m, ev, task, a, b = db
+        assert pp.display_mode(ev) == pp.DISPLAY_FOLDED  # column default
+        ev.partial_points_display = "separate"
+        assert pp.display_mode(ev) == pp.DISPLAY_SEPARATE
+        ev.partial_points_display = "bogus"
+        assert pp.display_mode(ev) == pp.DISPLAY_FOLDED
+        assert pp.shown_score(20, 6, pp.DISPLAY_FOLDED) == 26
+        assert pp.shown_score(20, 6, pp.DISPLAY_SEPARATE) == 20
+        assert pp.shown_score(20.5, 0, pp.DISPLAY_FOLDED) == 20.5

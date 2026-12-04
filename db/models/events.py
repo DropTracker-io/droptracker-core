@@ -553,6 +553,12 @@ class Event(Base):
     # the share of the points goal reached (rounded down). Off by default:
     # an unfinished task scores nothing. See services/event_partial_points.py.
     partial_points = Column(Boolean, nullable=False, default=False, server_default="0")
+    # web169a (suggestion #261): while the event runs, the partial points each
+    # team would be paid now are added to its standings score ('folded') or
+    # shown beside it ('separate'). Read-time only; nothing is written until
+    # the event ends.
+    partial_points_display = Column(String(16), nullable=False, default="folded",
+                                    server_default="folded")
     activated_at = Column(DateTime, nullable=True)
     ended_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)

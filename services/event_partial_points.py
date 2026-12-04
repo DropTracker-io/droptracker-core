@@ -201,3 +201,67 @@ def resync_after_correction(session, event, task_id=None, team_id=None,
         session, event,
         task_ids=[task_id] if task_id is not None else None,
         team_ids=[team_id] if team_id is not None else None)
+
+
+# ---------------------------------------------------------------------------
+# Projected partial points while the event runs (web169a, suggestion #261)
+# ---------------------------------------------------------------------------
+# The payout above only lands at the end, so mid-event standings undercount
+# teams sitting on unfinished points-list tasks. ``projected_partial`` prices
+# what each team WOULD be paid if the event ended now, without writing
+# anything; the read paths add it to the score ("folded", the default) or show
+# it beside the score ("separate"), per ``Event.partial_points_display``.
+
+DISPLAY_FOLDED = "folded"
+DISPLAY_SEPARATE = "separate"
+DISPLAY_MODES = (DISPLAY_FOLDED, DISPLAY_SEPARATE)
+
+
+def display_mode(event) -> str:
+    raw = getattr(event, "partial_points_display", None)
+    return raw if raw in DISPLAY_MODES else DISPLAY_FOLDED
+
+
+def projected_partial(session, event, team_ids: Optional[Iterable[int]] = None) -> dict:
+    """``{team_id: points}`` a running event would pay its teams in partial
+    points if it ended now. Empty unless the setting is on, the event kind
+    takes it and the event has not ended (an ended event has the payout in
+    its score already). Teams owed nothing are left out. Read-only."""
+    if not partial_enabled(event) or getattr(event, "status", None) == "past":
+        return {}
+    from db.models import EventProgress, EventTask
+
+    tasks = [t for t in session.query(EventTask).filter(EventTask.event_id == event.id).all()
+             if is_partial_task(t.type, t.config)]
+    if not tasks:
+        return {}
+    by_id = {t.id: t for t in tasks}
+    q = session.query(EventProgress).filter(EventProgress.task_id.in_(list(by_id)))
+    if team_ids is not None:
+        team_ids = [t for t in team_ids if t is not None]
+        if not team_ids:
+            return {}
+        q = q.filter(EventProgress.team_id.in_(team_ids))
+    kind = getattr(event, "kind", None) or "standard"
+    out: dict = {}
+    for prog in q.all():
+        task = by_id.get(prog.task_id)
+        if task is None or prog.team_id is None:
+            continue
+        cap = _tr.repeat_cap(task.type, task.config, event_kind=kind)
+        try:
+            threshold = max(int(task.target_value or 0), 1)
+        except (TypeError, ValueError):
+            threshold = 1
+        due = partial_due(task.points, threshold, prog.progress, bool(prog.completed), cap)
+        if due > 0:
+            out[prog.team_id] = out.get(prog.team_id, 0) + due
+    return out
+
+
+def shown_score(score, projected: int, mode: str):
+    """The score a standings row shows: banked + projected when folded."""
+    if mode == DISPLAY_FOLDED and projected:
+        value = round(float(score or 0) + projected, 2)
+        return int(value) if value == int(value) else value
+    return score
