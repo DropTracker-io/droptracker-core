@@ -83,6 +83,17 @@ class TestBuildIntakePayload:
             self._build(type="drop", item="Twisted bow", npc="Chambers of Xeric",
                         raid_solo=True, split_with="Someone")
 
+    def test_a_vestige_drop_must_be_confirmed(self):
+        # bug #262: a Gold ring is submitted as a ring, not its vestige.
+        from data_api.routes import submissions as r
+        with pytest.raises(r.SubmissionError) as err:
+            self._build(type="drop", item="Venator vestige", npc="The Leviathan")
+        assert err.value.status == 422
+        assert "Gold ring" in str(err.value.detail)
+        _, payload = self._build(type="drop", item="Venator vestige", npc="The Leviathan",
+                                 vestige_confirmed=True)
+        assert payload["vestige_confirmed"] is True
+
     def test_non_raid_drop_split_is_optional(self):
         _, payload = self._build(type="drop", item="Abyssal whip", npc="Abyssal demon",
                                  split_with="Friend, Other")

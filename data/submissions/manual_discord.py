@@ -155,6 +155,7 @@ def build_manual_payload(
     split_with: str | None = None,
     split_size: int | None = None,
     raid_solo: bool = False,
+    vestige_confirmed: bool = False,
 ) -> dict:
     """Build the intake ``/manual-submit`` payload for one submission.
 
@@ -199,6 +200,14 @@ def build_manual_payload(
             raise ValueError(problem)
         if raid_solo:
             payload["raid_solo"] = True
+        # A Gold ring is submitted as a ring, not its vestige (bug #262).
+        from data.submissions.manual_policy import vestige_confirm_problem
+
+        problem = vestige_confirm_problem(item_name, bool(vestige_confirmed))
+        if problem:
+            raise ValueError(problem + " (set the `vestige_itself` option to True.)")
+        if vestige_confirmed:
+            payload["vestige_confirmed"] = True
     elif sub_type == "clog":
         if not item_name:
             raise ValueError("A collection log entry needs the item.")

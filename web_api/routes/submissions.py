@@ -242,6 +242,16 @@ async def manual_submission():
             abort_problem(422, "Raid party needed", party_problem)
         if raid_solo:
             payload["raid_solo"] = True
+        # A Gold ring is submitted as a ring, not its vestige (bug #262).
+        from data.submissions.manual_policy import vestige_confirm_problem
+
+        vestige_confirmed = body.get("vestige_confirmed") is True
+        vestige_problem = vestige_confirm_problem(item_name, vestige_confirmed)
+        if vestige_problem:
+            abort_problem(422, "Vestige or Gold ring?", vestige_problem,
+                          extra={"code": "vestige_confirm"})
+        if vestige_confirmed:
+            payload["vestige_confirmed"] = True
 
     if sub_type == "pb":
         payload["time_ms"] = int(body["time_ms"])

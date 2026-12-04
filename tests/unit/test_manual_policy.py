@@ -104,3 +104,19 @@ def test_a_split_size_of_one_is_not_a_split():
 
 def test_non_raid_drops_are_never_asked():
     assert mp.raid_party_problem("Zulrah") is None
+
+
+@pytest.mark.parametrize("item", ["Ultor vestige", "magus vestige", "Venator vestige",
+                                  "Bellator vestige"])
+def test_a_vestige_must_be_confirmed(item):
+    from data.submissions.manual_policy import VESTIGE_NOT_RING, vestige_confirm_problem
+
+    assert vestige_confirm_problem(item) == VESTIGE_NOT_RING
+    assert vestige_confirm_problem(item, True) is None
+
+
+@pytest.mark.parametrize("item", ["Gold ring", "Twisted bow", None, ""])
+def test_other_items_need_no_confirmation(item):
+    from data.submissions.manual_policy import vestige_confirm_problem
+
+    assert vestige_confirm_problem(item) is None

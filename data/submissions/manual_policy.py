@@ -92,6 +92,39 @@ def raid_party_problem(npc_name, *, players_included=None, split_size=None,
     return RAID_PARTY_REQUIRED
 
 
+# A DT2 vestige drops only after two Gold ring rolls at its boss, and events
+# count those rings AS the vestige. Players filed the rings by hand as the
+# vestige itself to get event credit, which put the vestige's full price on
+# their loot (bug #262, Frontier PvM 2026-11-22: seven stand-ins, ~517M). A
+# ring is submitted as a ring; a hand-submitted vestige has to say it is one.
+VESTIGE_NOT_RING = (
+    "A DT2 vestige only drops after two Gold ring rolls at its boss. If you "
+    "got a Gold ring, submit the Gold ring instead: events count it as the "
+    "vestige, and your loot gets the ring's real value. If this really was "
+    "the vestige itself, confirm that to submit it."
+)
+
+
+def vestige_confirm_problem(item_name, confirmed=False):
+    """Why a manual vestige drop can't be taken yet, or None.
+
+    Only the four DT2 vestiges are affected, and only until the submitter
+    confirms the item really was the vestige (not a Gold ring roll). Pure;
+    shared by the intake endpoint, the website and Discord."""
+    from utils.vestige_rings import is_vestige
+
+    if confirmed or not is_vestige(item_name):
+        return None
+    return VESTIGE_NOT_RING
+
+
+def is_truthy_flag(value) -> bool:
+    """A form/JSON boolean: true, "true", "1", "yes", "on"."""
+    if value is True:
+        return True
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def resolve_manual_moderation(policies: dict, authorized_group_ids: set) -> dict:
     """Group id -> withhold status for a MANUAL submission (pure; no I/O).
 

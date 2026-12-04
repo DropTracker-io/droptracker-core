@@ -303,3 +303,16 @@ def test_raid_solo_and_split_conflict():
 def test_non_raid_drop_does_not_ask_about_a_party():
     p = build_manual_payload("drop", "P", item_name="Abyssal whip", npc_name="Abyssal demon")
     assert "raid_solo" not in p
+
+
+def test_a_vestige_drop_needs_vestige_itself():
+    # bug #262: a Gold ring filed as its vestige put the vestige's price on
+    # the player's loot.
+    with pytest.raises(ValueError) as err:
+        build_manual_payload("drop", "P", item_name="Magus vestige", npc_name="Duke Sucellus")
+    assert "Gold ring" in str(err.value) and "vestige_itself" in str(err.value)
+    p = build_manual_payload("drop", "P", item_name="Magus vestige",
+                             npc_name="Duke Sucellus", vestige_confirmed=True)
+    assert p["vestige_confirmed"] is True
+    ring = build_manual_payload("drop", "P", item_name="Gold ring", npc_name="Duke Sucellus")
+    assert "vestige_confirmed" not in ring

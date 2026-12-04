@@ -870,6 +870,12 @@ class SubmissionCommands(Extension):
         opt_type=OptionType.BOOLEAN,
         required=False,
     )
+    @slash_option(
+        name="vestige_itself",
+        description="DT2 vestiges only: True if it was the vestige itself, not a Gold ring",
+        opt_type=OptionType.BOOLEAN,
+        required=False,
+    )
     async def submit_drop(
         self,
         ctx: SlashContext,
@@ -881,6 +887,7 @@ class SubmissionCommands(Extension):
         split_with: str | None = None,
         split_size: int | None = None,
         raid_solo: bool | None = None,
+        vestige_itself: bool | None = None,
         proof: Attachment | None = None,
     ):
         # split_with and split_size are independent on purpose: naming everyone
@@ -893,6 +900,7 @@ class SubmissionCommands(Extension):
             quantity=quantity, value=value,
             split_with=split_with, split_size=split_size,
             raid_solo=bool(raid_solo),
+            vestige_confirmed=bool(vestige_itself),
         )
 
     # ------------------------------------------------------------------

@@ -1281,6 +1281,17 @@ async def _process_manual_submission(req_start):
                     )
                     if party_problem:
                         return jsonify({"success": False, "error": party_problem}), 400
+                    # A Gold ring filed as its vestige would add the vestige's
+                    # price to the player's loot (bug #262).
+                    from data.submissions.manual_policy import (
+                        is_truthy_flag,
+                        vestige_confirm_problem,
+                    )
+
+                    vestige_problem = vestige_confirm_problem(
+                        item_name, is_truthy_flag(data.get("vestige_confirmed")))
+                    if vestige_problem:
+                        return jsonify({"success": False, "error": vestige_problem}), 400
 
                     processed_data.update({
                         "type": "drop",

@@ -73,3 +73,32 @@ async def test_non_raid_drop_is_untouched(client, manual_key, monkeypatch):
                              item_name="Tanzanite fang", npc_name="Zulrah")
     assert resp.status_code == 200
     assert seen["processed_data"]["npc_name"] == "Zulrah"
+
+
+# ── bug #262: a Gold ring is not its vestige ────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_vestige_needs_confirming(client, manual_key, monkeypatch):
+    from data.submissions.manual_policy import VESTIGE_NOT_RING
+
+    resp, seen = await _post(client, manual_key, monkeypatch,
+                             item_name="Ultor vestige", npc_name="Vardorvis")
+    assert resp.status_code == 400
+    assert (await resp.get_json())["error"] == VESTIGE_NOT_RING
+    assert "processed_data" not in seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [True, "true"])
+async def test_a_confirmed_vestige_goes_through(client, manual_key, monkeypatch, flag):
+    resp, seen = await _post(client, manual_key, monkeypatch, item_name="Ultor vestige",
+                             npc_name="Vardorvis", vestige_confirmed=flag)
+    assert resp.status_code == 200
+    assert seen["processed_data"]["item_name"] == "Ultor vestige"
+
+
+@pytest.mark.asyncio
+async def test_a_gold_ring_needs_nothing(client, manual_key, monkeypatch):
+    resp, seen = await _post(client, manual_key, monkeypatch,
+                             item_name="Gold ring", npc_name="Vardorvis")
+    assert resp.status_code == 200

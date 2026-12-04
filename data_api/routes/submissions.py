@@ -232,6 +232,15 @@ def build_intake_payload(body: dict) -> tuple[str, dict]:
         if kc is not None:
             payload["kill_count"] = kc
         payload.update(_split_fields(body, npc))
+        # A Gold ring is submitted as a ring, not its vestige (bug #262).
+        from data.submissions.manual_policy import vestige_confirm_problem
+
+        vestige_confirmed = _bool(body, "vestige_confirmed", False)
+        problem = vestige_confirm_problem(item, vestige_confirmed)
+        if problem:
+            raise _bad(problem + " (send 'vestige_confirmed': true.)")
+        if vestige_confirmed:
+            payload["vestige_confirmed"] = True
     elif sub_type == "clog":
         if not item:
             raise _bad("A collection log submission needs 'item'.")
