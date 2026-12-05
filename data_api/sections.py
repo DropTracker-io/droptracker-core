@@ -375,6 +375,7 @@ def _load_quests(session, player_ids: List[int], ctx) -> Dict[int, dict]:
 
     def blank():
         return {"not_started": 0, "in_progress": 0, "finished": 0,
+                "miniquests": {"not_started": 0, "in_progress": 0, "finished": 0},
                 "quest_points": None, "total_quest_points": None,
                 "quest_points_at": None, "quest_cape": False, "grandmaster_quests": [],
                 "list": []}
@@ -965,9 +966,12 @@ _SECTIONS = (
     # with serialisation, measured over 100 synced players. Was 4.
     Section("quests", 20, _load_quests,
             "Every quest's state from account sync: list holds one "
-            "{id, name, state} per quest (state is not_started, in_progress "
-            "or finished; miniquests included; name is null for a quest "
-            "newer than our name list), with counts by state beside it. "
+            "{id, name, state, kind} per quest (state is not_started, "
+            "in_progress or finished; kind is quest, miniquest or subquest, "
+            "the last being the Recipe for Disaster parts; name is null for "
+            "a quest newer than our name list). The counts by state beside it "
+            "are quests only, as the game counts them; miniquests holds the "
+            "same counts for miniquests, and subquests are in neither. "
             "Empty for a player who has not synced. Plus quest_points and "
             "total_quest_points from quest-completion notifications — null until "
             "the player completes a quest with the plugin — quest_cape, and the "

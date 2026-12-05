@@ -5,9 +5,14 @@ RuneLite's ``Quest`` enum, which is also the list the plugin polls, so the two
 always agree on what an id means. This reads the enum's source and writes
 ``data/quests.json`` (committed, so a change is reviewable).
 
-The ``retired`` list in the file is kept as it is: those are ids the game no
-longer uses, whose old rows must not be counted (see ``utils/quests.py``). An
+The ``retired``, ``miniquests`` and ``subquests`` lists in the file are kept as
+they are, because the enum carries none of them. ``retired`` holds ids the game
+no longer uses, whose old rows must not be counted (see ``utils/quests.py``); an
 id that drops out of the enum is reported so it can be added there by hand.
+``miniquests`` and ``subquests`` (the Recipe for Disaster parts) keep both out
+of the quest count (suggestion #272). A new id is a quest unless it is added to
+one of them: each new id is printed with a reminder to check the wiki's
+Category:Miniquests (a miniquest's page may carry a "(miniquest)" suffix).
 
 Dry-run by default; ``--write`` saves the file. Run it when a quest ships::
 
@@ -66,21 +71,25 @@ def main() -> int:
     before = {int(q["id"]): q["name"] for q in current.get("quests", [])}
     after = {q["id"]: q["name"] for q in quests}
     retired = sorted(int(i) for i in current.get("retired", []))
+    miniquests = sorted(int(i) for i in current.get("miniquests", []))
+    subquests = sorted(int(i) for i in current.get("subquests", []))
 
     for quest_id in sorted(set(after) - set(before)):
-        print(f"  + {quest_id}  {after[quest_id]}")
+        print(f"  + {quest_id}  {after[quest_id]}  (a quest unless added to 'miniquests'/'subquests')")
     for quest_id in sorted(set(before) - set(after)):
         print(f"  - {quest_id}  {before[quest_id]}  (gone from the enum: add to 'retired' if renumbered)")
     for quest_id in sorted(set(before) & set(after)):
         if before[quest_id] != after[quest_id]:
             print(f"  ~ {quest_id}  {before[quest_id]} -> {after[quest_id]}")
-    print(f"{len(quests)} quests, {len(retired)} retired ids.")
+    print(f"{len(quests)} quests, {len(retired)} retired ids, "
+          f"{len(miniquests)} miniquests, {len(subquests)} subquests.")
 
     if not args.write:
         print("Dry run. --write saves data/quests.json.")
         return 0
     with open(OUT_PATH, "w", encoding="utf-8") as fh:
         json.dump({"source": "RuneLite net.runelite.api.Quest", "retired": retired,
+                   "miniquests": miniquests, "subquests": subquests,
                    "quests": quests}, fh, indent=1, ensure_ascii=False)
         fh.write("\n")
     print(f"Wrote {OUT_PATH}")

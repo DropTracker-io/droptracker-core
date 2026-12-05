@@ -92,9 +92,9 @@ class TestQuestList:
     def test_each_quest_is_named_with_its_state(self):
         out = _run(states=[(1, "0:2,30:1,32:0")])
         assert out[1]["list"] == [
-            {"id": 0, "name": "Animal Magnetism", "state": "finished"},
-            {"id": 30, "name": "Doric's Quest", "state": "in_progress"},
-            {"id": 32, "name": "Dragon Slayer II", "state": "not_started"},
+            {"id": 0, "name": "Animal Magnetism", "state": "finished", "kind": "quest"},
+            {"id": 30, "name": "Doric's Quest", "state": "in_progress", "kind": "quest"},
+            {"id": 32, "name": "Dragon Slayer II", "state": "not_started", "kind": "quest"},
         ]
 
     def test_the_counts_are_counts_of_the_list(self):
@@ -109,7 +109,8 @@ class TestQuestList:
 
     def test_a_quest_newer_than_the_name_file_is_kept_unnamed_and_last(self):
         out = _run(states=[(1, "99999:2,0:0")])
-        assert out[1]["list"][-1] == {"id": 99999, "name": None, "state": "finished"}
+        assert out[1]["list"][-1] == {"id": 99999, "name": None, "state": "finished",
+                                       "kind": "quest"}
         assert out[1]["finished"] == 1
 
     def test_the_order_is_the_games_ignoring_a_leading_article(self):
@@ -126,6 +127,45 @@ class TestQuestList:
         out = _run(states=[(1, "0:2"), (2, "0:0")], ids=(1, 2))
         assert out[1]["list"][0]["state"] == "finished"
         assert out[2]["list"][0]["state"] == "not_started"
+
+
+class TestMiniquestsCountedApart:
+    """Suggestion #272: miniquests are not in the quest count, and the Recipe
+    for Disaster parts are in no count (RFD itself is the quest)."""
+
+    def test_a_miniquest_is_listed_but_counted_on_its_own(self):
+        # 4 Alfred Grimhand's Barcrawl, 5 Bear Your Soul: miniquests.
+        out = _run(states=[(1, "0:2,4:2,5:0")])
+        kinds = {q["id"]: q["kind"] for q in out[1]["list"]}
+        assert kinds == {0: "quest", 4: "miniquest", 5: "miniquest"}
+        assert (out[1]["finished"], out[1]["not_started"]) == (1, 0)
+        assert out[1]["miniquests"] == {"finished": 1, "in_progress": 0, "not_started": 1}
+
+    def test_rfd_parts_are_listed_and_counted_nowhere(self):
+        out = _run(states=[(1, "117:1,2307:2")])
+        assert [q["kind"] for q in out[1]["list"]] == ["quest", "subquest"]
+        assert (out[1]["finished"], out[1]["in_progress"]) == (0, 1)
+        assert out[1]["miniquests"]["finished"] == 0
+
+    def test_a_player_who_never_synced_has_zero_miniquests(self):
+        out = _run(best=[(7, 120, 343, datetime(2026, 9, 1))], ids=(7,))
+        assert out[7]["miniquests"] == {"finished": 0, "in_progress": 0, "not_started": 0}
+
+
+def test_the_kind_lists_name_real_quests_and_do_not_overlap():
+    import json
+    from utils import quests
+
+    with open(quests._PATH, encoding="utf-8") as fh:
+        loaded = json.load(fh)
+    names = quests.quest_names()
+    mini, sub = set(loaded["miniquests"]), set(loaded["subquests"])
+    assert mini <= set(names) and sub <= set(names)
+    assert not mini & sub
+    assert all(names[i].startswith("Recipe for Disaster - ") for i in sub)
+    assert len(sub) == 10
+    assert quests.quest_kind(89) == "miniquest"  # Mage Arena I
+    assert quests.quest_kind(117) == "quest"     # Recipe for Disaster
 
 
 def test_the_name_file_is_complete_enough_to_trust():
