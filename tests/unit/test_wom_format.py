@@ -152,3 +152,30 @@ class TestTimeToMax:
     def test_a_fresh_account_has_everything_left(self):
         algo = efficiency.algorithm("main")
         assert algo.calculate_ttm({}) > 0 and algo.calculate_tt200m_all({}) > algo.calculate_ttm({})
+
+
+class TestRawValue:
+    """A figure straight from a reading must be the one its snapshot shows."""
+
+    def test_it_agrees_with_the_snapshot_for_every_kind(self):
+        bosses = efficiency.tables()["bosses"]
+        for reading in (_reading(), _reading(ranks={}), _reading(skills={}, activities={})):
+            data = _snapshot(reading)["data"]
+            for metric in ("overall", "attack", "runecrafting", "mining", "zulrah", "vorkath",
+                           "clue_scrolls_all", "pvp_arena"):
+                kind = fmt.metric_kind(metric, bosses)
+                assert fmt.raw_value(reading, metric, kind) == fmt.flat_value(data, metric, kind), metric
+
+    def test_a_computed_metric_has_none(self):
+        assert fmt.raw_value(_reading(), "ehp", "computed") is None
+
+
+class TestScoreCache:
+    def test_the_same_stats_are_scored_once(self):
+        first = fmt.scored(_reading(), efficiency)
+        assert fmt.scored(_reading(taken_at=datetime(2030, 1, 1)), efficiency) is first
+
+    def test_different_stats_or_account_type_are_not_shared(self):
+        base = fmt.scored(_reading(), efficiency)
+        assert fmt.scored(_reading(account_type="normal"), efficiency) is not base
+        assert fmt.scored(_reading(activities={"zulrah": 501}), efficiency) is not base

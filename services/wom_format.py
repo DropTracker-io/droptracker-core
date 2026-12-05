@@ -27,6 +27,7 @@ and the rest really are unknown.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
@@ -100,17 +101,56 @@ def wom_skills(reading: Mapping[str, Any]) -> Dict[str, int]:
     return out
 
 
+#: Scoring a reading costs milliseconds (the EHP algorithm), a whole clan
+#: costs seconds, and most players' stats are the same from one request to
+#: the next. Results are kept per process, keyed by the stats themselves.
+_SCORE_CACHE_SIZE = 50_000
+_score_cache: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
 def scored(reading: Mapping[str, Any], efficiency) -> dict:
     """Everything about a reading that needs the rate tables: the algorithm
     it is judged by, per-skill EHP, per-boss EHB, levels, totals.
 
     ``efficiency`` is ``utils.efficiency`` (passed in so this module imports
-    nothing with side effects).
+    nothing with side effects). The result is shared between callers with the
+    same stats: treat it as read-only.
     """
-    bosses = list(efficiency.tables()["bosses"])
+    key, bosses, skills, kills = score_key(reading, efficiency)
+    cached = cached_score(key)
+    if cached is not None:
+        return cached
+    return remember_score(key, _score(reading, efficiency, bosses, skills, kills))
+
+
+def score_key(reading: Mapping[str, Any], efficiency):
+    """``(key, bosses, skills, kills)``: what a reading's score depends on.
+    The key's first part changes when the rates file is reloaded, which
+    retires everything scored under the old rates."""
+    tables = efficiency.tables()
+    bosses = list(tables["bosses"])
     skills = wom_skills(reading)
     activities = reading.get("activities") or {}
     kills = {boss: activities[boss] for boss in bosses if isinstance(activities.get(boss), int)}
+    key = (id(tables), reading.get("account_type"), tuple(sorted(skills.items())), tuple(sorted(kills.items())))
+    return key, bosses, skills, kills
+
+
+def cached_score(key) -> Optional[dict]:
+    cached = _score_cache.get(key)
+    if cached is not None:
+        _score_cache.move_to_end(key)
+    return cached
+
+
+def remember_score(key, result: dict) -> dict:
+    _score_cache[key] = result
+    if len(_score_cache) > _SCORE_CACHE_SIZE:
+        _score_cache.popitem(last=False)
+    return result
+
+
+def _score(reading: Mapping[str, Any], efficiency, bosses, skills, kills) -> dict:
     build = efficiency.player_build(skills, kills)
     kind = efficiency.algorithm_type(reading.get("account_type"), build)
     algo = efficiency.algorithm(kind)
@@ -125,7 +165,8 @@ def scored(reading: Mapping[str, Any], efficiency) -> dict:
         "total_level": sum(levels.get(skill, 1) for skill in SKILLS if skill != OVERALL),
         "combat_level": efficiency.combat_level({s: levels.get(s, 1) for s in (
             "attack", "strength", "defence", "ranged", "magic", "hitpoints", "prayer")}),
-        "ttm": algo.calculate_ttm(skills), "tt200m": algo.calculate_tt200m_all(skills),
+        "ttm": algo.calculate_ttm(skills, ehp_map[OVERALL]),
+        "tt200m": algo.calculate_tt200m_all(skills, ehp_map[OVERALL]),
     }
 
 
@@ -280,6 +321,22 @@ def flat_value(snapshot_data: Mapping[str, Any], metric: str, kind: str) -> floa
     if kind == "activity":
         return snapshot_data["activities"][metric]["score"]
     return snapshot_data["computed"][metric]["value"]
+
+
+def raw_value(reading: Mapping[str, Any], metric: str, kind: str) -> Optional[float]:
+    """A skill's, boss's or activity's figure straight from a reading, the
+    same number `flat_value` gives from its snapshot but without scoring the
+    reading first. None for a computed metric, which has no raw figure."""
+    missing = 0 if reading.get("ranks") else _UNKNOWN
+    if kind == "skill":
+        skills = wom_skills(reading)
+        if metric == OVERALL:
+            return sum(skills.values()) if skills else missing
+        return skills.get(metric, missing)
+    if kind in ("boss", "activity"):
+        value = (reading.get("activities") or {}).get(metric)
+        return value if isinstance(value, int) else missing
+    return None
 
 
 def gained_between(start: float, end: float) -> float:

@@ -85,15 +85,22 @@ class EfficiencyAlgorithm:
     def calculate_ehp(self, stats: Mapping[str, float]) -> float:
         return self.calculate_ehp_map(stats)[OVERALL]
 
-    def calculate_tt200m_all(self, stats: Mapping[str, float]) -> float:
-        """Hours of efficient play left to 200m in every skill (WOM's ``tt200m``)."""
-        return max(0, self.maximum_ehp[OVERALL] - self.calculate_ehp(stats))
+    def calculate_tt200m_all(self, stats: Mapping[str, float], ehp: Optional[float] = None) -> float:
+        """Hours of efficient play left to 200m in every skill (WOM's
+        ``tt200m``). ``ehp`` is the player's EHP if the caller already has it:
+        working it out is most of the cost of scoring a player."""
+        if ehp is None:
+            ehp = self.calculate_ehp(stats)
+        return max(0, self.maximum_ehp[OVERALL] - ehp)
 
-    def calculate_ttm(self, stats: Mapping[str, float]) -> float:
+    def calculate_ttm(self, stats: Mapping[str, float], ehp: Optional[float] = None) -> float:
         """Hours of efficient play left to 99 in every skill (WOM's ``ttm``)."""
         if self._maxed_ehp is None:
             self._maxed_ehp = self.calculate_ehp({skill: SKILL_EXP_AT_99 for skill in self.real_skills})
         capped = {skill: min(max(0, stats.get(skill) or 0), SKILL_EXP_AT_99) for skill in self.real_skills}
+        # With no skill past 99 the capped stats are the stats.
+        if ehp is not None and all(capped[skill] == max(0, stats.get(skill) or 0) for skill in self.real_skills):
+            return max(0, self._maxed_ehp - ehp)
         return max(0, self._maxed_ehp - self.calculate_ehp(capped))
 
     def calculate_ehp_map(self, stats: Mapping[str, float]) -> Dict[str, float]:

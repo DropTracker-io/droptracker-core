@@ -758,7 +758,8 @@ def reading_at(db_session, player_id: int, when: datetime) -> Optional[dict]:
 
 
 def _edge_rows(db_session, player_ids: List[int], *, newest: bool, after: Optional[datetime] = None,
-               before: Optional[datetime] = None, until: Optional[datetime] = None) -> Dict[int, list]:
+               before: Optional[datetime] = None, until: Optional[datetime] = None,
+               sources: Tuple[str, ...] = (SOURCE_PLUGIN, SOURCE_HISCORES, SOURCE_WOM)) -> Dict[int, list]:
     """For many players at once, one row per source: the newest (or oldest)
     usable row, optionally bounded (``after`` inclusive, ``before`` exclusive,
     ``until`` inclusive). ``{player_id: [rows]}``; three queries per 500 players."""
@@ -771,7 +772,7 @@ def _edge_rows(db_session, player_ids: List[int], *, newest: bool, after: Option
     pick = func.max if newest else func.min
     for offset in range(0, len(ids), 500):
         chunk = ids[offset:offset + 500]
-        for name in (SOURCE_PLUGIN, SOURCE_HISCORES, SOURCE_WOM):
+        for name in sources:
             criteria = [PlayerStatSnapshot.player_id.in_(chunk), PlayerStatSnapshot.source == name,
                         PlayerStatSnapshot.flagged.is_(False)]
             if after is not None:
@@ -797,11 +798,34 @@ def _edge_rows(db_session, player_ids: List[int], *, newest: bool, after: Option
     return by_player
 
 
-def readings_now(db_session, player_ids: List[int]) -> Dict[int, dict]:
+#: How far back the quick pass of `readings_now` looks.
+RECENT_WINDOW = timedelta(hours=36)
+
+
+def readings_now(db_session, player_ids: List[int], now: Optional[datetime] = None) -> Dict[int, dict]:
     """`reading_at(now)` for many players at once, for a whole clan in one
-    answer. Players with no reading are absent."""
-    return {pid: _merge_rows(rows)
-            for pid, rows in _edge_rows(db_session, player_ids, newest=True).items()}
+    answer. Players with no reading are absent.
+
+    Finding "the newest row" with no bound walks a player's whole history
+    (the source and the flag are not in the index), which for a 290-member
+    clan took over two seconds. Almost every newest row is recent, so the
+    recent stretch is searched first and the whole history only for the
+    player-and-source pairs it did not settle.
+    """
+    now = now or datetime.utcnow()
+    recent = _edge_rows(db_session, player_ids, newest=True, after=now - RECENT_WINDOW)
+    rows_by_player: Dict[int, list] = {int(pid): list(rows) for pid, rows in recent.items()}
+    unsettled: Dict[str, List[int]] = {}
+    for pid in {int(p) for p in player_ids}:
+        have = {row.source for row in rows_by_player.get(pid, [])}
+        for name in (SOURCE_PLUGIN, SOURCE_HISCORES):
+            if name not in have:
+                unsettled.setdefault(name, []).append(pid)
+    for name, ids in unsettled.items():
+        older = _edge_rows(db_session, ids, newest=True, before=now - RECENT_WINDOW, sources=(name,))
+        for pid, rows in older.items():
+            rows_by_player.setdefault(int(pid), []).extend(rows)
+    return {pid: _merge_rows(rows) for pid, rows in rows_by_player.items() if rows}
 
 
 def first_readings_in_window(db_session, player_ids: List[int], start: datetime,

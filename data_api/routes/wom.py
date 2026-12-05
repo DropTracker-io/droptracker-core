@@ -181,17 +181,73 @@ def _group_members(session, key: dict, wom_group_id: int):
     return row, [_player_row(member) for member in members]
 
 
+#: Scores shared between this service's workers and across restarts.
+SCORE_TTL_SECONDS = 7 * 86400
+
+
+def _score_many(readings: list) -> list:
+    """`wom_format.scored` for many readings, as cheaply as possible.
+
+    Scoring one reading runs the EHP algorithm (about 5 ms); a 300-member
+    clan cold was 2 to 5 seconds per request. A score depends only on the
+    stats, the account type and the rate tables, so it is kept three ways:
+    in this process, in Redis for the other worker and the next restart, and
+    worked out only when neither has it. Redis being away costs time, never
+    an answer.
+    """
+    import hashlib
+    import os
+
+    from services import wom_format as fmt
+    from utils import efficiency
+
+    keys = [fmt.score_key(reading, efficiency) for reading in readings]
+    results = [fmt.cached_score(key[0]) for key in keys]
+    missing = [i for i, result in enumerate(results) if result is None]
+    if not missing:
+        return results
+
+    conn, names = None, {}
+    try:
+        from utils.redis import RedisClient
+
+        conn = RedisClient().client
+        version = int(os.path.getmtime(efficiency.RATES_PATH))
+        for i in missing:
+            digest = hashlib.sha1(repr((version,) + keys[i][0][1:]).encode()).hexdigest()
+            names[i] = f"wom:score:{digest}"
+        for i, raw in zip(missing, conn.mget([names[i] for i in missing])):
+            if raw:
+                results[i] = fmt.remember_score(keys[i][0], json.loads(raw))
+    except Exception:
+        conn = None
+
+    fresh = {}
+    for i in missing:
+        if results[i] is None:
+            key, bosses, skills, kills = keys[i]
+            results[i] = fmt.remember_score(key, fmt._score(readings[i], efficiency, bosses, skills, kills))
+            fresh[i] = results[i]
+    if conn is not None and fresh:
+        try:
+            pipe = conn.pipeline()
+            for i, result in fresh.items():
+                pipe.set(names[i], json.dumps(result), ex=SCORE_TTL_SECONDS)
+            pipe.execute()
+        except Exception:
+            pass
+    return results
+
+
 def _scored_players(session, players):
     """``[(row, reading, score)]`` for many players at once."""
-    from services import wom_format as fmt
-    from utils import efficiency, stat_snapshots as store
+    from utils import stat_snapshots as store
 
     readings = store.readings_now(session, [p["player_id"] for p in players])
-    out = []
-    for row in players:
-        reading = readings.get(row["player_id"])
-        out.append((row, reading, fmt.scored(reading, efficiency) if reading else None))
-    return out
+    have = [(row, readings[row["player_id"]]) for row in players if readings.get(row["player_id"])]
+    scores = _score_many([reading for _row, reading in have])
+    by_player = {row["player_id"]: (reading, score) for (row, reading), score in zip(have, scores)}
+    return [(row,) + by_player.get(row["player_id"], (None, None)) for row in players]
 
 
 
@@ -387,9 +443,10 @@ async def group_hiscores(group_id: int):
     return await _served("wom.group.hiscores", 8, build, "Group not found.")
 
 
-def _group_gains(session, key, group_id, start, end):
-    """``[(row, reading_now, score_now, first_data, last_data)]`` for members
-    with a reading inside the window."""
+def _group_window(session, key, group_id, start, end):
+    """``[(row, reading_now, score_now, first, last, last_score)]`` for the
+    members with a reading inside the window: ``first`` is their reading at
+    its start, ``last`` at its end. Nothing here scores ``first``."""
     from services import wom_format as fmt
     from utils import efficiency, stat_snapshots as store
 
@@ -413,11 +470,11 @@ def _group_gains(session, key, group_id, start, end):
             last = store.reading_at(session, row["player_id"], end)
             if last is None:
                 continue
-            last_score = fmt.scored(last, efficiency)
-        out.append((row, reading, score,
-                    fmt.snapshot(row["wom_id"], first, fmt.scored(first, efficiency))["data"],
-                    fmt.snapshot(row["wom_id"], last, last_score)["data"],
-                    first["taken_at"], last["taken_at"]))
+            last_score = None
+        out.append([row, reading, score, first, last, last_score])
+    unscored = [entry for entry in out if entry[5] is None]
+    for entry, last_score in zip(unscored, _score_many([entry[4] for entry in unscored])):
+        entry[5] = last_score
     return out
 
 
@@ -436,16 +493,25 @@ async def group_gained(group_id: int):
     key = g.api_key
 
     def build(session):
-        rows = _group_gains(session, key, group_id, start, end)
+        rows = _group_window(session, key, group_id, start, end)
         if rows is None:
             return None
+        if kind == "computed":
+            # EHP and EHB only exist once a reading is scored.
+            first_scores = _score_many([entry[3] for entry in rows])
+        else:
+            first_scores = [None] * len(rows)
         entries = []
-        for row, reading, score, first, last, first_at, last_at in rows:
-            begin, finish = fmt.flat_value(first, metric, kind), fmt.flat_value(last, metric, kind)
-            gained = fmt.gained_between(begin, finish)
+        for (row, reading, score, first, last, last_score), first_score in zip(rows, first_scores):
+            if kind == "computed":
+                begin, finish = first_score[metric], last_score[metric]
+            else:
+                # A skill, boss or activity is in the reading as it stands:
+                # no scoring needed, which is most of what this used to cost.
+                begin, finish = fmt.raw_value(first, metric, kind), fmt.raw_value(last, metric, kind)
             entries.append({"player": fmt.player(row, reading, score),
-                            "startDate": fmt.iso(first_at), "endDate": fmt.iso(last_at),
-                            "data": {"gained": gained, "start": begin, "end": finish}})
+                            "startDate": fmt.iso(first["taken_at"]), "endDate": fmt.iso(last["taken_at"]),
+                            "data": {"gained": fmt.gained_between(begin, finish), "start": begin, "end": finish}})
         entries.sort(key=lambda entry: entry["data"]["gained"], reverse=True)
         return entries
 
@@ -463,14 +529,17 @@ async def group_bulk_gained(group_id: int):
     key = g.api_key
 
     def build(session):
-        rows = _group_gains(session, key, group_id, start, end)
+        rows = _group_window(session, key, group_id, start, end)
         if rows is None:
             return None
         bosses = list(efficiency.tables()["bosses"])
+        first_scores = _score_many([entry[3] for entry in rows])
         return [
-            {"player": fmt.player(row, reading, score), "startDate": fmt.iso(first_at),
-             "endDate": fmt.iso(last_at), "data": fmt.bulk_gained_metrics(first, last, bosses)}
-            for row, reading, score, first, last, first_at, last_at in rows
+            {"player": fmt.player(row, reading, score), "startDate": fmt.iso(first["taken_at"]),
+             "endDate": fmt.iso(last["taken_at"]),
+             "data": fmt.bulk_gained_metrics(fmt.snapshot(row["wom_id"], first, first_score)["data"],
+                                             fmt.snapshot(row["wom_id"], last, last_score)["data"], bosses)}
+            for (row, reading, score, first, last, last_score), first_score in zip(rows, first_scores)
         ]
 
     return await _served("wom.group.bulk_gained", 20, build, "Group not found.")
