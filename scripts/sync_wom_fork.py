@@ -385,6 +385,36 @@ def sync_efficiency_rates(apply: bool) -> None:
         report_status(False, [], f"EHP/EHB rate sync {result['status']}")
 
 
+def sync_achievement_definitions(apply: bool) -> None:
+    """Keep data/efficiency/achievements.json (WOM's achievement list, which
+    the WOM-shaped API serves and services/stat_derivations.py awards from)
+    in step with WOM's repository. Its own step: a problem here never stops
+    the fork sync, and a file that cannot be parsed and checked is never
+    written. Nothing needs restarting."""
+    try:
+        from scripts.sync_wom_achievements import sync
+
+        result = sync(apply)
+    except Exception as e:
+        log(f"achievement definitions: {type(e).__name__}: {e}")
+        return
+    log(f"achievement definitions: {result['status']} {result['sha'][:7]} {result['detail'][:200]}")
+    for line in result["changes"][:20]:
+        log(f"  {line}")
+    if not apply:
+        return
+    if result["status"] == "updated":
+        notify("Achievement definitions updated from Wise Old Man",
+               f"Synced to {result['sha'][:7]}: {result['detail']}",
+               *result["changes"][:6])
+        report_status(True, [f"Achievement definitions synced to WOM {result['sha'][:7]}"])
+    elif result["status"] == "error":
+        notify("Achievement definition sync FAILED",
+               f"BLOCKED: {result['detail'][-500:]}",
+               "The previous definitions are still in use.")
+        report_status(False, [], "Achievement definition sync error")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
@@ -415,6 +445,7 @@ def main() -> int:
                 _upstream_failures(0)
 
     sync_efficiency_rates(args.apply)
+    sync_achievement_definitions(args.apply)
 
     remote = remote_head()
     if not remote:
