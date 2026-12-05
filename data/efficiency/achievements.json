@@ -1,0 +1,1064 @@
+{
+ "source": {
+  "repo": "https://github.com/wise-old-man/wise-old-man",
+  "commit": "176e6fdd8442f8f94ddf5a76ad3b57c17e91624f",
+  "path": "server/src/api/modules/achievements/achievement.templates.ts",
+  "license": "MIT, Copyright (c) 2020 Ruben Amendoeira"
+ },
+ "templates": [
+  {
+   "name": "Base {level} Stats",
+   "metric": "overall",
+   "measure": "levels",
+   "kind": "base",
+   "levels": [
+    60,
+    70,
+    80,
+    90,
+    99
+   ]
+  },
+  {
+   "name": "{threshold} Overall Exp.",
+   "metric": "overall",
+   "thresholds": [
+    100000000,
+    200000000,
+    500000000,
+    1000000000,
+    2000000000,
+    4600000000
+   ]
+  },
+  {
+   "name": "{threshold} Attack",
+   "metric": "attack",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Defence",
+   "metric": "defence",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Strength",
+   "metric": "strength",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Hitpoints",
+   "metric": "hitpoints",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Ranged",
+   "metric": "ranged",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Prayer",
+   "metric": "prayer",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Magic",
+   "metric": "magic",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Cooking",
+   "metric": "cooking",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Woodcutting",
+   "metric": "woodcutting",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Fletching",
+   "metric": "fletching",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Fishing",
+   "metric": "fishing",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Firemaking",
+   "metric": "firemaking",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Crafting",
+   "metric": "crafting",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Smithing",
+   "metric": "smithing",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Mining",
+   "metric": "mining",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Herblore",
+   "metric": "herblore",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Agility",
+   "metric": "agility",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Thieving",
+   "metric": "thieving",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Slayer",
+   "metric": "slayer",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Farming",
+   "metric": "farming",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Runecrafting",
+   "metric": "runecrafting",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Hunter",
+   "metric": "hunter",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Construction",
+   "metric": "construction",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Sailing",
+   "metric": "sailing",
+   "thresholds": [
+    13034431,
+    50000000,
+    100000000,
+    200000000
+   ]
+  },
+  {
+   "name": "{threshold} Abyssal Sire kills",
+   "metric": "abyssal_sire",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Alchemical Hydra kills",
+   "metric": "alchemical_hydra",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Amoxliatl kills",
+   "metric": "amoxliatl",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Araxxor kills",
+   "metric": "araxxor",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Artio kills",
+   "metric": "artio",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Barrows Chests",
+   "metric": "barrows_chests",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Brutus kills",
+   "metric": "brutus",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Bryophyta kills",
+   "metric": "bryophyta",
+   "thresholds": [
+    50,
+    100,
+    500,
+    1000
+   ]
+  },
+  {
+   "name": "{threshold} Callisto kills",
+   "metric": "callisto",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Cerberus kills",
+   "metric": "cerberus",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Chambers Of Xeric kills",
+   "metric": "chambers_of_xeric",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Chambers Of Xeric (CM) kills",
+   "metric": "chambers_of_xeric_cm",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Chaos Elemental kills",
+   "metric": "chaos_elemental",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Chaos Fanatic kills",
+   "metric": "chaos_fanatic",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Commander Zilyana kills",
+   "metric": "commander_zilyana",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Corporeal Beast kills",
+   "metric": "corporeal_beast",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Crazy Archaeologist kills",
+   "metric": "crazy_archaeologist",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Dagannoth Prime kills",
+   "metric": "dagannoth_prime",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Dagannoth Rex kills",
+   "metric": "dagannoth_rex",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Dagannoth Supreme kills",
+   "metric": "dagannoth_supreme",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Deranged Archaeologist kills",
+   "metric": "deranged_archaeologist",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Doom of Mokhaiotl kills",
+   "metric": "doom_of_mokhaiotl",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Duke Sucellus kills",
+   "metric": "duke_sucellus",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} General Graardor kills",
+   "metric": "general_graardor",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Giant Mole kills",
+   "metric": "giant_mole",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Grotesque Guardians kills",
+   "metric": "grotesque_guardians",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Hespori kills",
+   "metric": "hespori",
+   "thresholds": [
+    50,
+    100,
+    500,
+    1000
+   ]
+  },
+  {
+   "name": "{threshold} The Hueycoatl kills",
+   "metric": "the_hueycoatl",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Kalphite Queen kills",
+   "metric": "kalphite_queen",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} King Black Dragon kills",
+   "metric": "king_black_dragon",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Kraken kills",
+   "metric": "kraken",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Lunar Chests",
+   "metric": "lunar_chests",
+   "thresholds": [
+    100,
+    250,
+    500,
+    1000
+   ]
+  },
+  {
+   "name": "{threshold} Mad Angel kills",
+   "metric": "mad_angel",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Maggot King kills",
+   "metric": "maggot_king",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Mimic kills",
+   "metric": "mimic",
+   "thresholds": [
+    10,
+    50,
+    100,
+    200
+   ]
+  },
+  {
+   "name": "{threshold} Nex kills",
+   "metric": "nex",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Nightmare kills",
+   "metric": "nightmare",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Obor kills",
+   "metric": "obor",
+   "thresholds": [
+    50,
+    100,
+    500,
+    1000
+   ]
+  },
+  {
+   "name": "{threshold} Phantom Muspah kills",
+   "metric": "phantom_muspah",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Sarachnis kills",
+   "metric": "sarachnis",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Scorpia kills",
+   "metric": "scorpia",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Scurrius kills",
+   "metric": "scurrius",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Shellbane Gryphon kills",
+   "metric": "shellbane_gryphon",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Skotizo kills",
+   "metric": "skotizo",
+   "thresholds": [
+    50,
+    100,
+    500,
+    1000
+   ]
+  },
+  {
+   "name": "{threshold} Sol Heredit kills",
+   "metric": "sol_heredit",
+   "thresholds": [
+    10,
+    50,
+    100,
+    200
+   ]
+  },
+  {
+   "name": "{threshold} Spindel kills",
+   "metric": "spindel",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Tempoross kills",
+   "metric": "tempoross",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} The Gauntlet kills",
+   "metric": "the_gauntlet",
+   "thresholds": [
+    100,
+    200,
+    1000,
+    2000
+   ]
+  },
+  {
+   "name": "{threshold} The Corrupted Gauntlet kills",
+   "metric": "the_corrupted_gauntlet",
+   "thresholds": [
+    100,
+    200,
+    1000,
+    2000
+   ]
+  },
+  {
+   "name": "{threshold} The Fractured Archive kills",
+   "metric": "the_fractured_archive",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} The Leviathan kills",
+   "metric": "the_leviathan",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} The Royal Titans kills",
+   "metric": "the_royal_titans",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} The Whisperer kills",
+   "metric": "the_whisperer",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Theatre Of Blood kills",
+   "metric": "theatre_of_blood",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Theatre Of Blood (HM) kills",
+   "metric": "theatre_of_blood_hard_mode",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Thermonuclear Smoke Devil kills",
+   "metric": "thermonuclear_smoke_devil",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Tombs of Amascut kills",
+   "metric": "tombs_of_amascut",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Tombs of Amascut (Expert Mode) kills",
+   "metric": "tombs_of_amascut_expert",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} TzKal-Zuk kills",
+   "metric": "tzkal_zuk",
+   "thresholds": [
+    10,
+    50,
+    100,
+    200
+   ]
+  },
+  {
+   "name": "{threshold} TzTok-Jad kills",
+   "metric": "tztok_jad",
+   "thresholds": [
+    50,
+    100,
+    500,
+    1000
+   ]
+  },
+  {
+   "name": "{threshold} Vardorvis kills",
+   "metric": "vardorvis",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Venenatis kills",
+   "metric": "venenatis",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Vorkath kills",
+   "metric": "vorkath",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Wintertodt kills",
+   "metric": "wintertodt",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Yama kills",
+   "metric": "yama",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Zalcano kills",
+   "metric": "zalcano",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Zulrah kills",
+   "metric": "zulrah",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Bounty Hunter (Hunter) score",
+   "metric": "bounty_hunter_hunter",
+   "thresholds": [
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Bounty Hunter (Rogue) score",
+   "metric": "bounty_hunter_rogue",
+   "thresholds": [
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Clue Scrolls (All)",
+   "metric": "clue_scrolls_all",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Clue Scrolls (Beginner)",
+   "metric": "clue_scrolls_beginner",
+   "thresholds": [
+    200,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Clue Scrolls (Easy)",
+   "metric": "clue_scrolls_easy",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Clue Scrolls (Medium)",
+   "metric": "clue_scrolls_medium",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Clue Scrolls (Hard)",
+   "metric": "clue_scrolls_hard",
+   "thresholds": [
+    500,
+    1000,
+    5000,
+    10000
+   ]
+  },
+  {
+   "name": "{threshold} Clue Scrolls (Elite)",
+   "metric": "clue_scrolls_elite",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Clue Scrolls (Master)",
+   "metric": "clue_scrolls_master",
+   "thresholds": [
+    100,
+    500,
+    1000,
+    5000
+   ]
+  },
+  {
+   "name": "{threshold} Last Man Standing score",
+   "metric": "last_man_standing",
+   "thresholds": [
+    2000,
+    5000,
+    10000,
+    15000
+   ]
+  },
+  {
+   "name": "{threshold} Soul Wars Zeal",
+   "metric": "soul_wars_zeal",
+   "thresholds": [
+    5000,
+    10000,
+    20000
+   ]
+  },
+  {
+   "name": "{threshold} Collections Logged",
+   "metric": "collections_logged",
+   "thresholds": [
+    500,
+    700,
+    900,
+    1000,
+    1100,
+    1200
+   ]
+  }
+ ]
+}

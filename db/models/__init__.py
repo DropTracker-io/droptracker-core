@@ -53,6 +53,8 @@ from .group_notification_always_list import GroupNotificationAlwaysList
 from .notified_submission import NotifiedSubmission
 from .notification_queue import NotificationQueue
 from .player_npc_kc import PlayerNpcKc
+from .stat_derived import GroupActivity, PlayerAchievement, PlayerNameChange, PlayerRecord
+from . import name_changes  # noqa: F401  (registers the rename listener)
 from .player_deepest_delve import PlayerDeepestDelve
 from .player_plugin_config import PlayerPluginConfig
 from .tester_builds import PluginTestDownload, PlayerPluginVersion, TesterUpdateKey
@@ -340,6 +342,10 @@ __all__ = [
     "NotifiedSubmission",
     "NotificationQueue",
     "PlayerNpcKc",
+    "PlayerRecord",
+    "PlayerAchievement",
+    "PlayerNameChange",
+    "GroupActivity",
     "PlayerDeepestDelve",
     "PlayerPluginConfig",
     "PluginTestDownload",

@@ -616,6 +616,71 @@ async def _dm_owner(content: str) -> None:
         print(f"plugin release DM failed: {e}")
 
 
+async def stat_derivations_loop():
+    """Gains per period, records, achievements and clan activity, worked out
+    from the stat history for whoever changed (services/stat_derivations.py).
+    The WOM-shaped API reads the results; nothing here credits anything."""
+    from services import stat_derivations as derive
+
+    last_report = last_hourly = 0.0
+    totals = {}
+    seeded = False
+    while not shutdown_event.is_set():
+        try:
+            if not seeded:
+                seeded = True
+                queued = await asyncio.to_thread(_seed_stat_derivations)
+                if queued:
+                    print(f"stat_derivations: queued {queued} players never derived")
+            stats = await asyncio.to_thread(derive.run_batch, 40)
+            for key, value in stats.items():
+                if key != "waiting":
+                    totals[key] = totals.get(key, 0) + value
+            if time.time() - last_hourly >= 3600:
+                last_hourly = time.time()
+                dropped, activity = await asyncio.to_thread(_hourly_stat_derivations)
+                print(f"stat_derivations: pruned {dropped} stale gains, {activity} clan activity rows")
+            if time.time() - last_report >= 600 and totals.get("derived"):
+                print(f"stat_derivations: {totals} waiting={stats.get('waiting')}")
+                last_report, totals = time.time(), {}
+            busy = bool(stats.get("waiting"))
+        except Exception as e:
+            print(f"Error in stat derivations loop: {e}")
+            busy = False
+        await sleep_with_watchdog_heartbeats(1 if busy else 15)
+
+
+def _seed_stat_derivations() -> int:
+    from db.models.base import Session
+    from services import stat_derivations as derive
+    from utils.redis import redis_client
+
+    session = Session()
+    try:
+        return derive.seed_dirty(session, redis_client.client)
+    finally:
+        session.close()
+
+
+def _hourly_stat_derivations():
+    from db.models.base import Session
+    from services import stat_derivations as derive
+    from utils.redis import redis_client
+
+    conn = redis_client.client
+    dropped = derive.prune_deltas(conn)
+    session = Session()
+    try:
+        activity = derive.sync_group_activity(session, conn)
+        session.commit()
+        return dropped, activity
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 async def plugin_release_loop():
     """Advertise the plugin version the Plugin Hub has actually released
     (utils/plugin_release.py), checked every 15 minutes. Moves the advertised
@@ -718,6 +783,7 @@ async def setup_background_tasks():
     app.rank_milestones_task = asyncio.create_task(rank_milestones_loop())
     app.hiscores_poller_task = asyncio.create_task(hiscores_poller_loop())
     app.plugin_release_task = asyncio.create_task(plugin_release_loop())
+    app.stat_derivations_task = asyncio.create_task(stat_derivations_loop())
     app_logger.log(log_type="access", data=f"Started background tasks", app_name="player_updates", description="setup_background_tasks")
 
 async def get_all_groups(session_to_use = None):

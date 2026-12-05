@@ -275,6 +275,17 @@ def settled_boss_count(plugin_count: int, plugin_updated_at: Optional[datetime],
     return plugin_count
 
 
+def _changed(player_id: int) -> None:
+    """Tell the derivation loop this player has a new reading
+    (services/stat_derivations.py: gains, records, achievements). Never raises."""
+    try:
+        from services.stat_derivations import mark_dirty
+
+        mark_dirty(player_id)
+    except Exception:
+        pass
+
+
 def same_bucket(a: datetime, b: datetime) -> bool:
     """Whether two times fall in the same plugin snapshot window."""
     def bucket(t: datetime) -> Tuple:
@@ -344,6 +355,7 @@ def record_plugin_snapshot(db_session, player_id: int, xp: Mapping[str, Any], *,
             if isinstance(account_type, int) and not isinstance(account_type, bool):
                 row.account_type = account_type
             db_session.flush()
+        _changed(player_id)
         return True
     except Exception:
         return False
@@ -620,6 +632,8 @@ def record_hiscores_snapshot(db_session, player_id: int, skills: Mapping[str, in
         flagged=problem is not None, pinned=bool(pinned) and problem is None,
     ))
     db_session.flush()
+    if problem is None:
+        _changed(player_id)
     return FLAGGED if problem else WRITTEN
 
 
