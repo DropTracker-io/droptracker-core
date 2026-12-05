@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from utils.xp_history import SKILLS, period_starts, skill_summary
 
@@ -692,6 +692,191 @@ def values_at(db_session, player_id: int, when: datetime) -> Optional[dict]:
     newest = max(rows, key=lambda r: r.taken_at)
     return {"skills": skills, "activities": activities,
             "taken_at": newest.taken_at, "source": newest.source}
+
+
+def _with_ranks(values: dict, rows) -> dict:
+    """Add what a public reading needs on top of `values_at`: the hiscores
+    ranks (only a hiscores row has them) and the account type as a string."""
+    from utils.account_types import account_type_from_varbit
+
+    ranks: Dict[str, int] = {}
+    varbit = None
+    for row in sorted(rows, key=lambda r: r.taken_at, reverse=True):
+        if not ranks and row.source == SOURCE_HISCORES and row.ranks:
+            try:
+                ranks = {str(k): int(v) for k, v in json.loads(row.ranks).items()
+                         if isinstance(v, (int, float))}
+            except (TypeError, ValueError):
+                ranks = {}
+        if varbit is None and row.account_type is not None:
+            varbit = int(row.account_type)
+    values["ranks"] = ranks
+    values["account_type"] = account_type_from_varbit(varbit)
+    return values
+
+
+def _merge_rows(rows) -> Optional[dict]:
+    """`values_at`'s merge of one newest row per source, plus ranks and type."""
+    if not rows:
+        return None
+    skills: Dict[str, int] = {}
+    activities: Dict[str, int] = {}
+    for row in rows:
+        for skill, xp in decode_skills(row.skills).items():
+            if xp > skills.get(skill, -1):
+                skills[skill] = xp
+        for metric, score in _activities_of(row).items():
+            if score > activities.get(metric, 0):
+                activities[metric] = score
+    by_source = {row.source: row for row in rows}
+    plugin_row, hiscores_row = by_source.get(SOURCE_PLUGIN), by_source.get(SOURCE_HISCORES)
+    if plugin_row is not None and hiscores_row is not None and hiscores_row.taken_at > plugin_row.taken_at:
+        for metric, score in _activities_of(hiscores_row).items():
+            if counts_only_up(metric):
+                activities[metric] = score
+    newest = max(rows, key=lambda r: r.taken_at)
+    return _with_ranks({"skills": skills, "activities": activities,
+                        "taken_at": newest.taken_at, "source": newest.source}, rows)
+
+
+def reading_at(db_session, player_id: int, when: datetime) -> Optional[dict]:
+    """`values_at` plus ``ranks`` and ``account_type`` (a `utils.account_types`
+    string, or None when no reading says): what a public answer is built from."""
+    from db.models import PlayerStatSnapshot
+
+    rows = []
+    for name in (SOURCE_PLUGIN, SOURCE_HISCORES, SOURCE_WOM):
+        row = (
+            _usable(db_session, player_id)
+            .filter(PlayerStatSnapshot.source == name, PlayerStatSnapshot.taken_at <= when)
+            .order_by(PlayerStatSnapshot.taken_at.desc())
+            .first()
+        )
+        if row is not None:
+            rows.append(row)
+    return _merge_rows(rows)
+
+
+def _edge_rows(db_session, player_ids: List[int], *, newest: bool, after: Optional[datetime] = None,
+               before: Optional[datetime] = None, until: Optional[datetime] = None) -> Dict[int, list]:
+    """For many players at once, one row per source: the newest (or oldest)
+    usable row, optionally bounded (``after`` inclusive, ``before`` exclusive,
+    ``until`` inclusive). ``{player_id: [rows]}``; three queries per 500 players."""
+    from sqlalchemy import and_, func
+
+    from db.models import PlayerStatSnapshot
+
+    ids = sorted({int(p) for p in player_ids})
+    by_player: Dict[int, list] = {}
+    pick = func.max if newest else func.min
+    for offset in range(0, len(ids), 500):
+        chunk = ids[offset:offset + 500]
+        for name in (SOURCE_PLUGIN, SOURCE_HISCORES, SOURCE_WOM):
+            criteria = [PlayerStatSnapshot.player_id.in_(chunk), PlayerStatSnapshot.source == name,
+                        PlayerStatSnapshot.flagged.is_(False)]
+            if after is not None:
+                criteria.append(PlayerStatSnapshot.taken_at >= after)
+            if before is not None:
+                criteria.append(PlayerStatSnapshot.taken_at < before)
+            if until is not None:
+                criteria.append(PlayerStatSnapshot.taken_at <= until)
+            edge = (
+                db_session.query(PlayerStatSnapshot.player_id.label("pid"),
+                                 pick(PlayerStatSnapshot.taken_at).label("at"))
+                .filter(*criteria).group_by(PlayerStatSnapshot.player_id).subquery()
+            )
+            rows = (
+                db_session.query(PlayerStatSnapshot)
+                .join(edge, and_(PlayerStatSnapshot.player_id == edge.c.pid,
+                                 PlayerStatSnapshot.taken_at == edge.c.at))
+                .filter(PlayerStatSnapshot.source == name)
+                .all()
+            )
+            for row in rows:
+                by_player.setdefault(int(row.player_id), []).append(row)
+    return by_player
+
+
+def readings_now(db_session, player_ids: List[int]) -> Dict[int, dict]:
+    """`reading_at(now)` for many players at once, for a whole clan in one
+    answer. Players with no reading are absent."""
+    return {pid: _merge_rows(rows)
+            for pid, rows in _edge_rows(db_session, player_ids, newest=True).items()}
+
+
+def first_readings_in_window(db_session, player_ids: List[int], start: datetime,
+                             end: datetime) -> Dict[int, dict]:
+    """For many players at once, each one's reading at the moment of their
+    first row inside ``[start, end]``: the whole picture then (that row, plus
+    what the other sources last said before the window), which is what
+    `readings_between` gives as its first entry and what a Wise Old Man
+    snapshot is. Players with no row in the window are absent.
+
+    Not `first_values_in_window`, which deliberately uses nothing from before
+    the window and so knows only what the in-window rows carry: right for
+    scoring an event, wrong for a public "gained" answer, where a boss the
+    first in-window row does not mention would start from nothing and report
+    the player's whole kill count as gained.
+    """
+    firsts = _edge_rows(db_session, player_ids, newest=False, after=start, until=end)
+    if not firsts:
+        return {}
+    priors = _edge_rows(db_session, list(firsts), newest=True, before=start)
+    out: Dict[int, dict] = {}
+    for pid, rows in firsts.items():
+        opening = min(rows, key=lambda r: r.taken_at)
+        state = {row.source: row for row in priors.get(pid, [])}
+        state[opening.source] = opening
+        merged = _merge_rows(list(state.values()))
+        merged["taken_at"], merged["source"] = opening.taken_at, opening.source
+        out[pid] = merged
+    return out
+
+
+#: Most rows read for one player's history in one request.
+HISTORY_ROW_LIMIT = 4000
+
+
+def readings_between(db_session, player_id: int, start: datetime, end: datetime,
+                     row_limit: int = HISTORY_ROW_LIMIT) -> List[dict]:
+    """A player's reading at every moment one was stored in ``[start, end]``,
+    oldest first: each is the whole picture at that moment (`reading_at`),
+    not just the row written then.
+
+    Folded in memory from the rows in the window plus the newest row of each
+    source before it, so it costs four queries whatever the length. Only the
+    newest ``row_limit`` rows in the window are read; an older stretch of a
+    very long window is simply not returned.
+    """
+    from db.models import PlayerStatSnapshot
+
+    state = {}
+    for name in (SOURCE_PLUGIN, SOURCE_HISCORES, SOURCE_WOM):
+        row = (
+            _usable(db_session, player_id)
+            .filter(PlayerStatSnapshot.source == name, PlayerStatSnapshot.taken_at < start)
+            .order_by(PlayerStatSnapshot.taken_at.desc())
+            .first()
+        )
+        if row is not None:
+            state[name] = row
+    rows = (
+        _usable(db_session, player_id)
+        .filter(PlayerStatSnapshot.taken_at >= start, PlayerStatSnapshot.taken_at <= end)
+        .order_by(PlayerStatSnapshot.taken_at.desc())
+        .limit(int(row_limit))
+        .all()
+    )
+    out: List[dict] = []
+    for row in reversed(rows):
+        state[row.source] = row
+        merged = _merge_rows(list(state.values()))
+        merged["taken_at"], merged["source"] = row.taken_at, row.source
+        if out and out[-1]["taken_at"] == row.taken_at:
+            out[-1] = merged
+        else:
+            out.append(merged)
+    return out
 
 
 def first_values_in_window(db_session, player_id: int, start: datetime, end: datetime) -> Optional[dict]:

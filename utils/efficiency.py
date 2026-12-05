@@ -75,6 +75,7 @@ class EfficiencyAlgorithm:
         # Which skills each skill hands bonus XP to.
         self.bonus_direction = self._direction_map(self.start_bonuses + self.end_bonuses)
         self.maximum_ehp = self._maximum_ehp_map()
+        self._maxed_ehp: Optional[float] = None
 
     # -- public ------------------------------------------------------------ #
 
@@ -83,6 +84,17 @@ class EfficiencyAlgorithm:
 
     def calculate_ehp(self, stats: Mapping[str, float]) -> float:
         return self.calculate_ehp_map(stats)[OVERALL]
+
+    def calculate_tt200m_all(self, stats: Mapping[str, float]) -> float:
+        """Hours of efficient play left to 200m in every skill (WOM's ``tt200m``)."""
+        return max(0, self.maximum_ehp[OVERALL] - self.calculate_ehp(stats))
+
+    def calculate_ttm(self, stats: Mapping[str, float]) -> float:
+        """Hours of efficient play left to 99 in every skill (WOM's ``ttm``)."""
+        if self._maxed_ehp is None:
+            self._maxed_ehp = self.calculate_ehp({skill: SKILL_EXP_AT_99 for skill in self.real_skills})
+        capped = {skill: min(max(0, stats.get(skill) or 0), SKILL_EXP_AT_99) for skill in self.real_skills}
+        return max(0, self._maxed_ehp - self.calculate_ehp(capped))
 
     def calculate_ehp_map(self, stats: Mapping[str, float]) -> Dict[str, float]:
         fixed = dict(stats)

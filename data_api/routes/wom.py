@@ -1,0 +1,494 @@
+"""``/wom/v2/...`` — our stat history in Wise Old Man's API shape.
+
+A clan's existing WOM tooling can point its base URL here and keep working:
+the paths, query parameters and JSON are WOM's (docs.wiseoldman.net), the
+numbers are ours (``player_stat_snapshots``: the official hiscores for every
+tracked player, the plugin live for those who run it).
+
+Owner's decisions (2026-12-05): player ids are WOM's; the competitions
+endpoints are not offered (we have our own events); nothing here writes.
+
+What differs from WOM, by design or necessity:
+* Only players and clans we track exist here. Anyone else is 404, never
+  relayed to WOM.
+* The same key rules as the rest of this service: a clan key reads its own
+  members, hidden players are 404 for everyone.
+* Group ids are WOM group ids (a clan with no linked WOM group has none).
+* ``ehp``/``ehb`` ranks, country and patron are WOM's own data: -1, null,
+  false. History starts at our first reading of the player.
+
+Errors use WOM's body, ``{"message": "..."}``.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from typing import Optional
+
+from quart import Blueprint, g, request
+from sqlalchemy import text
+
+from data_api import scope
+from data_api.serving import _json, serve_fixed
+
+wom_bp = Blueprint("wom", __name__)
+
+MAX_LIMIT = 50
+DEFAULT_LIMIT = 20
+
+
+# --------------------------------------------------------------------------- #
+# Small pieces
+# --------------------------------------------------------------------------- #
+
+def _message(text_: str, status: int):
+    return _json({"message": text_}, status)
+
+
+async def _served(endpoint: str, cost: int, build, missing: str):
+    """`serve_fixed`, with its error bodies turned into WOM's ``message``."""
+    response = await serve_fixed(endpoint, cost, build, cache_seconds=30)
+    if response.status_code >= 400:
+        try:
+            body = json.loads(await response.get_data(as_text=True))
+        except (TypeError, ValueError):
+            body = {}
+        detail = missing if response.status_code == 404 else (body.get("detail") or body.get("error") or "Error.")
+        response.set_data(json.dumps({"message": detail}))
+    for ours, theirs in (("X-RateLimit-Limit", "RateLimit-Limit"),
+                         ("X-RateLimit-Remaining", "RateLimit-Remaining")):
+        if ours in response.headers:
+            response.headers[theirs] = response.headers[ours]
+    if "X-RateLimit-Reset" in response.headers:
+        # Ours is a clock time; WOM's is the number of seconds left.
+        try:
+            left = int(response.headers["X-RateLimit-Reset"]) - int(datetime.utcnow().timestamp())
+            response.headers["RateLimit-Reset"] = str(max(0, left))
+        except ValueError:
+            pass
+    response.headers["X-Data-Source"] = "droptracker"
+    return response
+
+
+def _parse_date(raw: Optional[str]) -> Optional[datetime]:
+    if not raw:
+        return None
+    value = raw.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = (parsed - parsed.utcoffset()).replace(tzinfo=None)
+    return parsed
+
+
+def _window(required: bool = True):
+    """``(start, end, error)`` from ``period`` or ``startDate``+``endDate``,
+    as WOM takes them."""
+    from services import wom_format as fmt
+
+    period = request.args.get("period")
+    start_raw, end_raw = request.args.get("startDate"), request.args.get("endDate")
+    now = datetime.utcnow().replace(microsecond=0)
+    if period:
+        seconds = fmt.PERIODS.get(period)
+        if seconds is None:
+            return None, None, _message(
+                f"Invalid enum value for 'period'. Expected {' | '.join(fmt.PERIODS)}", 400)
+        return now - timedelta(seconds=seconds), now, None
+    if start_raw or end_raw:
+        start, end = _parse_date(start_raw), _parse_date(end_raw)
+        if start is None or end is None:
+            return None, None, _message("Invalid date range. Both 'startDate' and 'endDate' must be valid dates.", 400)
+        if start >= end:
+            return None, None, _message("Invalid date range. 'startDate' must be before 'endDate'.", 400)
+        return start, end, None
+    if required:
+        return None, None, _message("Invalid period and start/end dates.", 400)
+    return None, None, None
+
+
+def _paging():
+    try:
+        limit = int(request.args.get("limit", DEFAULT_LIMIT))
+        offset = int(request.args.get("offset", 0))
+    except ValueError:
+        return None, None, _message("Parameters 'limit' and 'offset' must be integers.", 400)
+    if limit < 1 or offset < 0:
+        return None, None, _message("Parameter 'limit' must be > 0 and 'offset' must be >= 0.", 400)
+    if limit > MAX_LIMIT:
+        return None, None, _message(f"The maximum results limit is {MAX_LIMIT}", 400)
+    return limit, offset, None
+
+
+_PLAYER_COLUMNS = "player_id, wom_id, player_name, account_type, date_added"
+
+
+def _player_row(row) -> dict:
+    return {"player_id": int(row[0]), "wom_id": int(row[1]) if row[1] is not None else None,
+            "player_name": row[2], "account_type": row[3], "date_added": row[4]}
+
+
+def _find_player(session, key: dict, *, username: Optional[str] = None,
+                 wom_id: Optional[int] = None) -> Optional[dict]:
+    """The player this key may see, or None: unknown, hidden and out of scope
+    all look the same from outside."""
+    from utils.rsn import normalize_player_display_equivalence
+
+    row = None
+    if wom_id is not None:
+        row = session.execute(text(
+            f"SELECT {_PLAYER_COLUMNS} FROM players WHERE wom_id = :w LIMIT 1").bindparams(w=wom_id)).first()
+    elif username:
+        name = username.strip()
+        row = session.execute(text(
+            f"SELECT {_PLAYER_COLUMNS} FROM players WHERE player_name = :n ORDER BY player_id LIMIT 1"
+        ).bindparams(n=name)).first()
+        folded = normalize_player_display_equivalence(name)
+        if row is None and folded:
+            row = session.execute(text(
+                f"SELECT {_PLAYER_COLUMNS} FROM players WHERE player_name_norm = :f ORDER BY player_id LIMIT 1"
+            ).bindparams(f=folded)).first()
+    if row is None:
+        return None
+    found = _player_row(row)
+    if not scope.visible_player_ids(session, [found["player_id"]]):
+        return None
+    if not scope.key_may_read(session, key, found["player_id"]):
+        return None
+    return found
+
+
+def _group_members(session, key: dict, wom_group_id: int):
+    """``(group_row, [player rows])`` for a WOM group id this key may read,
+    or None. Hidden members are left out, as everywhere on this service."""
+    row = session.execute(text(
+        "SELECT group_id, group_name, wom_id, date_added, date_updated, description "
+        "FROM `groups` WHERE wom_id = :w ORDER BY group_id LIMIT 1").bindparams(w=wom_group_id)).first()
+    if row is None or not scope.key_may_read_group(key, int(row[0])):
+        return None
+    members = session.execute(text(f"""
+        SELECT p.player_id, p.wom_id, p.player_name, p.account_type, p.date_added
+        FROM user_group_association a
+        JOIN players p ON p.player_id = a.player_id
+        LEFT JOIN users u ON u.user_id = p.user_id
+        WHERE a.group_id = :gid AND p.wom_id IS NOT NULL
+          AND COALESCE(p.hidden, 0) = 0 AND COALESCE(u.hidden, 0) = 0
+        GROUP BY p.player_id, p.wom_id, p.player_name, p.account_type, p.date_added
+        ORDER BY p.player_id
+    """).bindparams(gid=int(row[0]))).fetchall()
+    return row, [_player_row(member) for member in members]
+
+
+def _scored_players(session, players):
+    """``[(row, reading, score)]`` for many players at once."""
+    from services import wom_format as fmt
+    from utils import efficiency, stat_snapshots as store
+
+    readings = store.readings_now(session, [p["player_id"] for p in players])
+    out = []
+    for row in players:
+        reading = readings.get(row["player_id"])
+        out.append((row, reading, fmt.scored(reading, efficiency) if reading else None))
+    return out
+
+
+
+
+# --------------------------------------------------------------------------- #
+# Players
+# --------------------------------------------------------------------------- #
+
+def _details(session, key, **who):
+    from services import wom_format as fmt
+    from utils import efficiency, stat_snapshots as store
+
+    row = _find_player(session, key, **who)
+    if row is None:
+        return None
+    reading = store.reading_at(session, row["player_id"], datetime.utcnow())
+    return fmt.player_details(row, reading, fmt.scored(reading, efficiency) if reading else None)
+
+
+@wom_bp.route("/players/<username>", methods=["GET"])
+async def player_details(username: str):
+    key = g.api_key
+    return await _served("wom.player", 1, lambda s: _details(s, key, username=username), "Player not found.")
+
+
+@wom_bp.route("/players/id/<int:wom_id>", methods=["GET"])
+async def player_details_by_id(wom_id: int):
+    key = g.api_key
+    return await _served("wom.player", 1, lambda s: _details(s, key, wom_id=wom_id), "Player not found.")
+
+
+@wom_bp.route("/players/<username>/gained", methods=["GET"])
+async def player_gained(username: str):
+    start, end, error = _window()
+    if error is not None:
+        return error
+    key = g.api_key
+
+    def build(session):
+        from services import wom_format as fmt
+        from utils import efficiency, stat_snapshots as store
+
+        row = _find_player(session, key, username=username)
+        if row is None:
+            return None
+        readings = store.readings_between(session, row["player_id"], start, end)
+        first = readings[0] if readings else None
+        last = readings[-1] if readings else None
+        return fmt.gains(start, end, first, last, efficiency)
+
+    return await _served("wom.player.gained", 2, build, "Player not found.")
+
+
+@wom_bp.route("/players/<username>/snapshots", methods=["GET"])
+async def player_snapshots(username: str):
+    start, end, error = _window()
+    if error is not None:
+        return error
+    limit, offset, error = _paging()
+    if error is not None:
+        return error
+    key = g.api_key
+
+    def build(session):
+        from services import wom_format as fmt
+        from utils import efficiency, stat_snapshots as store
+
+        row = _find_player(session, key, username=username)
+        if row is None:
+            return None
+        readings = store.readings_between(session, row["player_id"], start, end)
+        page = list(reversed(readings))[offset:offset + limit]      # newest first, as WOM
+        return [fmt.snapshot(row["wom_id"], r, fmt.scored(r, efficiency)) for r in page]
+
+    return await _served("wom.player.snapshots", 3, build, "Player not found.")
+
+
+@wom_bp.route("/players/<username>/snapshots/timeline", methods=["GET"])
+async def player_timeline(username: str):
+    from services import wom_format as fmt
+    from utils import efficiency
+
+    metric = request.args.get("metric") or ""
+    kind = fmt.metric_kind(metric, efficiency.tables()["bosses"])
+    if kind is None:
+        return _message("Invalid enum value for 'metric'.", 400)
+    start, end, error = _window()
+    if error is not None:
+        return error
+    key = g.api_key
+
+    def build(session):
+        from utils import stat_snapshots as store
+
+        row = _find_player(session, key, username=username)
+        if row is None:
+            return None
+        points = []
+        for reading in reversed(store.readings_between(session, row["player_id"], start, end)):
+            data = fmt.snapshot(row["wom_id"], reading, fmt.scored(reading, efficiency))["data"]
+            item = fmt.metric_value(data, metric, kind)
+            value = fmt.flat_value(data, metric, kind)
+            if points and points[-1]["value"] == value:
+                continue            # WOM lists a point per snapshot; ours repeat far more often
+            points.append({"value": value, "rank": item["rank"], "date": fmt.iso(reading["taken_at"])})
+        return points
+
+    return await _served("wom.player.timeline", 3, build, "Player not found.")
+
+
+# --------------------------------------------------------------------------- #
+# Groups
+# --------------------------------------------------------------------------- #
+
+@wom_bp.route("/groups/<int:group_id>", methods=["GET"])
+async def group_details(group_id: int):
+    key = g.api_key
+
+    def build(session):
+        from services import wom_format as fmt
+        from utils import clan_ranks
+
+        found = _group_members(session, key, group_id)
+        if found is None:
+            return None
+        group, players = found
+        memberships = []
+        for row, reading, score in _scored_players(session, players):
+            role = None
+            try:
+                role = clan_ranks.rank_for_player(group_id, row["player_name"]) or None
+            except Exception:
+                role = None
+            memberships.append({
+                "playerId": row["wom_id"], "groupId": group_id, "role": role or "member",
+                # We do not record when a member joined; the clan's own dates stand in.
+                "createdAt": fmt.iso(group[3]), "updatedAt": fmt.iso(group[4]),
+                "player": fmt.player(row, reading, score),
+            })
+        return {
+            "id": group_id, "name": group[1], "clanChat": None, "description": group[5],
+            "homeworld": None, "verified": False, "patron": False, "profileImage": None,
+            "bannerImage": None, "score": 0, "createdAt": fmt.iso(group[3]), "updatedAt": fmt.iso(group[4]),
+            "memberCount": len(memberships), "memberships": memberships, "socialLinks": None,
+        }
+
+    return await _served("wom.group", 5, build, "Group not found.")
+
+
+@wom_bp.route("/groups/<int:group_id>/bulk-hiscores", methods=["GET"])
+async def group_bulk_hiscores(group_id: int):
+    key = g.api_key
+
+    def build(session):
+        from services import wom_format as fmt
+
+        found = _group_members(session, key, group_id)
+        if found is None:
+            return None
+        return [
+            {"player": fmt.player(row, reading, score), "data": fmt.snapshot(row["wom_id"], reading, score)}
+            for row, reading, score in _scored_players(session, found[1]) if reading is not None
+        ]
+
+    return await _served("wom.group.bulk_hiscores", 10, build, "Group not found.")
+
+
+@wom_bp.route("/groups/<int:group_id>/hiscores", methods=["GET"])
+async def group_hiscores(group_id: int):
+    from services import wom_format as fmt
+    from utils import efficiency
+
+    metric = request.args.get("metric") or ""
+    kind = fmt.metric_kind(metric, efficiency.tables()["bosses"])
+    if kind is None:
+        return _message("Invalid enum value for 'metric'.", 400)
+    key = g.api_key
+
+    def build(session):
+        found = _group_members(session, key, group_id)
+        if found is None:
+            return None
+        entries = []
+        for row, reading, score in _scored_players(session, found[1]):
+            if reading is None:
+                continue
+            data = fmt.snapshot(row["wom_id"], reading, score)["data"]
+            entries.append((fmt.flat_value(data, metric, kind),
+                            {"player": fmt.player(row, reading, score), "data": fmt.metric_value(data, metric, kind)}))
+        entries.sort(key=lambda pair: pair[0], reverse=True)
+        return [entry for _value, entry in entries]
+
+    return await _served("wom.group.hiscores", 8, build, "Group not found.")
+
+
+def _group_gains(session, key, group_id, start, end):
+    """``[(row, reading_now, score_now, first_data, last_data)]`` for members
+    with a reading inside the window."""
+    from services import wom_format as fmt
+    from utils import efficiency, stat_snapshots as store
+
+    found = _group_members(session, key, group_id)
+    if found is None:
+        return None
+    scored = _scored_players(session, found[1])
+    recent = [row["player_id"] for row, reading, _score in scored
+              if reading is not None and reading["taken_at"] >= start]
+    firsts = store.first_readings_in_window(session, recent, start, end)
+    ends_now = end >= datetime.utcnow() - timedelta(minutes=5)
+    out = []
+    for row, reading, score in scored:
+        first = firsts.get(row["player_id"])
+        if first is None:
+            continue                # no reading inside the window: no gains to report
+        last, last_score = reading, score
+        if not ends_now:
+            # A window that ended in the past: the member's reading as it
+            # stood then, not today's.
+            last = store.reading_at(session, row["player_id"], end)
+            if last is None:
+                continue
+            last_score = fmt.scored(last, efficiency)
+        out.append((row, reading, score,
+                    fmt.snapshot(row["wom_id"], first, fmt.scored(first, efficiency))["data"],
+                    fmt.snapshot(row["wom_id"], last, last_score)["data"],
+                    first["taken_at"], last["taken_at"]))
+    return out
+
+
+@wom_bp.route("/groups/<int:group_id>/gained", methods=["GET"])
+async def group_gained(group_id: int):
+    from services import wom_format as fmt
+    from utils import efficiency
+
+    metric = request.args.get("metric") or ""
+    kind = fmt.metric_kind(metric, efficiency.tables()["bosses"])
+    if kind is None:
+        return _message("Invalid enum value for 'metric'.", 400)
+    start, end, error = _window()
+    if error is not None:
+        return error
+    key = g.api_key
+
+    def build(session):
+        rows = _group_gains(session, key, group_id, start, end)
+        if rows is None:
+            return None
+        entries = []
+        for row, reading, score, first, last, first_at, last_at in rows:
+            begin, finish = fmt.flat_value(first, metric, kind), fmt.flat_value(last, metric, kind)
+            gained = fmt.gained_between(begin, finish)
+            entries.append({"player": fmt.player(row, reading, score),
+                            "startDate": fmt.iso(first_at), "endDate": fmt.iso(last_at),
+                            "data": {"gained": gained, "start": begin, "end": finish}})
+        entries.sort(key=lambda entry: entry["data"]["gained"], reverse=True)
+        return entries
+
+    return await _served("wom.group.gained", 15, build, "Group not found.")
+
+
+@wom_bp.route("/groups/<int:group_id>/bulk-gained", methods=["GET"])
+async def group_bulk_gained(group_id: int):
+    from services import wom_format as fmt
+    from utils import efficiency
+
+    start, end, error = _window()
+    if error is not None:
+        return error
+    key = g.api_key
+
+    def build(session):
+        rows = _group_gains(session, key, group_id, start, end)
+        if rows is None:
+            return None
+        bosses = list(efficiency.tables()["bosses"])
+        return [
+            {"player": fmt.player(row, reading, score), "startDate": fmt.iso(first_at),
+             "endDate": fmt.iso(last_at), "data": fmt.bulk_gained_metrics(first, last, bosses)}
+            for row, reading, score, first, last, first_at, last_at in rows
+        ]
+
+    return await _served("wom.group.bulk_gained", 20, build, "Group not found.")
+
+
+# --------------------------------------------------------------------------- #
+# Efficiency
+# --------------------------------------------------------------------------- #
+
+@wom_bp.route("/efficiency/rates", methods=["GET"])
+async def efficiency_rates():
+    from utils import efficiency
+
+    kind, metric = request.args.get("type") or "", request.args.get("metric") or ""
+    doc = efficiency.tables()
+    if metric not in ("ehp", "ehb"):
+        return _message("Invalid enum value for 'metric'. Expected ehp | ehb", 400)
+    if kind not in doc["ehp"]:
+        return _message("Invalid enum value for 'type'.", 400)
+    body = doc["ehp"][kind] if metric == "ehp" else (doc["ehb"].get(kind) or [])
+    return await _served("wom.efficiency.rates", 1, lambda _session: body, "Not found.")

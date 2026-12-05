@@ -22,6 +22,8 @@ import os
 from quart import Quart, g, jsonify, request
 
 API_PREFIX = "/v2"
+#: WOM's own base path is ``/v2``; a client swaps only the host and this prefix.
+WOM_PREFIX = "/wom/v2"
 
 #: Paths under /v2 that skip authentication (exact match).
 _PUBLIC_PATHS = frozenset({f"{API_PREFIX}/health"})
@@ -41,6 +43,7 @@ def create_app() -> Quart:
     from data_api.routes.reference import reference_bp
     from data_api.routes.relay import relay_bp
     from data_api.routes.submissions import submissions_bp
+    from data_api.routes.wom import wom_bp
 
     app.register_blueprint(health_bp, url_prefix=API_PREFIX)
     app.register_blueprint(meta_bp, url_prefix=API_PREFIX)
@@ -52,6 +55,8 @@ def create_app() -> Quart:
     app.register_blueprint(npcs_bp, url_prefix=API_PREFIX)
     app.register_blueprint(submissions_bp, url_prefix=API_PREFIX)
     app.register_blueprint(relay_bp, url_prefix=API_PREFIX)
+    # Wise Old Man's API shape over our own stat history (data_api/routes/wom.py).
+    app.register_blueprint(wom_bp, url_prefix=WOM_PREFIX)
 
     @app.before_request
     async def _authenticate():

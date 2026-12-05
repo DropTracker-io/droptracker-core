@@ -22,7 +22,10 @@ def _extract_token() -> str:
     header = request.headers.get("Authorization", "")
     if header.startswith("Bearer "):
         return header[7:].strip()
-    return ""
+    # Wise Old Man's clients send their key in this header; the WOM-shaped
+    # routes exist so those clients work unchanged. Still a header, never a
+    # query parameter.
+    return request.headers.get("x-api-key", "").strip()
 
 
 def _load_and_verify(key_id: int, secret: str):
