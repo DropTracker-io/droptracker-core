@@ -40,6 +40,8 @@ log = logging.getLogger(__name__)
 DIRTY_KEY = "stats:dirty"           # sorted set: player id -> when it was marked
 SETTLE_SECONDS = 5
 STATE_KEY = "wom:derived"            # hash: player id -> last derived values (JSON)
+#: Everyone's EHP, EHB and their sum, for the efficiency leaderboard.
+EFFICIENCY_ZSETS = {"ehp": "wom:eff:ehp", "ehb": "wom:eff:ehb", "ehp+ehb": "wom:eff:both"}
 PERIOD_SECONDS = {"day": 86400, "week": 7 * 86400, "month": 31 * 86400, "year": 365 * 86400}
 PERIODS = tuple(PERIOD_SECONDS)
 ACHIEVEMENTS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -338,6 +340,9 @@ def derive_player(session, redis_conn, player_id: int, now: Optional[datetime] =
         else:
             pipe.hdel(delta_hash(period), player_id)
             pipe.zrem(delta_seen(period), player_id)
+    pipe.zadd(EFFICIENCY_ZSETS["ehp"], {player_id: score["ehp"]})
+    pipe.zadd(EFFICIENCY_ZSETS["ehb"], {player_id: score["ehb"]})
+    pipe.zadd(EFFICIENCY_ZSETS["ehp+ehb"], {player_id: score["ehp"] + score["ehb"]})
     pipe.hset(STATE_KEY, player_id, json.dumps({
         "at": reading["taken_at"].isoformat(),
         "values": {metric: value for metric, value in values.items() if value > 0},
