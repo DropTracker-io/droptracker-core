@@ -775,6 +775,51 @@ async def run_cycle(redis_conn=None, now: Optional[datetime] = None) -> dict:
     return stats
 
 
+async def refresh_now(player_id: int, name: str, account_type: Optional[str] = None,
+                      redis_conn=None) -> str:
+    """Read one player from the hiscores right now, whenever they were last
+    read: the WOM-shaped API's "update player". The caller rate-limits (one
+    player a minute, a cap per key); the request itself still goes through
+    the shared gate. Returns the outcome of `poll_player`."""
+    if not enabled():
+        return "blocked"
+    if redis_conn is None:
+        from utils.redis import redis_client
+
+        redis_conn = redis_client.client
+    import aiohttp
+
+    async with aiohttp.ClientSession() as http:
+        outcome = await poll_player(
+            http, redis_conn,
+            {"player_id": player_id, "name": name, "account_type": account_type, "pins": []},
+            schedule.Due(schedule.ROTATION, False, 2), datetime.utcnow())
+    if outcome not in ("error", "blocked"):
+        reschedule(redis_conn, player_id, datetime.utcnow(), only_if_queued=True)
+    return outcome
+
+
+def bring_forward(redis_conn, player_ids, *, older_than_seconds: int = 3600) -> int:
+    """Move players the poller has not read for a while to the front of its
+    queue: "update everyone in this clan". Only players already queued, and
+    only those not read within ``older_than_seconds``. Returns how many."""
+    cutoff = time.time() - older_than_seconds
+    moved = 0
+    for player_id in player_ids:
+        last = _decode_hash(redis_conn.hgetall(_state_key(player_id)))
+        polled = last.get("polled")
+        try:
+            if polled is not None and float(polled) >= cutoff:
+                continue
+        except (TypeError, ValueError):
+            pass
+        if "not_found" in last:
+            continue
+        if redis_conn.zadd(QUEUE_KEY, {str(int(player_id)): 3.0}, xx=True, ch=True):
+            moved += 1
+    return moved
+
+
 async def lookup(player_id: int, name: str, account_type: Optional[str] = None,
                  redis_conn=None) -> str:
     """On-demand reading for one player, at most once per six hours.

@@ -45,8 +45,10 @@ def _message(text_: str, status: int):
     return _json({"message": text_}, status)
 
 
-async def _served(endpoint: str, cost: int, build, missing: str):
-    """`serve_fixed`, with its error bodies turned into WOM's ``message``."""
+async def _served(endpoint: str, cost: int, build, missing: str, source: str = "droptracker"):
+    """`serve_fixed`, with its error bodies turned into WOM's ``message``.
+    ``source`` names where the numbers came from (``wiseoldman`` only for
+    the narrow fallback, services/wom_fallback.py)."""
     response = await serve_fixed(endpoint, cost, build, cache_seconds=30)
     if response.status_code >= 400:
         try:
@@ -66,7 +68,7 @@ async def _served(endpoint: str, cost: int, build, missing: str):
             response.headers["RateLimit-Reset"] = str(max(0, left))
         except ValueError:
             pass
-    response.headers["X-Data-Source"] = "droptracker"
+    response.headers["X-Data-Source"] = source
     return response
 
 
@@ -267,16 +269,96 @@ def _details(session, key, **who):
     return fmt.player_details(row, reading, fmt.scored(reading, efficiency) if reading else None)
 
 
+async def _details_or_fallback(key, **who):
+    """A tracked player's details: ours, or Wise Old Man's own where we have
+    never managed a reading of them (not on the hiscores under the name we
+    hold, usually). ``(body, source)``."""
+    import asyncio
+
+    from data_api.core import SessionLocal
+
+    def load():
+        session = SessionLocal()
+        try:
+            return _details(session, key, **who)
+        finally:
+            session.close()
+
+    body = await asyncio.to_thread(load)
+    if body is not None and body.get("latestSnapshot") is None:
+        from services import wom_fallback
+
+        theirs = await wom_fallback.player("details", body["username"])
+        if isinstance(theirs, dict) and theirs.get("id") == body["id"]:
+            return theirs, "wiseoldman"
+    return body, "droptracker"
+
+
 @wom_bp.route("/players/<username>", methods=["GET"])
 async def player_details(username: str):
+    body, source = await _details_or_fallback(g.api_key, username=username)
+    return await _served("wom.player", 1, lambda _session: body, "Player not found.", source)
+
+
+#: One player may be re-read this often, and one key may ask this many
+#: times a minute. Each is a request to the official hiscores.
+UPDATE_COOLDOWN_SECONDS = 60
+UPDATES_PER_KEY_PER_MINUTE = 30
+
+
+@wom_bp.route("/players/<username>", methods=["POST"])
+async def update_player(username: str):
+    """WOM's "update player": read them from the official hiscores now and
+    answer with their details. Only for a player we already track."""
+    import asyncio
+    import time
+
+    from data_api.core import SessionLocal
+
     key = g.api_key
-    return await _served("wom.player", 1, lambda s: _details(s, key, username=username), "Player not found.")
+
+    def find():
+        session = SessionLocal()
+        try:
+            return _find_player(session, key, username=username)
+        finally:
+            session.close()
+
+    row = await asyncio.to_thread(find)
+    if row is None:
+        return _message("Player not found. Only players DropTracker already tracks can be updated here.", 404)
+    try:
+        from utils.redis import RedisClient
+
+        conn = RedisClient().client
+        minute = f"wom:updates:{key['key_id']}:{int(time.time() // 60)}"
+        if int(conn.incr(minute)) > UPDATES_PER_KEY_PER_MINUTE:
+            conn.expire(minute, 120)
+            return _message("Too many player updates from this key. Try again in a minute.", 429)
+        conn.expire(minute, 120)
+        if not conn.set(f"wom:update:{row['player_id']}", "1", nx=True, ex=UPDATE_COOLDOWN_SECONDS):
+            return _message(f"Error: {row['player_name']} has been updated recently.", 429)
+    except Exception:
+        conn = None
+    outcome = "error"
+    try:
+        from services import hiscores_poller
+
+        outcome = await hiscores_poller.refresh_now(row["player_id"], row["player_name"], row["account_type"])
+    except Exception:
+        outcome = "error"
+    if outcome in ("error", "blocked"):
+        return _message("Failed to load hiscores: the OSRS hiscores did not answer. Try again shortly.", 500)
+    if outcome == "not_found":
+        return _message(f"Failed to load hiscores for {row['player_name']}.", 400)
+    body, source = await _details_or_fallback(key, username=username)
+    return await _served("wom.player.update", 5, lambda _session: body, "Player not found.", source)
 
 
 @wom_bp.route("/players/id/<int:wom_id>", methods=["GET"])
 async def player_details_by_id(wom_id: int):
-    key = g.api_key
-    return await _served("wom.player", 1, lambda s: _details(s, key, wom_id=wom_id), "Player not found.")
+    body, source = await _details_or_fallback(g.api_key, wom_id=wom_id)
+    return await _served("wom.player", 1, lambda _session: body, "Player not found.", source)
 
 
 @wom_bp.route("/players/<username>/gained", methods=["GET"])

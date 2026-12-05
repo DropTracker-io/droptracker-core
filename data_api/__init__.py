@@ -44,6 +44,7 @@ def create_app() -> Quart:
     from data_api.routes.relay import relay_bp
     from data_api.routes.submissions import submissions_bp
     from data_api.routes.wom import wom_bp
+    from data_api.routes import wom_more  # noqa: F401  (more routes on wom_bp)
 
     app.register_blueprint(health_bp, url_prefix=API_PREFIX)
     app.register_blueprint(meta_bp, url_prefix=API_PREFIX)
