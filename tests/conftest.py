@@ -788,6 +788,20 @@ def reset_notification_cache():
 
 
 @pytest.fixture(autouse=True)
+def reset_participant_cache():
+    """Clear point_awards' in-process participant-name cache between tests,
+    so a name resolved in one test never answers for another."""
+    def _clear():
+        mod = sys.modules.get("data.submissions.point_awards")
+        cache = getattr(mod, "_participant_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+    _clear()
+    yield
+    _clear()
+
+
+@pytest.fixture(autouse=True)
 def reset_group_config_cache():
     """Clear the in-process TTL cache in utils.group_config between tests."""
     try:

@@ -276,3 +276,29 @@ def test_player_zero_is_a_member_not_a_missing_id(group_env):
     resolved = drop_module._resolve_group_split_members(
         group_env, ["zero-acc"], RECEIVER_ID, GROUP_ID)
     assert [p.player_id for p in resolved] == [0]
+
+
+class TestParticipantCache:
+    """Repeat names (crowded-world nearby_players) resolve from the cache."""
+
+    def test_hits_and_misses_are_cached_until_expiry(self, monkeypatch):
+        calls = []
+
+        class _P:
+            player_id = 77
+
+        def fake(session, name):
+            calls.append(name)
+            return _P() if name == "Known" else None
+
+        monkeypatch.setattr(point_awards, "resolve_player_for_display", fake)
+        for _ in range(3):
+            assert point_awards._get_player_id_by_name("Known", None) == 77
+            assert point_awards._get_player_id_by_name("Stranger", None) is None
+        assert calls == ["Known", "Stranger"]
+
+        # Expired entries are looked up again.
+        for key, (pid, _exp) in list(point_awards._participant_cache.items()):
+            point_awards._participant_cache[key] = (pid, 0)
+        assert point_awards._get_player_id_by_name("Known", None) == 77
+        assert calls == ["Known", "Stranger", "Known"]

@@ -921,14 +921,37 @@ def _get_player_id_by_name(player_name, session):
 
     Delegates to db.ops.resolve_player_for_display so the point path and the
     Discord notification path agree on who a submitted name belongs to.
+
+    Answers (misses included) are cached in-process for
+    PARTICIPANT_CACHE_SECONDS. A drop in a crowded world lists every nearby
+    player, and each name took up to four player queries per group; at
+    evening peak on 2026-12-06 that was the largest single cost in the
+    webhook consumer, which fell 30+ minutes behind. The same few hundred
+    names repeat across thousands of drops. Cost of the cache: a player who
+    registers, or a name that changes hands, is seen up to that many seconds
+    late as a split participant.
     """
+    now = time.monotonic()
+    hit = _participant_cache.get(player_name)
+    if hit is not None and hit[1] > now:
+        return hit[0]
     player = resolve_player_for_display(session, player_name)
-    if player is None:
-        return None
-    try:
-        return int(player.player_id)
-    except (TypeError, ValueError):
-        return None
+    pid = None
+    if player is not None:
+        try:
+            pid = int(player.player_id)
+        except (TypeError, ValueError):
+            pid = None
+    if len(_participant_cache) >= PARTICIPANT_CACHE_MAX:
+        _participant_cache.clear()
+    _participant_cache[player_name] = (pid, now + PARTICIPANT_CACHE_SECONDS)
+    return pid
+
+
+PARTICIPANT_CACHE_SECONDS = 300
+PARTICIPANT_CACHE_MAX = 50_000
+#: submitted name -> (player_id or None, monotonic expiry)
+_participant_cache = {}
 
 
 def _get_player_name_by_id(player_id, session):
