@@ -6,9 +6,9 @@ These read what ``services/stat_derivations.py`` works out in the background:
 ``player_records``, ``player_achievements``, ``player_name_changes``,
 ``group_activity`` and the Redis gains sets.
 
-A leaderboard is "everyone we track" for a global key and "the players this
-key may read" for any other, so a clan key sees its own members ranked and
-nothing about anyone else.
+Every key reads every tracked player and clan here, hidden or not: this is
+hiscores data, not DropTracker's own (see ``wom.py``). A leaderboard is
+everyone we track.
 """
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from typing import List, Optional
 from quart import g, request
 from sqlalchemy import bindparam, text
 
-from data_api import scope
 from data_api.routes.wom import (
     _PLAYER_COLUMNS, _find_player, _group_members, _message, _paging, _player_row,
     _scored_players, _served, wom_bp,
@@ -63,28 +62,19 @@ def _period_param(required: bool = True):
 
 
 def _readable_ids(session, key: dict) -> Optional[set]:
-    """The players a non-global key may read, or None for "everyone"."""
-    if key.get("scope") == "global":
-        return None
-    if key["owner_type"] == "group":
-        rows = session.execute(text(
-            "SELECT player_id FROM user_group_association WHERE group_id = :g AND player_id IS NOT NULL"
-        ).bindparams(g=key["group_id"])).fetchall()
-    else:
-        rows = session.execute(text(
-            "SELECT player_id FROM players WHERE user_id = :u").bindparams(u=key["owner_user_id"])).fetchall()
-    return {int(r[0]) for r in rows}
+    """The players a key may read, or None for "everyone". Always everyone
+    (owner, 2026-12-06); kept as the one place that would change."""
+    return None
 
 
 def _players_by_ids(session, player_ids: List[int]) -> dict:
-    """``{player_id: (row, reading, score)}`` for visible players with a WOM id."""
+    """``{player_id: (row, reading, score)}`` for players with a WOM id."""
     ids = [int(p) for p in dict.fromkeys(player_ids)]
-    visible = scope.visible_player_ids(session, ids)
-    if not visible:
+    if not ids:
         return {}
     rows = session.execute(text(
         f"SELECT {_PLAYER_COLUMNS} FROM players WHERE player_id IN :ids AND wom_id IS NOT NULL"
-    ).bindparams(bindparam("ids", expanding=True)), {"ids": visible}).fetchall()
+    ).bindparams(bindparam("ids", expanding=True)), {"ids": ids}).fetchall()
     players = [_player_row(row) for row in rows]
     return {row["player_id"]: (row, reading, score) for row, reading, score in _scored_players(session, players)}
 
@@ -149,8 +139,7 @@ async def player_search():
             "SELECT player_id FROM players WHERE player_name LIKE :prefix AND wom_id IS NOT NULL "
             "ORDER BY player_name LIMIT 400").bindparams(prefix=username.replace("%", "").replace("_", r"\_") + "%")
         ).fetchall()
-        ids = [int(r[0]) for r in rows if readable is None or int(r[0]) in readable]
-        ids = scope.visible_player_ids(session, ids)[offset:offset + limit]
+        ids = [int(r[0]) for r in rows if readable is None or int(r[0]) in readable][offset:offset + limit]
         found = _players_by_ids(session, ids)
         return [_player_json(found[pid]) for pid in ids if pid in found]
 
@@ -335,8 +324,6 @@ async def player_groups(username: str):
         ).bindparams(p=row["player_id"])).fetchall()
         out = []
         for group in groups:
-            if not scope.key_may_read_group(key, int(group[0])):
-                continue
             try:
                 role = clan_ranks.rank_for_player(int(group[1]), row["player_name"]) or "member"
             except Exception:
@@ -365,8 +352,7 @@ async def group_search():
         rows = session.execute(text(
             _GROUP_SELECT + " WHERE g.wom_id IS NOT NULL AND g.group_id <> 2 AND g.group_name LIKE :name "
             "ORDER BY g.group_name LIMIT 500").bindparams(name="%" + name.replace("%", "") + "%")).fetchall()
-        allowed = [row for row in rows if scope.key_may_read_group(key, int(row[0]))]
-        return [_group_json(*row[1:]) for row in allowed[offset:offset + limit]]
+        return [_group_json(*row[1:]) for row in rows[offset:offset + limit]]
 
     return await _served("wom.group.search", 1, build, "Not found.")
 
@@ -543,7 +529,7 @@ async def group_activity(group_id: int):
         for player_id, kind, role, created in rows:
             entry = players.get(int(player_id))
             if entry is None:
-                continue                    # hidden, or no longer a player we can name
+                continue                    # no longer a player we can name
             out.append({"groupId": group_id, "playerId": entry[0]["wom_id"], "type": kind, "role": role,
                         "createdAt": fmt.iso(created), "player": _player_json(entry)})
         return out
@@ -708,8 +694,6 @@ async def name_changes():
             "WHERE p.wom_id IS NOT NULL AND (c.old_name LIKE :name OR c.new_name LIKE :name) "
             "ORDER BY c.created_at DESC LIMIT 1000").bindparams(name=username.replace("%", "") + "%")).fetchall()
         allowed = [r for r in rows if readable is None or int(r[4]) in readable]
-        visible = set(scope.visible_player_ids(session, [int(r[4]) for r in allowed]))
-        allowed = [r for r in allowed if int(r[4]) in visible]
         return [_name_change_json(r[:4], int(r[5])) for r in allowed[offset:offset + limit]]
 
     return await _served("wom.names", 2, build, "Not found.")

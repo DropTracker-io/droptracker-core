@@ -11,8 +11,12 @@ endpoints are not offered (we have our own events); nothing here writes.
 What differs from WOM, by design or necessity:
 * Only players and clans we track exist here. Anyone else is 404, never
   relayed to WOM.
-* The same key rules as the rest of this service: a clan key reads its own
-  members, hidden players are 404 for everyone.
+* Any key reads any tracked player or clan, hidden or not (owner, 2026-12-06).
+  Unlike the rest of this service, nothing here is DropTracker's own data: it
+  is the official hiscores, which anyone can read and which Wise Old Man
+  serves for the same players. "Hidden" hides a player's drops and profile on
+  DropTracker; it was never able to hide their hiscores. A key is still
+  required, for limits and metering.
 * Group ids are WOM group ids (a clan with no linked WOM group has none).
 * ``ehp``/``ehb`` ranks, country and patron are WOM's own data: -1, null,
   false. History starts at our first reading of the player.
@@ -134,8 +138,8 @@ def _player_row(row) -> dict:
 
 def _find_player(session, key: dict, *, username: Optional[str] = None,
                  wom_id: Optional[int] = None) -> Optional[dict]:
-    """The player this key may see, or None: unknown, hidden and out of scope
-    all look the same from outside."""
+    """A tracked player, or None. Every key may read every tracked player
+    here (see the module docstring); ``key`` is kept for the call sites."""
     from utils.rsn import normalize_player_display_equivalence
 
     row = None
@@ -154,29 +158,22 @@ def _find_player(session, key: dict, *, username: Optional[str] = None,
             ).bindparams(f=folded)).first()
     if row is None:
         return None
-    found = _player_row(row)
-    if not scope.visible_player_ids(session, [found["player_id"]]):
-        return None
-    if not scope.key_may_read(session, key, found["player_id"]):
-        return None
-    return found
+    return _player_row(row) if row[1] is not None else None
 
 
 def _group_members(session, key: dict, wom_group_id: int):
-    """``(group_row, [player rows])`` for a WOM group id this key may read,
-    or None. Hidden members are left out, as everywhere on this service."""
+    """``(group_row, [player rows])`` for a WOM group id, or None. Every key
+    may read every clan, and every member is listed, as on Wise Old Man."""
     row = session.execute(text(
         "SELECT group_id, group_name, wom_id, date_added, date_updated, description "
         "FROM `groups` WHERE wom_id = :w ORDER BY group_id LIMIT 1").bindparams(w=wom_group_id)).first()
-    if row is None or not scope.key_may_read_group(key, int(row[0])):
+    if row is None or int(row[0]) == scope.GLOBAL_GROUP_ID:
         return None
     members = session.execute(text(f"""
         SELECT p.player_id, p.wom_id, p.player_name, p.account_type, p.date_added
         FROM user_group_association a
         JOIN players p ON p.player_id = a.player_id
-        LEFT JOIN users u ON u.user_id = p.user_id
         WHERE a.group_id = :gid AND p.wom_id IS NOT NULL
-          AND COALESCE(p.hidden, 0) = 0 AND COALESCE(u.hidden, 0) = 0
         GROUP BY p.player_id, p.wom_id, p.player_name, p.account_type, p.date_added
         ORDER BY p.player_id
     """).bindparams(gid=int(row[0]))).fetchall()
