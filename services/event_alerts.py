@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from utils.i18n import tr, user_locale
+
 # The alert types worth chasing a human for. Deliberately narrow: these are
 # "your event is broken and only you can fix it" messages, not gameplay noise.
 # A type added here starts DMing group leaders, so keep the bar that high.
@@ -66,7 +68,8 @@ def order_recipients(owner_ids, admin_ids, manager_ids, authed_ids,
 
 
 def alert_dm_embed(notification_type: str, data: dict,
-                   undelivered_reason: Optional[str] = None) -> dict:
+                   undelivered_reason: Optional[str] = None,
+                   loc: str = "en") -> dict:
     """The alert as a Discord embed dict (``Embed.from_dict`` shape).
 
     Reuses :func:`services.event_notifications.event_embed_spec` so the DM says
@@ -76,7 +79,7 @@ def alert_dm_embed(notification_type: str, data: dict,
     """
     from services.event_notifications import event_embed_spec
 
-    spec = event_embed_spec(notification_type, data)
+    spec = event_embed_spec(notification_type, data, loc=loc)
     embed: dict = {}
     for key in ("title", "description", "url"):
         if spec.get(key):
@@ -92,7 +95,7 @@ def alert_dm_embed(notification_type: str, data: dict,
     ]
     if undelivered_reason:
         fields.append({
-            "name": "Why this came as a DM",
+            "name": tr("Why this came as a DM", loc),
             "value": undelivered_reason,
             "inline": False,
         })
@@ -101,20 +104,20 @@ def alert_dm_embed(notification_type: str, data: dict,
     return embed
 
 
-def undelivered_reason_text(reason_code: str) -> str:
+def undelivered_reason_text(reason_code: str, loc: str = "en") -> str:
     """Human wording for why the channel post didn't land, keyed by the
     delivery outcome the notification service saw."""
     if reason_code == "forbidden":
-        return ("This event's Discord alert channel exists, but the "
-                "DropTracker bot isn't allowed to post in it. Give it **View "
-                "Channel**, **Send Messages** and **Embed Links** there and "
-                "these alerts go back to the channel.")
+        return tr("This event's Discord alert channel exists, but the "
+                  "DropTracker bot isn't allowed to post in it. Give it **View "
+                  "Channel**, **Send Messages** and **Embed Links** there and "
+                  "these alerts go back to the channel.", loc)
     if reason_code == "no_channel":
-        return ("This event has no Discord channel configured for admin "
-                "alerts (or they're muted), so there was nowhere to post it. "
-                "Set one under Event → Discord.")
-    return ("The alert could not be posted to this event's Discord channel, "
-            "so it was sent to the group's leaders directly.")
+        return tr("This event has no Discord channel configured for admin "
+                  "alerts (or they're muted), so there was nowhere to post it. "
+                  "Set one under Event → Discord.", loc)
+    return tr("The alert could not be posted to this event's Discord channel, "
+              "so it was sent to the group's leaders directly.", loc)
 
 
 # ── Auto-start heads-up ─────────────────────────────────────────────────────
@@ -154,19 +157,19 @@ def event_schedule_url(group_id, event_id) -> str:
 
 
 def autostart_heads_up_embed(event_name: str, starts_at: int,
-                             blockers=None) -> dict:
+                             blockers=None, loc: str = "en") -> dict:
     """The DM as a Discord embed dict. ``blockers`` are human messages from
     ``activation_blocker_items``: a blocked draft does not start at its time
     but keeps retrying, so it goes live the moment they're fixed."""
     embed = {
-        "title": "Your event starts automatically",
-        "description": (
-            f"**{event_name or 'Event'}** is still a draft, but it has a start "
-            f"date, so it goes live on its own <t:{starts_at}:F> "
-            f"(<t:{starts_at}:R>).\n\n"
+        "title": tr("Your event starts automatically", loc),
+        "description": tr(
+            "**{event}** is still a draft, but it has a start "
+            "date, so it goes live on its own {when} ({relative}).\n\n"
             "If that's the plan, there's nothing to do. If not, change or "
-            "clear its start date before then."
-        ),
+            "clear its start date before then.", loc,
+            event=event_name or 'Event', when=f"<t:{starts_at}:F>",
+            relative=f"<t:{starts_at}:R>"),
         "color": 0xE0A526,
     }
     lines = [str(b).strip() for b in (blockers or []) if str(b or "").strip()]
@@ -175,11 +178,11 @@ def autostart_heads_up_embed(event_name: str, starts_at: int,
         more = len(lines) - len(shown)
         value = "\n".join(f"• {line}" for line in shown)
         if more > 0:
-            value += f"\n• and {more} more"
+            value += "\n• " + tr("and {count} more", loc, count=more)
         embed["fields"] = [{
-            "name": "Not ready yet",
-            "value": (value + "\n-# It won't start until these are fixed, "
-                      "then it starts right away.")[:1024],
+            "name": tr("Not ready yet", loc),
+            "value": (value + "\n" + tr("-# It won't start until these are fixed, "
+                                        "then it starts right away.", loc))[:1024],
             "inline": False,
         }]
     return embed
@@ -301,14 +304,23 @@ def enqueue_alert_dms(session, event, notification_type: str, data: dict,
         payload = dict(data or {})
         payload.setdefault("event_id", event_id)
         payload.setdefault("event_name", getattr(event, "name", None) or "Event")
-        embed = alert_dm_embed(notification_type, payload,
-                              undelivered_reason_text(reason_code))
-        components = ([{"label": "Open the event manager",
-                        "url": event_url(event_id)}] if event_id else None)
+        # One DM per leader, each in that leader's own language.
+        by_locale: dict = {}
+
+        def _dm(loc):
+            if loc not in by_locale:
+                by_locale[loc] = (
+                    alert_dm_embed(notification_type, payload,
+                                   undelivered_reason_text(reason_code, loc), loc=loc),
+                    [{"label": tr("Open the event manager", loc),
+                      "url": event_url(event_id)}] if event_id else None,
+                )
+            return by_locale[loc]
 
         sent = 0
         for discord_id in recipients:
             try:
+                embed, components = _dm(user_locale(session, discord_id=discord_id))
                 enqueue(
                     session,
                     channel_id=discord_id,
@@ -369,13 +381,15 @@ def enqueue_autostart_heads_up(session, event, starts_at: int,
         recipients = recipients[:AUTOSTART_HEADS_UP_RECIPIENTS]
         if not recipients:
             return 0
-        embed = autostart_heads_up_embed(getattr(event, "name", None),
-                                         starts_at, blockers)
-        components = [{"label": "Change the start date",
-                       "url": event_schedule_url(group_id, event_id)}]
         sent = 0
         for discord_id in recipients:
             try:
+                # Each leader reads the DM in their own language.
+                loc = user_locale(session, discord_id=discord_id)
+                embed = autostart_heads_up_embed(getattr(event, "name", None),
+                                                 starts_at, blockers, loc=loc)
+                components = [{"label": tr("Change the start date", loc),
+                               "url": event_schedule_url(group_id, event_id)}]
                 enqueue(
                     session,
                     channel_id=discord_id,

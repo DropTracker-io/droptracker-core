@@ -239,7 +239,7 @@ def post(monkeypatch, tmp_path):
     helpers._repost_tracked_message = _repost
     helpers._read_png = _read
     monkeypatch.setitem(sys.modules, "services.event_team_discord_bot", helpers)
-    monkeypatch.setattr(mod, "_payload", lambda event, png: ("components", "file"))
+    monkeypatch.setattr(mod, "_payload", lambda event, png, loc="en": ("components", "file"))
     conn = _FakeRedis()
     channel = _Channel()
 

@@ -61,11 +61,16 @@ from services.group_config_writer import (
     set_group_config,
     validate_updates,
 )
+from utils.i18n import ctx_locale, group_locale, ldesc, msg, normalize_locale, tr
 
 app_logger = AppLogger()
 
 PREFIX = "gset:"
-SAVED = "✅ **Saved.**\n"
+SAVED = msg("✅ **Saved.**")
+
+
+def _saved(loc: str = "en") -> str:
+    return tr(SAVED, loc) + "\n"
 WEBSITE = "https://www.droptracker.io"
 WOM_URL_RE = re.compile(r"wiseoldman\.net/groups/(\d+)", re.IGNORECASE)
 
@@ -241,65 +246,76 @@ def multiselect_chosen(field: dict, stored) -> set:
     return {p.strip() for p in str(raw or "").split(",") if p.strip()}
 
 
-def multiselect_summary(field: dict, stored) -> str:
+def multiselect_summary(field: dict, stored, loc: str = "en") -> str:
     """The chosen options' labels, for a one-line description."""
     chosen = multiselect_chosen(field, stored)
-    labels = [o["label"] for o in field.get("options") or [] if o["value"] in chosen]
-    return ", ".join(labels) if labels else "None"
+    labels = [tr(o["label"], loc) for o in field.get("options") or [] if o["value"] in chosen]
+    return ", ".join(labels) if labels else tr("None", loc)
+
+
+def _label(field: dict, loc: str = "en") -> str:
+    """A registry field's label in the reader's language (English when the
+    registry text has no Dutch yet)."""
+    return tr(field["label"], loc)
+
+
+def _help(field: dict, loc: str = "en") -> str:
+    return tr(field.get("help") or "", loc) if field.get("help") else ""
 
 
 # ── Panel builders ───────────────────────────────────────────────────────────
 
-def _back(custom_id: str = f"{PREFIX}home") -> Button:
-    return Button(style=ButtonStyle.SECONDARY, label="← Back", custom_id=custom_id)
+def _back(custom_id: str = f"{PREFIX}home", loc: str = "en") -> Button:
+    return Button(style=ButtonStyle.SECONDARY, label=tr("← Back", loc), custom_id=custom_id)
 
 
-async def build_home(bot, guild_id, saved: str = ""):
+async def build_home(bot, guild_id, saved: str = "", loc: str = "en"):
     """Entry panel: config home when a group exists, wizard start otherwise."""
     linked = group_for_guild(guild_id)
     if linked:
-        return build_config_home(linked, saved=saved)
+        return build_config_home(linked, saved=saved, loc=loc)
     report = await bot_guild_permission_report(bot, guild_id)
     content = (
-        "## 🏰 Set up DropTracker for this server\n"
-        "I'll walk you through it right here — no website needed.\n\n"
-        "**First, my permissions in this server:**\n"
+        "## 🏰 " + tr("Set up DropTracker for this server", loc) + "\n"
+        + tr("I'll walk you through it right here — no website needed.", loc) + "\n\n"
+        + "**" + tr("First, my permissions in this server:", loc) + "**\n"
         + render_checklist(report)
-        + "\n\n**You'll need:** a [WiseOldMan](https://wiseoldman.net) group "
-        "for your clan (I sync members from it). Have its group id or page "
-        "URL ready."
+        + "\n\n"
+        + tr("**You'll need:** a [WiseOldMan](https://wiseoldman.net) group "
+             "for your clan (I sync members from it). Have its group id or page "
+             "URL ready.", loc)
     )
     rows = [ActionRow(
-        Button(style=ButtonStyle.SUCCESS, label="Link your WiseOldMan group",
+        Button(style=ButtonStyle.SUCCESS, label=tr("Link your WiseOldMan group", loc),
                emoji="🔗", custom_id=f"{PREFIX}wom"),
-        Button(style=ButtonStyle.SECONDARY, label="Re-check permissions",
+        Button(style=ButtonStyle.SECONDARY, label=tr("Re-check permissions", loc),
                custom_id=f"{PREFIX}home"),
-        Button(style=ButtonStyle.SECONDARY, label="What is DropTracker?",
+        Button(style=ButtonStyle.SECONDARY, label=tr("What is DropTracker?", loc),
                custom_id="clan_setup_info"),
     )]
     return content, rows
 
 
-def build_config_home(linked, saved: str = ""):
+def build_config_home(linked, saved: str = "", loc: str = "en"):
     group_id, group_name = linked
     cats = _categories()
     content = (
-        f"{saved}## ⚙️ {group_name} — group settings\n"
-        f"Pick a category to view or change its settings. Every change "
-        f"saves instantly and is audit-logged. (Also on "
-        f"[the website]({WEBSITE}/groups/{group_id}/settings).)"
+        f"{saved}## ⚙️ " + tr("{group} — group settings", loc, group=group_name) + "\n"
+        + tr("Pick a category to view or change its settings. Every change "
+             "saves instantly and is audit-logged. (Also on "
+             "[the website]({url}).)", loc, url=f"{WEBSITE}/groups/{group_id}/settings")
     )
     select = StringSelectMenu(
-        *[StringSelectOption(label=c["label"], value=c["key"]) for c in cats],
-        placeholder="Choose a settings category…",
+        *[StringSelectOption(label=tr(c["label"], loc)[:100], value=c["key"]) for c in cats],
+        placeholder=tr("Choose a settings category…", loc),
         custom_id=f"{PREFIX}cfg:cat:{group_id}",
     )
     return content, [ActionRow(select)]
 
 
-def build_category_page(group_id: int, cat_key: str, saved: str = ""):
+def build_category_page(group_id: int, cat_key: str, saved: str = "", loc: str = "en"):
     fields = category_fields(cat_key)
-    cat_label = next((c["label"] for c in _categories() if c["key"] == cat_key), cat_key)
+    cat_label = next((tr(c["label"], loc) for c in _categories() if c["key"] == cat_key), cat_key)
     bools = [f for f in fields if f.get("type") == "boolean"]
     others = [f for f in fields if f.get("type") != "boolean"]
     current = get_group_config_values(group_id, [f["key"] for f in fields])
@@ -307,17 +323,17 @@ def build_category_page(group_id: int, cat_key: str, saved: str = ""):
     content = f"{saved}## ⚙️ {cat_label}\n"
     rows = []
     if bools:
-        content += "Tick the switches you want **on**; changes save when you close the menu.\n"
+        content += tr("Tick the switches you want **on**; changes save when you close the menu.", loc) + "\n"
         options = [
             StringSelectOption(
-                label=f["label"][:100], value=f["key"],
-                description=(f.get("help") or "")[:100] or None,
+                label=_label(f, loc)[:100], value=f["key"],
+                description=_help(f, loc)[:100] or None,
                 default=stored_bool(current.get(f["key"], ""), f.get("default")),
             )
             for f in bools[:25]
         ]
         rows.append(ActionRow(StringSelectMenu(
-            *options, placeholder="Toggles — select = on…",
+            *options, placeholder=tr("Toggles — select = on…", loc),
             min_values=0, max_values=len(options),
             custom_id=f"{PREFIX}cfg:bools:{cat_key}:{group_id}",
         )))
@@ -329,9 +345,9 @@ def build_category_page(group_id: int, cat_key: str, saved: str = ""):
                         if multi_keys else {})
         options = [
             StringSelectOption(
-                label=f["label"][:100], value=f["key"],
+                label=_label(f, loc)[:100], value=f["key"],
                 description=(
-                    _short(multiselect_summary(f, stored_multi.get(f["key"])), 100)
+                    _short(multiselect_summary(f, stored_multi.get(f["key"]), loc), 100)
                     if f.get("type") == "multiselect"
                     else _short(current.get(f["key"], ""), 100)
                 ),
@@ -339,30 +355,31 @@ def build_category_page(group_id: int, cat_key: str, saved: str = ""):
             for f in others[:25]
         ]
         rows.append(ActionRow(StringSelectMenu(
-            *options, placeholder="Edit a setting…",
+            *options, placeholder=tr("Edit a setting…", loc),
             custom_id=f"{PREFIX}cfg:field:{cat_key}:{group_id}",
         )))
-    rows.append(ActionRow(_back()))
+    rows.append(ActionRow(_back(loc=loc)))
     return content, rows
 
 
-def build_channel_editor(group_id: int, key: str, cat_key: str, note: str = ""):
+def build_channel_editor(group_id: int, key: str, cat_key: str, note: str = "", loc: str = "en"):
     field = _field(key)
     current = get_group_config_values(group_id, [key]).get(key, "")
     content = (
-        f"{note}## 📺 {field['label']}\n"
-        + (f"*{field.get('help')}*\n" if field.get("help") else "")
-        + f"Current: {('<#' + current + '>') if current else '*not set*'}"
+        f"{note}## 📺 {_label(field, loc)}\n"
+        + (f"*{_help(field, loc)}*\n" if field.get("help") else "")
+        + (tr("Current: {channel}", loc, channel=f"<#{current}>") if current
+           else tr("Current: *not set*", loc))
     )
     rows = [
         ActionRow(ChannelSelectMenu(
             channel_types=[ChannelType.GUILD_TEXT, ChannelType.GUILD_NEWS],
-            placeholder="Pick a channel…",
+            placeholder=tr("Pick a channel…", loc),
             custom_id=f"{PREFIX}cfg:ch:{cat_key}:{group_id}:{key}",
         )),
         ActionRow(
-            _back(f"{PREFIX}cfg:page:{cat_key}:{group_id}"),
-            Button(style=ButtonStyle.DANGER, label="Clear",
+            _back(f"{PREFIX}cfg:page:{cat_key}:{group_id}", loc),
+            Button(style=ButtonStyle.DANGER, label=tr("Clear", loc),
                    custom_id=f"{PREFIX}cfg:clear:{cat_key}:{group_id}:{key}",
                    disabled=not current),
         ),
@@ -370,11 +387,11 @@ def build_channel_editor(group_id: int, key: str, cat_key: str, note: str = ""):
     return content, rows
 
 
-def build_select_editor(group_id: int, key: str, cat_key: str):
+def build_select_editor(group_id: int, key: str, cat_key: str, loc: str = "en"):
     field = _field(key)
     current = get_group_config_values(group_id, [key]).get(key, "") or str(field.get("default") or "")
-    content = (f"## ⚙️ {field['label']}\n"
-               + (f"*{field.get('help')}*" if field.get("help") else ""))
+    content = (f"## ⚙️ {_label(field, loc)}\n"
+               + (f"*{_help(field, loc)}*" if field.get("help") else ""))
     options = [
         StringSelectOption(label=str(opt)[:100], value=str(opt),
                            default=(str(opt) == current))
@@ -382,103 +399,103 @@ def build_select_editor(group_id: int, key: str, cat_key: str):
     ]
     rows = [
         ActionRow(StringSelectMenu(
-            *options, placeholder="Choose…",
+            *options, placeholder=tr("Choose…", loc),
             custom_id=f"{PREFIX}cfg:sel:{cat_key}:{group_id}:{key}")),
-        ActionRow(_back(f"{PREFIX}cfg:page:{cat_key}:{group_id}")),
+        ActionRow(_back(f"{PREFIX}cfg:page:{cat_key}:{group_id}", loc)),
     ]
     return content, rows
 
 
-def build_multiselect_editor(group_id: int, key: str, cat_key: str):
+def build_multiselect_editor(group_id: int, key: str, cat_key: str, loc: str = "en"):
     field = _field(key)
     stored = get_group_config_values(group_id, [key], missing=None).get(key)
     chosen = multiselect_chosen(field, stored)
-    content = (f"## ⚙️ {field['label']}\n"
-               + (f"*{field.get('help')}*\n" if field.get("help") else "")
-               + "Select every one that applies; clear them all for none.")
+    content = (f"## ⚙️ {_label(field, loc)}\n"
+               + (f"*{_help(field, loc)}*\n" if field.get("help") else "")
+               + tr("Select every one that applies; clear them all for none.", loc))
     options = [
-        StringSelectOption(label=str(opt["label"])[:100], value=str(opt["value"]),
+        StringSelectOption(label=tr(str(opt["label"]), loc)[:100], value=str(opt["value"]),
                            default=(str(opt["value"]) in chosen))
         for opt in (field.get("options") or [])[:25]
     ]
     rows = [
         ActionRow(StringSelectMenu(
-            *options, placeholder="None",
+            *options, placeholder=tr("None", loc),
             min_values=0, max_values=len(options),
             custom_id=f"{PREFIX}cfg:msel:{cat_key}:{group_id}:{key}")),
-        ActionRow(_back(f"{PREFIX}cfg:page:{cat_key}:{group_id}")),
+        ActionRow(_back(f"{PREFIX}cfg:page:{cat_key}:{group_id}", loc)),
     ]
     return content, rows
 
 
-def build_value_modal(group_id: int, key: str, cat_key: str) -> Modal:
+def build_value_modal(group_id: int, key: str, cat_key: str, loc: str = "en") -> Modal:
     field = _field(key)
     current = get_group_config_values(group_id, [key]).get(key, "")
     placeholder = str(field.get("default")) if field.get("default") not in (None, "") else None
     return Modal(
         ShortText(
-            label=field["label"][:45],
+            label=_label(field, loc)[:45],
             custom_id="value",
             value=current or None,
             placeholder=(placeholder or "")[:100] or None,
             required=False,
         ),
-        title=field["label"][:45],
+        title=_label(field, loc)[:45],
         custom_id=f"{PREFIX}m:cfg:{cat_key}:{group_id}:{key}",
     )
 
 
 # ── Wizard builders ──────────────────────────────────────────────────────────
 
-def build_wom_preview(wom_id: int, name: str, member_count) -> tuple:
+def build_wom_preview(wom_id: int, name: str, member_count, loc: str = "en") -> tuple:
     content = (
-        "## 🔗 WiseOldMan group found\n"
-        f"**{name}** — {member_count or '?'} members "
-        f"([view](https://wiseoldman.net/groups/{wom_id}))\n\n"
-        "Is this your clan?"
+        "## 🔗 " + tr("WiseOldMan group found", loc) + "\n"
+        + tr("**{name}** — {count} members ([view]({url}))", loc, name=name,
+             count=member_count or '?', url=f"https://wiseoldman.net/groups/{wom_id}")
+        + "\n\n" + tr("Is this your clan?", loc)
     )
     rows = [ActionRow(
-        Button(style=ButtonStyle.SUCCESS, label="Yes — name my group",
+        Button(style=ButtonStyle.SUCCESS, label=tr("Yes — name my group", loc),
                custom_id=f"{PREFIX}name:{wom_id}"),
-        Button(style=ButtonStyle.SECONDARY, label="Re-enter",
+        Button(style=ButtonStyle.SECONDARY, label=tr("Re-enter", loc),
                custom_id=f"{PREFIX}wom"),
-        _back(),
+        _back(loc=loc),
     )]
     return content, rows
 
 
-def build_channels_step(group_id: int, saved: str = ""):
+def build_channels_step(group_id: int, saved: str = "", loc: str = "en"):
     current = get_group_config_values(
         group_id, ["channel_id_to_post_loot", "lootboard_channel_id"])
     def _fmt(cid):
-        return f"<#{cid}>" if cid else "*not set*"
+        return f"<#{cid}>" if cid else tr("*not set*", loc)
     content = (
-        f"{saved}## 📺 Where should I post?\n"
-        f"**Drop notifications** — big drops, achievements: "
-        f"{_fmt(current['channel_id_to_post_loot'])}\n"
-        f"**Lootboard** — the auto-updating loot leaderboard image: "
-        f"{_fmt(current['lootboard_channel_id'])}\n\n"
-        "Pick channels below (I check my permissions in each as you choose). "
-        "You can set per-type channels later in the settings panel."
+        f"{saved}## 📺 " + tr("Where should I post?", loc) + "\n"
+        + tr("**Drop notifications** — big drops, achievements: {channel}", loc,
+             channel=_fmt(current['channel_id_to_post_loot'])) + "\n"
+        + tr("**Lootboard** — the auto-updating loot leaderboard image: {channel}", loc,
+             channel=_fmt(current['lootboard_channel_id'])) + "\n\n"
+        + tr("Pick channels below (I check my permissions in each as you choose). "
+             "You can set per-type channels later in the settings panel.", loc)
     )
     rows = [
         ActionRow(ChannelSelectMenu(
             channel_types=[ChannelType.GUILD_TEXT, ChannelType.GUILD_NEWS],
-            placeholder="Drop notifications channel…",
+            placeholder=tr("Drop notifications channel…", loc),
             custom_id=f"{PREFIX}wch:{group_id}:channel_id_to_post_loot",
         )),
         ActionRow(ChannelSelectMenu(
             channel_types=[ChannelType.GUILD_TEXT, ChannelType.GUILD_NEWS],
-            placeholder="Lootboard channel…",
+            placeholder=tr("Lootboard channel…", loc),
             custom_id=f"{PREFIX}wch:{group_id}:lootboard_channel_id",
         )),
-        ActionRow(Button(style=ButtonStyle.SUCCESS, label="Continue",
+        ActionRow(Button(style=ButtonStyle.SUCCESS, label=tr("Continue", loc),
                          custom_id=f"{PREFIX}ess:{group_id}")),
     ]
     return content, rows
 
 
-def build_essentials_step(group_id: int, saved: str = ""):
+def build_essentials_step(group_id: int, saved: str = "", loc: str = "en"):
     keys = list(ESSENTIAL_TOGGLES) + ["minimum_value_to_notify"]
     current = get_group_config_values(group_id, keys)
     try:
@@ -486,28 +503,28 @@ def build_essentials_step(group_id: int, saved: str = ""):
     except ValueError:
         min_value = 2_500_000
     content = (
-        f"{saved}## 🔔 Notification essentials\n"
-        f"Minimum drop value to announce: **{min_value:,} GP**\n"
-        "Tick what you want announced; everything is changeable later."
+        f"{saved}## 🔔 " + tr("Notification essentials", loc) + "\n"
+        + tr("Minimum drop value to announce: **{value} GP**", loc, value=f"{min_value:,}") + "\n"
+        + tr("Tick what you want announced; everything is changeable later.", loc)
     )
     options = []
     for key in ESSENTIAL_TOGGLES:
         field = _field(key)
         options.append(StringSelectOption(
-            label=field["label"][:100], value=key,
-            description=(field.get("help") or "")[:100] or None,
+            label=_label(field, loc)[:100], value=key,
+            description=_help(field, loc)[:100] or None,
             default=stored_bool(current.get(key, ""), field.get("default")),
         ))
     rows = [
         ActionRow(StringSelectMenu(
-            *options, placeholder="Announcement toggles — select = on…",
+            *options, placeholder=tr("Announcement toggles — select = on…", loc),
             min_values=0, max_values=len(options),
             custom_id=f"{PREFIX}ess:set:{group_id}",
         )),
         ActionRow(
-            Button(style=ButtonStyle.SECONDARY, label="Minimum drop value…",
+            Button(style=ButtonStyle.SECONDARY, label=tr("Minimum drop value…", loc),
                    emoji="💰", custom_id=f"{PREFIX}ess:minval:{group_id}"),
-            Button(style=ButtonStyle.SUCCESS, label="Continue",
+            Button(style=ButtonStyle.SUCCESS, label=tr("Continue", loc),
                    custom_id=f"{PREFIX}feat:{group_id}"),
         ),
     ]
@@ -517,7 +534,7 @@ def build_essentials_step(group_id: int, saved: str = ""):
 _STATUS_MARK = {"on": "✅", "off": "▫️", "locked": "🔒"}
 
 
-def build_features_step(group_id: int, saved: str = "", pick: str | None = None):
+def build_features_step(group_id: int, saved: str = "", pick: str | None = None, loc: str = "en"):
     """"Turn things on": the shared feature catalog (db/group_features.py,
     the same list the website wizard and admin Overview show). Toggle and
     channel features switch on right here; the rest link to the website.
@@ -532,88 +549,92 @@ def build_features_step(group_id: int, saved: str = "", pick: str | None = None)
     lines = []
     for f in features:
         mark = _STATUS_MARK.get(f["status"], "▫️")
+        # Catalog titles/blurbs live in db/group_features.py; translated by
+        # their English when that catalog has Dutch.
+        title, blurb = tr(f["title"], loc), tr(f["blurb"], loc)
         if f["status"] == "on":
-            lines.append(f"{mark} **{f['title']}**")
+            lines.append(f"{mark} **{title}**")
         elif f["status"] == "locked":
-            lines.append(f"{mark} **{f['title']}** ({f['tier'] or 'paid plans'})")
+            lines.append(f"{mark} **{title}** ({f['tier'] or tr('paid plans', loc)})")
         else:
-            lines.append(f"{mark} **{f['title']}**: {f['blurb']}")
+            lines.append(f"{mark} **{title}**: {blurb}")
     content = (
-        f"{saved}## ✨ Turn things on\n"
-        "Everything without a lock is free. Pick one below to switch it on now, "
-        f"or browse them all on [the website]({WEBSITE}/groups/{group_id}/admin).\n\n"
+        f"{saved}## ✨ " + tr("Turn things on", loc) + "\n"
+        + tr("Everything without a lock is free. Pick one below to switch it on now, "
+             "or browse them all on [the website]({url}).", loc,
+             url=f"{WEBSITE}/groups/{group_id}/admin") + "\n\n"
         + "\n".join(lines)
     )[:2000]
     rows = []
     if pick and get_feature(pick):
         rows.append(ActionRow(ChannelSelectMenu(
             channel_types=[ChannelType.GUILD_TEXT, ChannelType.GUILD_NEWS],
-            placeholder=f"Channel for {get_feature(pick)['title']}…",
+            placeholder=tr("Channel for {feature}…", loc, feature=tr(get_feature(pick)['title'], loc))[:150],
             custom_id=f"{PREFIX}feat:ch:{group_id}:{pick}",
         )))
     options = [
-        StringSelectOption(label=f["title"][:100], value=f["key"],
-                           description=f["blurb"][:100])
+        StringSelectOption(label=tr(f["title"], loc)[:100], value=f["key"],
+                           description=tr(f["blurb"], loc)[:100])
         for f in features
         if f["status"] == "off" and f["kind"] in ("toggle", "channel")
     ]
     if options and not pick:
         rows.append(ActionRow(StringSelectMenu(
-            *options[:25], placeholder="Switch something on…",
+            *options[:25], placeholder=tr("Switch something on…", loc),
             custom_id=f"{PREFIX}feat:pick:{group_id}",
         )))
     rows.append(ActionRow(
-        Button(style=ButtonStyle.SECONDARY, label="← Back",
+        Button(style=ButtonStyle.SECONDARY, label=tr("← Back", loc),
                custom_id=f"{PREFIX}ess:{group_id}"),
-        Button(style=ButtonStyle.LINK, label="All features",
+        Button(style=ButtonStyle.LINK, label=tr("All features", loc),
                url=f"{WEBSITE}/groups/{group_id}/admin"),
-        Button(style=ButtonStyle.SUCCESS, label="Finish setup",
+        Button(style=ButtonStyle.SUCCESS, label=tr("Finish setup", loc),
                custom_id=f"{PREFIX}finish:{group_id}"),
     ))
     return content, rows
 
 
-def build_finish_step(group_id: int):
+def build_finish_step(group_id: int, loc: str = "en"):
     # The drops channel is soft-required (web138a): setup can finish without
     # one, but then it must say so instead of "your group is live".
     drops = get_group_config_values(group_id, ["channel_id_to_post_loot"]).get(
         "channel_id_to_post_loot", "")
     has_drops = bool(drops) and drops != "0"
     head = (
-        "## 🎉 Your group is live!\n"
+        "## 🎉 " + tr("Your group is live!", loc) + "\n"
         if has_drops else
-        "## ⚠️ Almost there: no drops channel yet\n"
-        "Your group exists and members' loot is tracked, but **nothing will post "
-        "to Discord** until you pick a drops channel.\n\n"
+        "## ⚠️ " + tr("Almost there: no drops channel yet", loc) + "\n"
+        + tr("Your group exists and members' loot is tracked, but **nothing will post "
+             "to Discord** until you pick a drops channel.", loc) + "\n\n"
     )
     content = (
         head
-        + "**Next steps for your members:**\n"
-        "1. Install the **DropTracker** plugin from the RuneLite plugin hub.\n"
-        "2. Optional: turn on **Use API** in its settings for live boards and in-game event updates.\n"
-        "3. Link their account with `/claim-rsn` or on the website.\n"
-        "4. Be in your Wise Old Man group, so their drops count for the clan.\n\n"
-        "**Post member guide here** puts those steps in this channel for everyone.\n"
-        f"Run `/group-setup` any time to change settings, or use "
-        f"[the website]({WEBSITE}/groups/{group_id}/admin) for everything else "
-        f"(events, points, embeds)."
+        + tr("**Next steps for your members:**\n"
+             "1. Install the **DropTracker** plugin from the RuneLite plugin hub.\n"
+             "2. Optional: turn on **Use API** in its settings for live boards and in-game event updates.\n"
+             "3. Link their account with `/claim-rsn` or on the website.\n"
+             "4. Be in your Wise Old Man group, so their drops count for the clan.", loc) + "\n\n"
+        + tr("**Post member guide here** puts those steps in this channel for everyone.", loc) + "\n"
+        + tr("Run `/group-setup` any time to change settings, or use "
+             "[the website]({url}) for everything else "
+             "(events, points, embeds).", loc, url=f"{WEBSITE}/groups/{group_id}/admin")
     )
     buttons = []
     if not has_drops:
-        buttons.append(Button(style=ButtonStyle.PRIMARY, label="Pick a drops channel",
+        buttons.append(Button(style=ButtonStyle.PRIMARY, label=tr("Pick a drops channel", loc),
                               custom_id=f"{PREFIX}chs:{group_id}"))
     buttons += [
-        Button(style=ButtonStyle.SUCCESS, label="Post member guide here",
+        Button(style=ButtonStyle.SUCCESS, label=tr("Post member guide here", loc),
                custom_id=f"{PREFIX}guide:{group_id}"),
-        Button(style=ButtonStyle.SECONDARY, label="Open group settings",
+        Button(style=ButtonStyle.SECONDARY, label=tr("Open group settings", loc),
                custom_id=f"{PREFIX}home"),
-        Button(style=ButtonStyle.LINK, label="Your group page",
+        Button(style=ButtonStyle.LINK, label=tr("Your group page", loc),
                url=f"{WEBSITE}/groups/{group_id}"),
     ]
     return content, [ActionRow(*buttons)]
 
 
-def build_welcome_card(guild_name, setup_cmd_id):
+def build_welcome_card(guild_name, setup_cmd_id, loc: str = "en"):
     """The public card posted when the bot joins a server.
 
     Deliberately short: the buttons *are* the pitch, and "What is
@@ -621,20 +642,21 @@ def build_welcome_card(guild_name, setup_cmd_id):
     ``setup_cmd_id`` is the ``/group-setup`` command id — ``0`` still renders
     the command name, just not as a live link.
     """
-    where = f" to **{guild_name}**" if guild_name else ""
     content = (
-        f"Thanks for adding DropTracker{where}!\n"
-        "Configure the rest of your group using the buttons below, or with "
-        f"</group-setup:{setup_cmd_id}> any time."
+        (tr("Thanks for adding DropTracker to **{server}**!", loc, server=guild_name)
+         if guild_name else tr("Thanks for adding DropTracker!", loc))
+        + "\n"
+        + tr("Configure the rest of your group using the buttons below, or with "
+             "{command} any time.", loc, command=f"</group-setup:{setup_cmd_id}>")
     )
     rows = [ActionRow(
-        Button(style=ButtonStyle.SUCCESS, label="Set up DropTracker",
+        Button(style=ButtonStyle.SUCCESS, label=tr("Set up DropTracker", loc),
                emoji="🏰", custom_id=f"{PREFIX}begin"),
-        Button(style=ButtonStyle.SECONDARY, label="What is DropTracker?",
+        Button(style=ButtonStyle.SECONDARY, label=tr("What is DropTracker?", loc),
                custom_id="clan_setup_info"),
         # The card is public and permanent otherwise; let an admin clear it
         # once the group is set up (or if they never wanted it there).
-        Button(style=ButtonStyle.DANGER, label="Delete this",
+        Button(style=ButtonStyle.DANGER, label=tr("Delete this", loc),
                custom_id=f"{PREFIX}dismiss"),
     )]
     return content, rows
@@ -669,8 +691,8 @@ async def dismiss_welcome_card(ctx) -> None:
     if ctx.guild_id:
         linked = group_for_guild(ctx.guild_id)
         if not await _authorized(ctx, linked[0] if linked else None):
-            await ctx.send("Only someone with **Manage Server** here (or on the "
-                           "group's authorized list) can remove this.",
+            await ctx.send(tr("Only someone with **Manage Server** here (or on the "
+                              "group's authorized list) can remove this.", ctx_locale(ctx)),
                            ephemeral=True)
             return
     # Acknowledge as an in-place update so Discord doesn't flag the click as
@@ -684,22 +706,23 @@ async def dismiss_welcome_card(ctx) -> None:
 class GroupOnboardingPanel(Extension):
     @slash_command(
         name="group-setup",
-        description="Set up or configure your clan's DropTracker group — right here in Discord",
+        description=ldesc("Set up or configure your clan's DropTracker group — right here in Discord"),
         default_member_permissions=Permissions.MANAGE_GUILD,
         dm_permission=False,
     )
     async def group_setup_cmd(self, ctx: SlashContext):
+        loc = ctx_locale(ctx)
         if not ctx.guild_id:
-            await ctx.send("Run this inside your clan's Discord server.", ephemeral=True)
+            await ctx.send(tr("Run this inside your clan's Discord server.", loc), ephemeral=True)
             return
         linked = group_for_guild(ctx.guild_id)
         if not await _authorized(ctx, linked[0] if linked else None):
-            await ctx.send("You need **Manage Server** here (or to be on the "
-                           "group's authorized list) to configure DropTracker.",
+            await ctx.send(tr("You need **Manage Server** here (or to be on the "
+                              "group's authorized list) to configure DropTracker.", loc),
                            ephemeral=True)
             return
         await ctx.defer(ephemeral=True)
-        content, rows = await build_home(self.bot, ctx.guild_id)
+        content, rows = await build_home(self.bot, ctx.guild_id, loc=loc)
         await ctx.send(content, components=rows, ephemeral=True)
 
     # ── Welcome on join (needs the GUILDS intent) ────────────────────────────
@@ -719,9 +742,12 @@ class GroupOnboardingPanel(Extension):
             if known:
                 return
             upsert_guild_row(guild.id)
+            # Public card, and the server has no group (or language setting)
+            # yet: the server's own Discord language.
             content, rows = build_welcome_card(
                 getattr(guild, "name", None),
                 await setup_command_id(self.bot),
+                normalize_locale(getattr(guild, "preferred_locale", None)),
             )
             channel = getattr(guild, "system_channel", None)
             if channel is not None:
@@ -752,7 +778,7 @@ class GroupOnboardingPanel(Extension):
                            data=f"group-setup panel failed on {cid}: {e}",
                            app_name="core", description="group_onboarding")
             try:
-                await ctx.send("Something went wrong — run `/group-setup` again.",
+                await ctx.send(tr("Something went wrong — run `/group-setup` again.", ctx_locale(ctx)),
                                ephemeral=True)
             except Exception:
                 pass
@@ -765,31 +791,32 @@ class GroupOnboardingPanel(Extension):
             await dismiss_welcome_card(ctx)
             return
 
+        loc = ctx_locale(ctx)
         if not ctx.guild_id:
-            await ctx.send("This panel only works inside a server.", ephemeral=True)
+            await ctx.send(tr("This panel only works inside a server.", loc), ephemeral=True)
             return
         linked = group_for_guild(ctx.guild_id)
         if not await _authorized(ctx, linked[0] if linked else None):
-            await ctx.send("You need **Manage Server** here (or to be on the "
-                           "group's authorized list) to use this.", ephemeral=True)
+            await ctx.send(tr("You need **Manage Server** here (or to be on the "
+                              "group's authorized list) to use this.", loc), ephemeral=True)
             return
 
         # The public welcome card's button opens a fresh EPHEMERAL panel;
         # everything else edits the ephemeral panel in place.
         if action == "begin":
-            content, rows = await build_home(self.bot, ctx.guild_id)
+            content, rows = await build_home(self.bot, ctx.guild_id, loc=loc)
             await ctx.send(content, components=rows, ephemeral=True)
             return
 
         if action == "home":
-            content, rows = await build_home(self.bot, ctx.guild_id)
+            content, rows = await build_home(self.bot, ctx.guild_id, loc=loc)
 
         elif action == "wom":
             await ctx.send_modal(Modal(
-                ShortText(label="WOM group id or page URL", custom_id="wom",
-                          placeholder="e.g. 1234 or wiseoldman.net/groups/1234",
+                ShortText(label=tr("WOM group id or page URL", loc), custom_id="wom",
+                          placeholder=tr("e.g. 1234 or wiseoldman.net/groups/1234", loc),
                           required=True),
-                title="Link your WiseOldMan group",
+                title=tr("Link your WiseOldMan group", loc),
                 custom_id=f"{PREFIX}m:wom",
             ))
             return
@@ -800,38 +827,38 @@ class GroupOnboardingPanel(Extension):
 
             name, _count, _members = await check_group_by_id(wom_id)
             await ctx.send_modal(Modal(
-                ShortText(label="Group name (shown everywhere)",
+                ShortText(label=tr("Group name (shown everywhere)", loc),
                           custom_id="name", value=(name or "")[:30],
                           max_length=30, required=True),
-                title="Name your DropTracker group",
+                title=tr("Name your DropTracker group", loc),
                 custom_id=f"{PREFIX}m:name:{wom_id}",
             ))
             return
 
         elif action.startswith("wch:"):
             _, gid, key = action.split(":", 2)
-            note = await self._save_channel(ctx, int(gid), key)
-            content, rows = build_channels_step(int(gid), saved=note)
+            note = await self._save_channel(ctx, int(gid), key, loc)
+            content, rows = build_channels_step(int(gid), saved=note, loc=loc)
 
         elif action.startswith("ess:set:"):
             gid = int(action.rsplit(":", 1)[1])
             updates = {k: (k in set(ctx.values)) for k in ESSENTIAL_TOGGLES}
             set_group_config(gid, validate_updates(updates),
                              actor_discord_id=ctx.author.id)
-            content, rows = build_essentials_step(gid, saved=SAVED)
+            content, rows = build_essentials_step(gid, saved=_saved(loc), loc=loc)
 
         elif action.startswith("ess:minval:"):
             gid = int(action.rsplit(":", 1)[1])
             await ctx.send_modal(Modal(
-                ShortText(label="Minimum drop value (GP)", custom_id="value",
-                          placeholder="e.g. 2500000 or 2.5m", required=True),
-                title="Minimum drop value",
+                ShortText(label=tr("Minimum drop value (GP)", loc), custom_id="value",
+                          placeholder=tr("e.g. 2500000 or 2.5m", loc), required=True),
+                title=tr("Minimum drop value", loc),
                 custom_id=f"{PREFIX}m:minval:{gid}",
             ))
             return
 
         elif action.startswith("ess:"):
-            content, rows = build_essentials_step(int(action.rsplit(":", 1)[1]))
+            content, rows = build_essentials_step(int(action.rsplit(":", 1)[1]), loc=loc)
 
         elif action.startswith("feat:pick:"):
             gid = int(action.rsplit(":", 1)[1])
@@ -842,10 +869,12 @@ class GroupOnboardingPanel(Extension):
             if feature is None:
                 return
             if feature["kind"] == "channel":
-                content, rows = build_features_step(gid, pick=key)
+                content, rows = build_features_step(gid, pick=key, loc=loc)
             else:
                 self._enable_feature(ctx, gid, key, None)
-                content, rows = build_features_step(gid, saved=f"✅ **{feature['title']}** is on.\n")
+                content, rows = build_features_step(
+                    gid, saved=tr("✅ **{feature}** is on.", loc, feature=tr(feature['title'], loc)) + "\n",
+                    loc=loc)
 
         elif action.startswith("feat:ch:"):
             _, _, gid, key = action.split(":", 3)
@@ -856,30 +885,30 @@ class GroupOnboardingPanel(Extension):
             if feature is None or not feature.get("channel_key"):
                 return
             self._enable_feature(ctx, gid, key, "pending")
-            note = await self._save_channel(ctx, gid, feature["channel_key"])
-            content, rows = build_features_step(gid, saved=note)
+            note = await self._save_channel(ctx, gid, feature["channel_key"], loc)
+            content, rows = build_features_step(gid, saved=note, loc=loc)
 
         elif action.startswith("feat:"):
-            content, rows = build_features_step(int(action.rsplit(":", 1)[1]))
+            content, rows = build_features_step(int(action.rsplit(":", 1)[1]), loc=loc)
 
         elif action.startswith("guide:"):
-            await self._post_member_guide(ctx, int(action.rsplit(":", 1)[1]))
+            await self._post_member_guide(ctx, int(action.rsplit(":", 1)[1]), loc)
             return
 
         elif action.startswith("finish:"):
-            content, rows = build_finish_step(int(action.rsplit(":", 1)[1]))
+            content, rows = build_finish_step(int(action.rsplit(":", 1)[1]), loc=loc)
 
         elif action.startswith("chs:"):
-            content, rows = build_channels_step(int(action.rsplit(":", 1)[1]))
+            content, rows = build_channels_step(int(action.rsplit(":", 1)[1]), loc=loc)
 
         # ── Config panel ────────────────────────────────────────────────────
         elif action.startswith("cfg:cat:"):
             gid = int(action.rsplit(":", 1)[1])
-            content, rows = build_category_page(gid, ctx.values[0])
+            content, rows = build_category_page(gid, ctx.values[0], loc=loc)
 
         elif action.startswith("cfg:page:"):
             _, _, cat_key, gid = action.split(":", 3)
-            content, rows = build_category_page(int(gid), cat_key)
+            content, rows = build_category_page(int(gid), cat_key, loc=loc)
 
         elif action.startswith("cfg:bools:"):
             _, _, cat_key, gid = action.split(":", 3)
@@ -890,7 +919,7 @@ class GroupOnboardingPanel(Extension):
                        if f.get("type") == "boolean"}
             set_group_config(gid, validate_updates(updates),
                              actor_discord_id=ctx.author.id)
-            content, rows = build_category_page(gid, cat_key, saved=SAVED)
+            content, rows = build_category_page(gid, cat_key, saved=_saved(loc), loc=loc)
 
         elif action.startswith("cfg:field:"):
             _, _, cat_key, gid = action.split(":", 3)
@@ -898,36 +927,36 @@ class GroupOnboardingPanel(Extension):
             field = _field(key)
             ftype = field.get("type")
             if ftype == "channel":
-                content, rows = build_channel_editor(gid, key, cat_key)
+                content, rows = build_channel_editor(gid, key, cat_key, loc=loc)
             elif ftype == "select":
-                content, rows = build_select_editor(gid, key, cat_key)
+                content, rows = build_select_editor(gid, key, cat_key, loc=loc)
             elif ftype == "multiselect":
-                content, rows = build_multiselect_editor(gid, key, cat_key)
+                content, rows = build_multiselect_editor(gid, key, cat_key, loc=loc)
             else:  # int / string / text / csv / bosslist / boardstyle
-                await ctx.send_modal(build_value_modal(gid, key, cat_key))
+                await ctx.send_modal(build_value_modal(gid, key, cat_key, loc=loc))
                 return
 
         elif action.startswith("cfg:ch:"):
             _, _, cat_key, gid, key = action.split(":", 4)
-            note = await self._save_channel(ctx, int(gid), key)
-            content, rows = build_category_page(int(gid), cat_key, saved=note)
+            note = await self._save_channel(ctx, int(gid), key, loc)
+            content, rows = build_category_page(int(gid), cat_key, saved=note, loc=loc)
 
         elif action.startswith("cfg:clear:"):
             _, _, cat_key, gid, key = action.split(":", 4)
             set_group_config(int(gid), {key: ""}, actor_discord_id=ctx.author.id)
-            content, rows = build_category_page(int(gid), cat_key, saved=SAVED)
+            content, rows = build_category_page(int(gid), cat_key, saved=_saved(loc), loc=loc)
 
         elif action.startswith("cfg:sel:"):
             _, _, cat_key, gid, key = action.split(":", 4)
             set_group_config(int(gid), validate_updates({key: ctx.values[0]}),
                              actor_discord_id=ctx.author.id)
-            content, rows = build_category_page(int(gid), cat_key, saved=SAVED)
+            content, rows = build_category_page(int(gid), cat_key, saved=_saved(loc), loc=loc)
 
         elif action.startswith("cfg:msel:"):
             _, _, cat_key, gid, key = action.split(":", 4)
             set_group_config(int(gid), validate_updates({key: list(ctx.values or [])}),
                              actor_discord_id=ctx.author.id)
-            content, rows = build_category_page(int(gid), cat_key, saved=SAVED)
+            content, rows = build_category_page(int(gid), cat_key, saved=_saved(loc), loc=loc)
 
         else:
             return
@@ -954,27 +983,30 @@ class GroupOnboardingPanel(Extension):
             set_group_config(group_id, validate_updates(updates),
                              actor_discord_id=ctx.author.id)
 
-    async def _post_member_guide(self, ctx: ComponentContext, group_id: int) -> None:
-        """Post the members' getting-started guide publicly in this channel."""
+    async def _post_member_guide(self, ctx: ComponentContext, group_id: int,
+                                 loc: str = "en") -> None:
+        """Post the members' getting-started guide publicly in this channel
+        (in the group's language; the replies to the clicker in ``loc``)."""
         from services.components import build_player_setup
 
         s = Session()
         try:
             group = s.query(Group).filter(Group.group_id == group_id).first()
             name = group.group_name if group else None
+            gloc = group_locale(s, group_id)
         finally:
             s.close()
         try:
-            await ctx.channel.send(components=await build_player_setup(self.bot, group_name=name))
+            await ctx.channel.send(components=await build_player_setup(self.bot, group_name=name, loc=gloc))
         except Exception:
-            await ctx.send("⚠️ I couldn't post here. Check I can **Send Messages** and "
-                           "**Embed Links** in this channel, or run `/send_player_faq` "
-                           "in the channel you want.", ephemeral=True)
+            await ctx.send(tr("⚠️ I couldn't post here. Check I can **Send Messages** and "
+                              "**Embed Links** in this channel, or run `/send_player_faq` "
+                              "in the channel you want.", loc), ephemeral=True)
             return
-        await ctx.send("✅ Posted the member guide in this channel.", ephemeral=True)
+        await ctx.send(tr("✅ Posted the member guide in this channel.", loc), ephemeral=True)
 
     async def _save_channel(self, ctx: ComponentContext, group_id: int,
-                            key: str) -> str:
+                            key: str, loc: str = "en") -> str:
         """Persist a ChannelSelect choice + probe the bot's permissions in
         it. Returns the saved/warning note for the re-render."""
         chosen = ctx.values[0]
@@ -989,10 +1021,10 @@ class GroupOnboardingPanel(Extension):
                 channel = None
         missing = await missing_channel_perms(self.bot, channel) if channel is not None else []
         if missing:
-            return ("⚠️ **Saved, but I can't post there yet** — grant me "
-                    + ", ".join(f"**{m}**" for m in missing)
-                    + f" in <#{channel_id}>.\n")
-        return f"✅ **Saved** — I can post in <#{channel_id}>.\n"
+            return tr("⚠️ **Saved, but I can't post there yet** — grant me {permissions} in {channel}.",
+                      loc, permissions=", ".join(f"**{m}**" for m in missing),
+                      channel=f"<#{channel_id}>") + "\n"
+        return tr("✅ **Saved** — I can post in {channel}.", loc, channel=f"<#{channel_id}>") + "\n"
 
     # ── Modal completions ────────────────────────────────────────────────────
     @listen(ModalCompletion)
@@ -1008,28 +1040,29 @@ class GroupOnboardingPanel(Extension):
                            data=f"group-setup modal failed on {cid}: {e}",
                            app_name="core", description="group_onboarding")
             try:
-                await ctx.send("Something went wrong — run `/group-setup` again.",
+                await ctx.send(tr("Something went wrong — run `/group-setup` again.", ctx_locale(ctx)),
                                ephemeral=True)
             except Exception:
                 pass
 
     async def _route_modal(self, ctx, action: str):
+        loc = ctx_locale(ctx)
         if action == "wom":
             wom_id = parse_wom_input(ctx.responses.get("wom"))
             if wom_id is None:
-                await ctx.send("That doesn't look like a WOM group id or URL — "
-                               "try again via the panel.", ephemeral=True)
+                await ctx.send(tr("That doesn't look like a WOM group id or URL — "
+                                  "try again via the panel.", loc), ephemeral=True)
                 return
             from utils.wiseoldman import check_group_by_id
 
             name, count, _members = await check_group_by_id(wom_id)
             if not name:
-                await ctx.send(f"I couldn't find WOM group `{wom_id}` — "
-                               "double-check the id, or create your group at "
-                               "https://wiseoldman.net/groups/create first.",
+                await ctx.send(tr("I couldn't find WOM group `{wom_id}` — "
+                                  "double-check the id, or create your group at "
+                                  "https://wiseoldman.net/groups/create first.", loc, wom_id=wom_id),
                                ephemeral=True)
                 return
-            content, rows = build_wom_preview(wom_id, name, count)
+            content, rows = build_wom_preview(wom_id, name, count, loc)
             await ctx.send(content, components=rows, ephemeral=True)
 
         elif action.startswith("name:"):
@@ -1047,30 +1080,32 @@ class GroupOnboardingPanel(Extension):
             status = result.get("status")
             if status in ("created", "already_registered"):
                 gid = result.get("group_id")
-                note = ("✅ **Group created!** Members are syncing from "
-                        "WiseOldMan in the background.\n\n")
-                content, rows = build_channels_step(int(gid), saved=note)
+                note = tr("✅ **Group created!** Members are syncing from "
+                          "WiseOldMan in the background.", loc) + "\n\n"
+                content, rows = build_channels_step(int(gid), saved=note, loc=loc)
                 await ctx.send(content, components=rows, ephemeral=True)
             else:
                 friendly = {
-                    "guild_conflict": "This server is already linked to a different group.",
-                    "wom_conflict": f"WOM group `{wom_id}` is already registered to another group.",
-                    "invalid_name": "Group names must be 1–30 characters.",
-                    "invalid_wom": "That WOM id doesn't look right.",
-                }.get(status, result.get("message") or "A database error occurred — try again shortly.")
+                    "guild_conflict": tr("This server is already linked to a different group.", loc),
+                    "wom_conflict": tr("WOM group `{wom_id}` is already registered to another group.",
+                                       loc, wom_id=wom_id),
+                    "invalid_name": tr("Group names must be 1–30 characters.", loc),
+                    "invalid_wom": tr("That WOM id doesn't look right.", loc),
+                }.get(status, result.get("message")
+                      or tr("A database error occurred — try again shortly.", loc))
                 await ctx.send(f"⚠️ {friendly}", ephemeral=True)
 
         elif action.startswith("minval:"):
             gid = int(action.split(":", 1)[1])
             value = parse_gp(ctx.responses.get("value"))
             if value is None:
-                await ctx.send("That doesn't look like a GP amount — try "
-                               "`2500000`, `2.5m` or `500k`.", ephemeral=True)
+                await ctx.send(tr("That doesn't look like a GP amount — try "
+                                  "`2500000`, `2.5m` or `500k`.", loc), ephemeral=True)
                 return
             set_group_config(gid, validate_updates({"minimum_value_to_notify": value}),
                              actor_discord_id=ctx.author.id)
-            await ctx.send(f"✅ Drops worth **{value:,} GP** or more will be "
-                           "announced.", ephemeral=True)
+            await ctx.send(tr("✅ Drops worth **{value} GP** or more will be "
+                              "announced.", loc, value=f"{value:,}"), ephemeral=True)
 
         elif action.startswith("cfg:"):
             _, cat_key, gid, key = action.split(":", 3)
@@ -1088,7 +1123,7 @@ class GroupOnboardingPanel(Extension):
                 await ctx.send(f"⚠️ {e}", ephemeral=True)
                 return
             field = _field(key)
-            await ctx.send(f"✅ **{field['label']}** saved.", ephemeral=True)
+            await ctx.send(tr("✅ **{setting}** saved.", loc, setting=_label(field, loc)), ephemeral=True)
 
 
 def setup(bot):

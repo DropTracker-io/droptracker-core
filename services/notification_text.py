@@ -25,6 +25,8 @@ import re
 import time
 from typing import Dict, Optional, Tuple
 
+from utils.i18n import msg, tr_default
+
 TEMPLATE_GROUP_ID = 1
 CONTENT_MAX = 2000
 FOOTER_MAX = 2048
@@ -33,19 +35,19 @@ FOOTER_ENTITLEMENT = "custom_footer"
 # The built-in line per embed type, exactly as the senders always wrote it.
 # lb is absent: the lootboard edits one standing message and sends no text.
 DEFAULT_CONTENT: Dict[str, str] = {
-    "drop": "{player_mention} received a drop:",
-    "clog": "{player_mention} has added an item to their collection log!",
-    "pb": "{player_mention} has achieved a new personal best:",
-    "ca": "{player_mention} has completed a combat achievement!",
-    "pet": "{player_mention} has acquired a new pet!",
-    "pet_dupe": "{player_mention} has received a duplicate pet!",
-    "level_up": "{player_mention} levelled-up:",
-    "quest": "{player_mention} completed a quest!",
-    "death": "{player_mention} has died!",
-    "diary": "{player_mention} completed an achievement diary!",
-    "slayer": "{player_mention} completed a slayer task!",
-    "pvp_kill": "{player_mention} got a PvP kill!",
-    "pvp_death": "{player_mention} was killed in PvP!",
+    "drop": msg("{player_mention} received a drop:"),
+    "clog": msg("{player_mention} has added an item to their collection log!"),
+    "pb": msg("{player_mention} has achieved a new personal best:"),
+    "ca": msg("{player_mention} has completed a combat achievement!"),
+    "pet": msg("{player_mention} has acquired a new pet!"),
+    "pet_dupe": msg("{player_mention} has received a duplicate pet!"),
+    "level_up": msg("{player_mention} levelled-up:"),
+    "quest": msg("{player_mention} completed a quest!"),
+    "death": msg("{player_mention} has died!"),
+    "diary": msg("{player_mention} completed an achievement diary!"),
+    "slayer": msg("{player_mention} completed a slayer task!"),
+    "pvp_kill": msg("{player_mention} got a PvP kill!"),
+    "pvp_death": msg("{player_mention} was killed in PvP!"),
 }
 CONTENT_TYPES = tuple(DEFAULT_CONTENT)
 
@@ -154,29 +156,29 @@ def render_content(template: str, values: dict, player_mention: str) -> Optional
     return neutralize_mass_mentions(text)[:CONTENT_MAX]
 
 
-def default_content(embed_type: str, player_mention: str) -> str:
-    """The built-in line, rendered. What the senders send with no override."""
-    return DEFAULT_CONTENT[embed_type].replace(PLAYER_MENTION, player_mention)
+def default_content(embed_type: str, player_mention: str, locale: str = "en") -> str:
+    """The built-in line, rendered in ``locale``. What the senders send with no override."""
+    return tr_default(DEFAULT_CONTENT[embed_type], locale).replace(PLAYER_MENTION, player_mention)
 
 
 #: The built-in line for the slot that completes a collection log page.
-COMPLETED_CLOG_CONTENT = "{player_mention} has completed the {completed_collection} collection log!"
+COMPLETED_CLOG_CONTENT = msg("{player_mention} has completed the {completed_collection} collection log!")
 
 
-def completed_clog_content(page: str, player_mention: str) -> str:
-    """:data:`COMPLETED_CLOG_CONTENT`, rendered (suggestion #238)."""
-    return COMPLETED_CLOG_CONTENT.replace(PLAYER_MENTION, player_mention).replace(
+def completed_clog_content(page: str, player_mention: str, locale: str = "en") -> str:
+    """:data:`COMPLETED_CLOG_CONTENT`, rendered in ``locale`` (suggestion #238)."""
+    return tr_default(COMPLETED_CLOG_CONTENT, locale).replace(PLAYER_MENTION, player_mention).replace(
         "{completed_collection}", page
     )
 
 
 #: The built-in line for the task that reaches a new combat achievement tier.
-COMPLETED_CA_TIER_CONTENT = "{player_mention} has reached the {completed_tier} tier of combat achievements!"
+COMPLETED_CA_TIER_CONTENT = msg("{player_mention} has reached the {completed_tier} tier of combat achievements!")
 
 
-def completed_ca_tier_content(tier: str, player_mention: str) -> str:
-    """:data:`COMPLETED_CA_TIER_CONTENT`, rendered (suggestion #269)."""
-    return COMPLETED_CA_TIER_CONTENT.replace(PLAYER_MENTION, player_mention).replace(
+def completed_ca_tier_content(tier: str, player_mention: str, locale: str = "en") -> str:
+    """:data:`COMPLETED_CA_TIER_CONTENT`, rendered in ``locale`` (suggestion #269)."""
+    return tr_default(COMPLETED_CA_TIER_CONTENT, locale).replace(PLAYER_MENTION, player_mention).replace(
         "{completed_tier}", tier
     )
 
@@ -212,7 +214,8 @@ def _cached_row_content(group_id: int, embed_type: str) -> Optional[str]:
 
 
 def content_template(group_id: Optional[int], embed_type: str,
-                     custom_embeds: bool, own_type: Optional[str] = None) -> Optional[str]:
+                     custom_embeds: bool, own_type: Optional[str] = None,
+                     locale: str = "en") -> Optional[str]:
     """The stored message text that applies, or None for the sender's own line.
 
     The group's text when it may use its own designs and set one, else the
@@ -220,13 +223,16 @@ def content_template(group_id: Optional[int], embed_type: str,
     actually used when it differs from ``embed_type`` (a duplicate pet sent
     with the pet design takes the pet design's text). Lookup errors fall back
     to the built-in line: the text is never worth the notification.
+
+    The template group's text is a default, so it comes back translated into
+    ``locale`` (placeholders kept); a group's own text is returned as written.
     """
     try:
         if custom_embeds and group_id and group_id != TEMPLATE_GROUP_ID:
             own = _cached_row_content(group_id, own_type or embed_type)
             if own is not None:
                 return own
-        return _cached_row_content(TEMPLATE_GROUP_ID, embed_type)
+        return tr_default(_cached_row_content(TEMPLATE_GROUP_ID, embed_type), locale)
     except Exception as exc:
         print(f"Couldn't load the {embed_type} message text for group {group_id}: {exc}")
         return None
@@ -377,56 +383,56 @@ PLAIN_TEXT_OPTION_FOR_TYPE: Dict[str, str] = {
 # value), ending in the embed-mode line, which always renders.
 PLAIN_CONTENT: Dict[str, Tuple[str, ...]] = {
     "drop": (
-        "{player_mention} received {item_emoji} **{item_name}** ({item_value}) from **{npc_name}**",
-        "{player_mention} received {item_emoji} **{item_name}** ({item_value})",
+        msg("{player_mention} received {item_emoji} **{item_name}** ({item_value}) from **{npc_name}**"),
+        msg("{player_mention} received {item_emoji} **{item_name}** ({item_value})"),
     ),
     "clog": (
-        "{player_mention} completed the **{completed_collection}** collection log with **{item_name}**",
-        "{player_mention} added **{item_name}** to their collection log ({slots_unlocked}/{slots_total})",
-        "{player_mention} added **{item_name}** to their collection log",
+        msg("{player_mention} completed the **{completed_collection}** collection log with **{item_name}**"),
+        msg("{player_mention} added **{item_name}** to their collection log ({slots_unlocked}/{slots_total})"),
+        msg("{player_mention} added **{item_name}** to their collection log"),
     ),
     "pb": (
-        "{player_mention} set a new personal best at **{npc_name}** ({team_size}): **{personal_best}**",
-        "{player_mention} set a new personal best at **{npc_name}**: **{personal_best}**",
+        msg("{player_mention} set a new personal best at **{npc_name}** ({team_size}): **{personal_best}**"),
+        msg("{player_mention} set a new personal best at **{npc_name}**: **{personal_best}**"),
     ),
     "ca": (
-        "{player_mention} reached the **{completed_tier}** combat achievement tier with **{task_name}**",
-        "{player_mention} completed the {task_tier} combat achievement **{task_name}**",
-        "{player_mention} completed the combat achievement **{task_name}**",
+        msg("{player_mention} reached the **{completed_tier}** combat achievement tier with **{task_name}**"),
+        msg("{player_mention} completed the {task_tier} combat achievement **{task_name}**"),
+        msg("{player_mention} completed the combat achievement **{task_name}**"),
     ),
     "pet": (
-        "{player_mention} received the pet **{pet_name}** from **{source}**",
-        "{player_mention} received the pet **{pet_name}**",
+        msg("{player_mention} received the pet **{pet_name}** from **{source}**"),
+        msg("{player_mention} received the pet **{pet_name}**"),
     ),
     "pet_dupe": (
-        "{player_mention} received a duplicate **{pet_name}** from **{source}**",
-        "{player_mention} received a duplicate **{pet_name}**",
+        msg("{player_mention} received a duplicate **{pet_name}** from **{source}**"),
+        msg("{player_mention} received a duplicate **{pet_name}**"),
     ),
     "level_up": (
-        "{player_mention} levelled up: {skills_text}",
+        msg("{player_mention} levelled up: {skills_text}"),
     ),
     "quest": (
-        "{player_mention} completed **{quest_name}**",
+        msg("{player_mention} completed **{quest_name}**"),
     ),
     "death": (
-        "{player_mention} was killed by **{killer}** in {location}",
-        "{player_mention} was killed by **{killer}**",
-        "{player_mention} died in {location}",
+        msg("{player_mention} was killed by **{killer}** in {location}"),
+        msg("{player_mention} was killed by **{killer}**"),
+        msg("{player_mention} died in {location}"),
     ),
     "diary": (
-        "{player_mention} completed the **{diary_tier} {diary_name}** diary",
-        "{player_mention} completed the **{diary_name}** diary",
+        msg("{player_mention} completed the **{diary_tier} {diary_name}** diary"),
+        msg("{player_mention} completed the **{diary_name}** diary"),
     ),
     "slayer": (
-        "{player_mention} completed a slayer task: {slayer_task_size} x **{slayer_task}**",
-        "{player_mention} completed a slayer task: **{slayer_task}**",
+        msg("{player_mention} completed a slayer task: {slayer_task_size} x **{slayer_task}**"),
+        msg("{player_mention} completed a slayer task: **{slayer_task}**"),
     ),
     "pvp_kill": (
-        "{player_mention} killed **{victim_name_plain}** in PvP for {pvp_value}",
-        "{player_mention} killed **{victim_name_plain}** in PvP",
+        msg("{player_mention} killed **{victim_name_plain}** in PvP for {pvp_value}"),
+        msg("{player_mention} killed **{victim_name_plain}** in PvP"),
     ),
     "pvp_death": (
-        "{player_mention} was killed in PvP by **{killer_name}**",
+        msg("{player_mention} was killed in PvP by **{killer_name}**"),
     ),
 }
 
@@ -489,13 +495,15 @@ def member_pings_enabled(group_id: Optional[int]) -> bool:
         return True
 
 
-def plain_content(embed_type: str, values: dict, player_mention: str) -> Optional[str]:
-    """The built-in plain-text line for this notification, rendered."""
+def plain_content(embed_type: str, values: dict, player_mention: str,
+                  locale: str = "en") -> Optional[str]:
+    """The built-in plain-text line for this notification, rendered in ``locale``."""
     from utils.format import is_missing_value
     from utils.game_emojis import with_derived_tokens
 
     values = with_derived_tokens({**(values or {}), PLAYER_MENTION: player_mention})
     for template in PLAIN_CONTENT.get(embed_type, ()):
+        template = tr_default(template, locale)
         # A candidate naming a value this notification lacks is skipped whole,
         # rather than sent with a hole in it ("was killed by ** in").
         # {item_emoji} is decoration: most items have none.
@@ -509,7 +517,7 @@ def plain_content(embed_type: str, values: dict, player_mention: str) -> Optiona
         if text:
             return neutralize_mass_mentions(text)[:CONTENT_MAX]
     if embed_type in DEFAULT_CONTENT:
-        return default_content(embed_type, player_mention)
+        return default_content(embed_type, player_mention, locale)
     return None
 
 

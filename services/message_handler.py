@@ -5,7 +5,8 @@ from interactions import ChannelType, ContextMenuContext, Extension, listen, Mes
 from interactions.api.events import MessageCreate, Component
 from db.models import Group, GroupPatreon, PlayerPet, session, Player, ItemList, PersonalBestEntry
 from db.xf.recent_submissions import create_xenforo_entry
-from services.components import info_action_row
+from services.components import build_invite_components, info_action_row
+from utils.i18n import ctx_locale, group_locale, tr
 from utils.embeds import update_boss_pb_embed
 # Removed circular import - these will be imported lazily inside functions if needed
 from utils.msg_logger import HighThroughputLogger
@@ -27,6 +28,22 @@ ignored_list = []
 last_xf_transfer = datetime.now()
 
 
+def _guild_locale(guild) -> str:
+    """The language of the group that owns ``guild`` (English when unknown)."""
+    guild_id = getattr(guild, "id", None)
+    if not guild_id:
+        return "en"
+    try:
+        group = session.query(Group.group_id).filter(Group.guild_id == str(guild_id)).first()
+        return group_locale(session, group[0]) if group else "en"
+    except Exception:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        return "en"
+
+
 class MessageHandler(Extension):
     def __init__(self, bot: interactions.Client):
         self.bot = bot
@@ -42,14 +59,16 @@ class MessageHandler(Extension):
             if valid_patreon and valid_patreon.group_id == None:
                 valid_patreon.group_id = group_id
                 group = session.query(Group).filter(Group.group_id == group_id).first()
-                await ctx.send(f"You have assigned your DropTracker Patreon subscription perks to {group.group_name}!")
+                await ctx.send(tr("You have assigned your DropTracker Patreon subscription perks to {group}!",
+                                  ctx_locale(ctx), group=group.group_name))
                 try:
                     await ctx.message.delete()
                 except Exception as e:
                     print("Couldn't delete the message:", e)
                 return
             else:
-                await ctx.send("You don't have a valid Patreon subscription, or you already have a group assigned to it.")
+                await ctx.send(tr("You don't have a valid Patreon subscription, or you already have a group assigned to it.",
+                                  ctx_locale(ctx)))
                 return
 
         if custom_id == "nitro_pick":
@@ -71,36 +90,20 @@ class MessageHandler(Extension):
                 print(f"[nitro] pick handler error: {e}")
             finally:
                 _s.close()
+            loc = ctx_locale(ctx)
             msg = (
-                f"✓ Your boost now supports **{name}**. Change it any time at "
-                f"https://www.droptracker.io/settings."
+                tr("✓ Your boost now supports **{group}**. Change it any time at "
+                   "https://www.droptracker.io/settings.", loc, group=name)
                 if name
-                else "Couldn't update your choice — you may not be in that clan anymore."
+                else tr("Couldn't update your choice — you may not be in that clan anymore.", loc)
             )
             await ctx.edit_origin(content=msg, components=[])
             return
             
     async def send_invite_page(self, message: Message):
         channel = await self.bot.fetch_channel(message.channel.id)
-        invite_components = [
-            ContainerComponent(
-                SeparatorComponent(divider=True),
-                SectionComponent(
-                    components=[
-                        TextDisplayComponent(
-                            content="## Invite me to your Discord Server",
-                        ),
-                    ],
-                    accessory=Button(
-                        label="Invite the DropTracker.io Bot",
-                        style=ButtonStyle.LINK,
-                        url="https://discord.com/oauth2/authorize?client_id=1172933457010245762&permissions=8&scope=bot"
-                    )
-                ),
-                SeparatorComponent(divider=True),
-            )
-        ]
-        components = invite_components
+        # Public in the channel: the language of the guild's group, else English.
+        components = build_invite_components(_guild_locale(getattr(message, "guild", None)))
         await channel.send(components=components)
 
 
@@ -213,7 +216,7 @@ class MessageHandler(Extension):
                     )
                 ),
                 SeparatorComponent(divider=True),
-                info_action_row(),
+                info_action_row(_guild_locale(getattr(message, "guild", None))),
                 SeparatorComponent(divider=True)
             ),
             

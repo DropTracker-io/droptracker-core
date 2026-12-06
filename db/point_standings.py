@@ -35,6 +35,7 @@ from typing import Iterable, Optional, Sequence
 
 from sqlalchemy import bindparam, text
 
+from utils.i18n import msg, tr
 from utils.rsn import rsn_contains
 
 #: Group behavior key (``group_configurations``), written by the points settings
@@ -233,6 +234,19 @@ def page_of(standings: Sequence[Standing], target: Standing, limit: int) -> int:
 # --------------------------------------------------------------------------- #
 # Pure: leaderboard windows
 # --------------------------------------------------------------------------- #
+class PeriodError(ValueError):
+    """A malformed period partition. ``str(e)`` is English; ``e.text(loc)``
+    is the same message in the reader's language."""
+
+    def __init__(self, english: str, **vars):
+        self.english = english
+        self.vars = vars
+        super().__init__(tr(english, "en", **vars))
+
+    def text(self, loc: str = "en") -> str:
+        return tr(self.english, loc, **self.vars)
+
+
 def resolve_period(period: Optional[str], now: Optional[datetime] = None) -> tuple:
     """A period token -> ``(token, start, end)``; ``end`` is exclusive and
     ``(None, None)`` bounds mean all-time.
@@ -260,7 +274,7 @@ def resolve_period(period: Optional[str], now: Optional[datetime] = None) -> tup
             try:
                 day = datetime.strptime(period, "%Y%m%d")
             except Exception:
-                raise ValueError(f"Unrecognized day partition '{period}'.")
+                raise PeriodError(msg("Unrecognized day partition '{period}'."), period=period)
         return day.strftime("%Y%m%d"), day, day + timedelta(days=1)
 
     if period == "week" or (len(period) == 7 and period[4] == "w"):
@@ -270,7 +284,7 @@ def resolve_period(period: Optional[str], now: Optional[datetime] = None) -> tup
             try:
                 monday = datetime.fromisocalendar(int(period[:4]), int(period[5:]), 1)
             except Exception:
-                raise ValueError(f"Unrecognized week partition '{period}'.")
+                raise PeriodError(msg("Unrecognized week partition '{period}'."), period=period)
         iso = monday.isocalendar()
         return f"{iso[0]}W{iso[1]:02d}", monday, monday + timedelta(days=7)
 

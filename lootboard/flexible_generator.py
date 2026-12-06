@@ -33,13 +33,14 @@ from utils.wiseoldman import fetch_group_members
 from db.ops import DatabaseOperations, associate_player_ids
 
 from utils.format import format_number
+from utils.i18n import group_locale, tr, tr_plural
 from utils.dynamic_handling import get_value_color, get_dynamic_color, get_coin_image_id
 
 # Import existing generator functions for reuse
 from lootboard.generator import (
     load_background_image, draw_headers, draw_drops_on_image, 
     draw_recent_drops, draw_leaderboard, center_image, 
-    load_image_from_id, save_image, get_db_session
+    load_image_from_id, save_image, get_db_session, MONTH_NAMES
 )
 
 redis_client = RedisClient()
@@ -460,17 +461,19 @@ class FlexibleBoardGenerator:
         bg_img = await draw_drops_on_image(bg_img, draw, board_data.group_items, group_id, 
                                          dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
         
+        board_loc = group_locale(session, group_id)  # the whole server reads the board
+
         # Create custom partition string for header
-        partition_display = self._create_partition_display_string(board_filter, partitions)
+        partition_display = self._create_partition_display_string(board_filter, partitions, board_loc)
         
         bg_img = await draw_headers(group_id, board_data.total_loot, bg_img, draw, partition_display,
-                                  dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
+                                  dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)
         
         bg_img = await draw_recent_drops(bg_img, draw, board_data.recent_drops, min_value=minimum_value,
                                        dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
         
         bg_img = await draw_leaderboard(bg_img, draw, board_data.player_totals,
-                                      dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
+                                      dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)
         
         # Save the image with descriptive filename
         filename = self._generate_filename(board_filter, partitions)
@@ -486,27 +489,28 @@ class FlexibleBoardGenerator:
         print(f"Saved flexible board to: {save_path}")
         return save_path
     
-    def _create_partition_display_string(self, board_filter: BoardFilter, partitions: List[str]) -> str:
-        """Create a human-readable display string for the partition(s)"""
+    def _create_partition_display_string(self, board_filter: BoardFilter, partitions: List[str],
+                                         loc: str = "en") -> str:
+        """Create a human-readable display string for the partition(s), in the board's language"""
         if board_filter.start_time and board_filter.end_time:
             start_str = board_filter.start_time.strftime('%Y-%m-%d %H:%M')
             end_str = board_filter.end_time.strftime('%Y-%m-%d %H:%M')
-            return f"{start_str} to {end_str}"
+            return tr("{start} to {end}", loc, start=start_str, end=end_str)
         elif len(partitions) == 1:
             partition = partitions[0]
             if partition == "all":
-                return "All Time"
+                return tr("All Time", loc)
             elif len(partition) == 6:  # YYYYMM
                 year = int(partition[:4])
                 month = int(partition[4:6])
-                return f"{calendar.month_name[month]} {year}"
+                return tr("{month} {year}", loc, month=tr(MONTH_NAMES[month - 1], loc), year=year)
             elif len(partition) == 8:  # YYYYMMDD
                 year = int(partition[:4])
                 month = int(partition[4:6])
                 day = int(partition[6:8])
-                return f"{calendar.month_name[month]} {day}, {year}"
+                return tr("{month} {day}, {year}", loc, month=tr(MONTH_NAMES[month - 1], loc), day=day, year=year)
         else:
-            return f"Multiple Periods ({len(partitions)} partitions)"
+            return tr_plural(len(partitions), "Multiple Periods ({count} partition)", "Multiple Periods ({count} partitions)", loc)
     
     def _generate_filename(self, board_filter: BoardFilter, partitions: List[str]) -> str:
         """Generate a descriptive filename for the board"""

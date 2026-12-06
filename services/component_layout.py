@@ -1260,10 +1260,38 @@ DEFAULT_LAYOUTS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def default_layout(notification_type: str) -> Optional[Dict[str, Any]]:
+def default_layout(notification_type: str, locale: Optional[str] = "en") -> Optional[Dict[str, Any]]:
+    """The built-in starting layout for a type, worded in ``locale``.
+
+    Only this code default is translated (each text block whole, placeholders
+    kept, via ``tr_default``); a group's own saved layout is never touched.
+    ``scripts/i18n_snapshot_component_layouts.py`` lists these texts for the
+    translation checker.
+    """
     layout = DEFAULT_LAYOUTS.get(notification_type)
     # Copied so a caller editing the result cannot mutate the default.
-    return _deep_copy(layout) if layout else None
+    return localize_default_layout(_deep_copy(layout), locale) if layout else None
+
+
+def localize_default_layout(layout: Dict[str, Any], locale: Optional[str]) -> Dict[str, Any]:
+    """Translate a DEFAULT layout's text blocks and button labels in place.
+
+    Never call this on a group's own layout: their wording is theirs.
+    """
+    if not locale or str(locale).lower().startswith("en") or not isinstance(layout, dict):
+        return layout
+    from utils.i18n import tr_default
+
+    for block in layout.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        for key in ("content", "title", "line", "bracket", "empty"):
+            if isinstance(block.get(key), str):
+                block[key] = tr_default(block[key], locale)
+        for button in block.get("buttons") or []:
+            if isinstance(button, dict) and isinstance(button.get("label"), str):
+                button["label"] = tr_default(button["label"], locale)
+    return layout
 
 
 def _deep_copy(value):

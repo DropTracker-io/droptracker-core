@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import re
 
+from utils.i18n import msg, tr
+
 # Discord-facing type key -> intake /manual-submit submission_type.
 # Mirrors _TYPE_MAP in web_api/routes/submissions.py.
 SUBMISSION_TYPES = {
@@ -30,12 +32,14 @@ CA_TIERS = ("easy", "medium", "hard", "elite", "master", "grandmaster")
 # Per-policy phrasing for the pre-submit heads-up, matching the website's
 # _POLICY_NOTICE (web_api/routes/submissions.py) so users read the same
 # warning on both surfaces.
+# Whole sentences ({group} is the group's name) so each reads naturally once
+# translated; show them with ``tr(POLICY_NOTICE[policy], loc, group=...)``.
 POLICY_NOTICE = {
-    "block": "won't be counted (manual submissions are disabled)",
-    "authorized_only": "won't be counted (only authorized members' manual submissions count)",
-    "confirm": "will be held for a group admin to approve",
+    "block": msg("**{group}**: this submission won't be counted (manual submissions are disabled)."),
+    "authorized_only": msg("**{group}**: this submission won't be counted (only authorized members' manual submissions count)."),
+    "confirm": msg("**{group}**: this submission will be held for a group admin to approve."),
 }
-POLICY_NOTICE_FALLBACK = "will be reviewed by the group"
+POLICY_NOTICE_FALLBACK = msg("**{group}**: this submission will be reviewed by the group.")
 
 _KILL_TIME_RE = re.compile(r"^\d+(:\d{1,2}){0,2}(\.\d{1,3})?$")
 
@@ -84,7 +88,7 @@ def _rsn_key(name: str) -> str:
     return " ".join(str(name or "").replace("_", " ").replace("-", " ").split()).lower()
 
 
-def parse_split_players(raw: str | None, receiver_name: str) -> list[str]:
+def parse_split_players(raw: str | None, receiver_name: str, loc: str = "en") -> list[str]:
     """Parse the ``/submit drop`` ``split_with`` option into RSNs.
 
     Discord options can't be lists, so the others in the split arrive as one
@@ -106,18 +110,18 @@ def parse_split_players(raw: str | None, receiver_name: str) -> list[str]:
         if not name:
             continue
         if len(name) > MAX_RSN_LENGTH:
-            raise ValueError(f"“{name}” isn't a valid RuneScape name (max 12 characters).")
+            raise ValueError(tr("“{name}” isn't a valid RuneScape name (max 12 characters).", loc, name=name))
         key = _rsn_key(name)
         if key == receiver_key or key in seen:
             continue
         seen.add(key)
         others.append(name)
     if len(others) + 1 > MAX_SPLIT_SIZE:
-        raise ValueError(f"A split can involve at most {MAX_SPLIT_SIZE} players.")
+        raise ValueError(tr("A split can involve at most {max} players.", loc, max=MAX_SPLIT_SIZE))
     return others
 
 
-def resolve_split_size(split_size: int | None, others: list[str]) -> int | None:
+def resolve_split_size(split_size: int | None, others: list[str], loc: str = "en") -> int | None:
     """Total people in the split, receiver included — or None for no split.
 
     With no explicit size, the party is exactly the people named. An explicit
@@ -130,12 +134,13 @@ def resolve_split_size(split_size: int | None, others: list[str]) -> int | None:
         return named + 1 if named else None
     size = int(split_size)
     if size < 2 or size > MAX_SPLIT_SIZE:
-        raise ValueError(f"A split has to be between 2 and {MAX_SPLIT_SIZE} players.")
+        raise ValueError(tr("A split has to be between 2 and {max} players.", loc, max=MAX_SPLIT_SIZE))
     if size < named + 1:
-        raise ValueError(
-            f"You listed {named} other player(s), so the split is at least "
-            f"{named + 1} ways — but you entered {size}."
-        )
+        raise ValueError(tr(
+            "You listed {named} other player(s), so the split is at least "
+            "{ways} ways — but you entered {size}.",
+            loc, named=named, ways=named + 1, size=size,
+        ))
     return size
 
 
@@ -156,6 +161,7 @@ def build_manual_payload(
     split_size: int | None = None,
     raid_solo: bool = False,
     vestige_confirmed: bool = False,
+    loc: str = "en",
 ) -> dict:
     """Build the intake ``/manual-submit`` payload for one submission.
 
@@ -173,7 +179,7 @@ def build_manual_payload(
     }
     if sub_type == "drop":
         if not item_name or not npc_name:
-            raise ValueError("A drop needs both an item and the NPC it came from.")
+            raise ValueError(tr("A drop needs both an item and the NPC it came from.", loc))
         payload["item_name"] = item_name
         payload["npc_name"] = npc_name
         payload["quantity"] = max(1, int(quantity or 1))
@@ -183,8 +189,8 @@ def build_manual_payload(
         # Split GP tracking: who else was in on it, and how many ways it went.
         # The two are independent — a size larger than the names is exactly how
         # a share taken by someone untracked gets counted.
-        others = parse_split_players(split_with, player_name)
-        resolved_size = resolve_split_size(split_size, others)
+        others = parse_split_players(split_with, player_name, loc)
+        resolved_size = resolve_split_size(split_size, others, loc)
         if others:
             payload["players_included"] = others
         if resolved_size:
@@ -194,7 +200,7 @@ def build_manual_payload(
 
         problem = raid_party_problem(
             npc_name, players_included=others, split_size=resolved_size,
-            raid_solo=bool(raid_solo),
+            raid_solo=bool(raid_solo), loc=loc,
         )
         if problem:
             raise ValueError(problem)
@@ -203,14 +209,14 @@ def build_manual_payload(
         # A Gold ring is submitted as a ring, not its vestige (bug #262).
         from data.submissions.manual_policy import vestige_confirm_problem
 
-        problem = vestige_confirm_problem(item_name, bool(vestige_confirmed))
+        problem = vestige_confirm_problem(item_name, bool(vestige_confirmed), loc)
         if problem:
-            raise ValueError(problem + " (set the `vestige_itself` option to True.)")
+            raise ValueError(tr("{problem} (set the `vestige_itself` option to True.)", loc, problem=problem))
         if vestige_confirmed:
             payload["vestige_confirmed"] = True
     elif sub_type == "clog":
         if not item_name:
-            raise ValueError("A collection log entry needs the item.")
+            raise ValueError(tr("A collection log entry needs the item.", loc))
         payload["item_name"] = item_name
         if npc_name:
             payload["source"] = npc_name
@@ -218,21 +224,21 @@ def build_manual_payload(
             payload["kc"] = int(kc)
     elif sub_type == "pb":
         if not npc_name:
-            raise ValueError("A personal best needs the boss.")
+            raise ValueError(tr("A personal best needs the boss.", loc))
         if not time_ms or time_ms <= 0:
-            raise ValueError("A personal best needs the kill time.")
+            raise ValueError(tr("A personal best needs the kill time.", loc))
         payload["boss_name"] = npc_name
         payload["time_ms"] = int(time_ms)
         if team_size is not None and team_size >= 1:
             payload["team_size"] = int(team_size)
     elif sub_type == "ca":
         if not task or not tier:
-            raise ValueError("A combat achievement needs the task and its tier.")
+            raise ValueError(tr("A combat achievement needs the task and its tier.", loc))
         payload["task"] = task.strip()
         payload["tier"] = tier.strip().lower()
     elif sub_type == "pet":
         if not item_name:
-            raise ValueError("A pet submission needs the pet.")
+            raise ValueError(tr("A pet submission needs the pet.", loc))
         payload["pet_name"] = item_name
         if npc_name:
             payload["source"] = npc_name
@@ -263,42 +269,60 @@ def payload_to_form(payload: dict) -> dict:
     return {k: encode(v) for k, v in payload.items() if v is not None}
 
 
-def summarize_submission(sub_type: str, payload: dict) -> str:
+def summarize_submission(sub_type: str, payload: dict, loc: str = "en") -> str:
     """One-line human summary of what was submitted, for the confirmation
     embed (e.g. "3x Dragon claws from Chambers of Xeric")."""
     if sub_type == "drop":
         qty = int(payload.get("quantity") or 1)
-        prefix = f"{qty}x " if qty > 1 else ""
-        base = f"{prefix}**{payload['item_name']}** from **{payload['npc_name']}**"
+        item, npc = payload["item_name"], payload["npc_name"]
+        if qty > 1:
+            base = tr("{qty}x **{item}** from **{npc}**", loc, qty=qty, item=item, npc=npc)
+        else:
+            base = tr("**{item}** from **{npc}**", loc, item=item, npc=npc)
         size = payload.get("split_size")
         if size and int(size) > 1:
             named = payload.get("players_included") or []
             # Spell out any share that went to someone we can't name, so the
             # submitter can see their cut was divided by the whole party.
             unnamed = int(size) - len(named) - 1
-            with_who = ", ".join(f"**{n}**" for n in named) if named else ""
-            extra = (f"{' + ' if with_who else ''}{unnamed} unnamed" if unnamed > 0 else "")
-            who = f" with {with_who}{extra}" if (with_who or extra) else ""
-            base += f" — split **{size} ways**{who}"
+            names = ", ".join(f"**{n}**" for n in named)
+            if named and unnamed > 0:
+                base = tr("{base} — split **{size} ways** with {names} + {unnamed} unnamed",
+                          loc, base=base, size=size, names=names, unnamed=unnamed)
+            elif named:
+                base = tr("{base} — split **{size} ways** with {names}",
+                          loc, base=base, size=size, names=names)
+            elif unnamed > 0:
+                base = tr("{base} — split **{size} ways** with {unnamed} unnamed",
+                          loc, base=base, size=size, unnamed=unnamed)
+            else:
+                base = tr("{base} — split **{size} ways**", loc, base=base, size=size)
         return base
     if sub_type == "clog":
         src = payload.get("source")
-        base = f"**{payload['item_name']}** (collection log)"
-        return f"{base} from **{src}**" if src else base
+        if src:
+            return tr("**{item}** (collection log) from **{source}**", loc,
+                      item=payload["item_name"], source=src)
+        return tr("**{item}** (collection log)", loc, item=payload["item_name"])
     if sub_type == "pb":
         team = payload.get("team_size")
-        suffix = f" (team of {team})" if team and int(team) > 1 else ""
-        return f"**{format_ms(int(payload['time_ms']))}** at **{payload['boss_name']}**{suffix}"
+        time_ = format_ms(int(payload["time_ms"]))
+        if team and int(team) > 1:
+            return tr("**{time}** at **{boss}** (team of {team})", loc,
+                      time=time_, boss=payload["boss_name"], team=team)
+        return tr("**{time}** at **{boss}**", loc, time=time_, boss=payload["boss_name"])
     if sub_type == "ca":
-        return f"**{payload['task']}** ({str(payload['tier']).capitalize()} combat achievement)"
+        return tr("**{task}** ({tier} combat achievement)", loc,
+                  task=payload["task"], tier=str(payload["tier"]).capitalize())
     if sub_type == "pet":
         src = payload.get("source")
-        base = f"**{payload['pet_name']}** (pet)"
-        return f"{base} from **{src}**" if src else base
-    return "your submission"
+        if src:
+            return tr("**{pet}** (pet) from **{source}**", loc, pet=payload["pet_name"], source=src)
+        return tr("**{pet}** (pet)", loc, pet=payload["pet_name"])
+    return tr("your submission", loc)
 
 
-def resolve_pet_input(raw, source=None, *, recorded=(), exact_item=None):
+def resolve_pet_input(raw, source=None, *, recorded=(), exact_item=None, loc="en"):
     """``(pet_name, error, candidates)`` for the pet a member typed.
 
     ``pet_name`` is the canonical spelling when the input points at one pet
@@ -318,17 +342,17 @@ def resolve_pet_input(raw, source=None, *, recorded=(), exact_item=None):
         known = exact_item(raw) if exact_item and raw else None
         if known:
             return known, None, ()
-        return None, (
-            f"We don't know a pet called \"{raw}\". Use its in-game name, "
-            "like Smol heredit or Pet chaos elemental."
+        return None, tr(
+            "We don't know a pet called \"{raw}\". Use its in-game name, "
+            "like Smol heredit or Pet chaos elemental.", loc, raw=raw,
         ), ()
     if len(candidates) == 1:
-        return None, f"Did you mean {candidates[0]}?", candidates
+        return None, tr("Did you mean {pet}?", loc, pet=candidates[0]), candidates
     if len(candidates) <= 5:
-        listed = ", ".join(candidates[:-1]) + f" or {candidates[-1]}"
-        return None, f"Which pet did you mean? \"{raw}\" could be {listed}.", candidates
+        return None, tr("Which pet did you mean? \"{raw}\" could be {listed} or {last}.", loc,
+                        raw=raw, listed=", ".join(candidates[:-1]), last=candidates[-1]), candidates
     shown = ", ".join(candidates[:8]) + (", ..." if len(candidates) > 8 else "")
-    return None, (
-        f"\"{raw}\" matches several pets ({shown}). "
-        "Use the pet's full name, or say where it came from."
+    return None, tr(
+        "\"{raw}\" matches several pets ({shown}). "
+        "Use the pet's full name, or say where it came from.", loc, raw=raw, shown=shown,
     ), candidates

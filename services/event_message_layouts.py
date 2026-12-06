@@ -39,10 +39,13 @@ lazy-imported inside the functions that need them.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 from typing import Optional
+
+from utils.i18n import tr, tr_default
 
 # Gold / silver / bronze — kept in sync with event_notifications._MEDALS
 # (defined locally so this module stays stdlib-only at import time for the
@@ -101,7 +104,7 @@ def text_progress_bar(current, target, width: int = 10) -> str:
     return "▰" * filled + "▱" * (width - filled)
 
 
-def standings_lines(standings, limit: int) -> str:
+def standings_lines(standings, limit: int, loc: str = "en") -> str:
     """Medal list for a standings block — shared by every layout that shows
     scores (same shape event_embed_spec used, kept here so both paths agree).
     An entry's ``score_text`` (competition standings: "2.48M XP" / "312 KC" /
@@ -109,9 +112,10 @@ def standings_lines(standings, limit: int) -> str:
     lines = []
     for i, team in enumerate((standings or [])[:limit]):
         medal = _MEDALS[i] if i < len(_MEDALS) else f"`#{i + 1}`"
-        score = team.get("score_text") or f"{int(team.get('score') or 0)} pts"
+        score = team.get("score_text") or tr("{points} pts", loc,
+                                             points=int(team.get('score') or 0))
         lines.append(f"{medal} **{team.get('name')}** — `{score}`")
-    return "\n".join(lines) if lines else "No teams yet."
+    return "\n".join(lines) if lines else tr("No teams yet.", loc)
 
 
 # --------------------------------------------------------------------------- #
@@ -1243,7 +1247,31 @@ def _parse_layout_row(row) -> Optional[dict]:
     return layout
 
 
-def load_layout(session, group_id, message_type: str, event_id=None) -> dict:
+def localize_layout(layout: dict, loc: Optional[str]) -> dict:
+    """A copy of a DEFAULT layout (code default or the template group's own
+    row) with its words in ``loc``: every text/section content, standings
+    title and button label goes through ``tr_default`` by its exact English,
+    before token substitution (so ``{tokens}`` survive). Never call this on a
+    group's own layout — custom text goes out exactly as written. The texts
+    are listed in ``locales/default_texts/bot-events.json``
+    (``scripts/i18n_snapshot_event_layouts.py`` regenerates it)."""
+    if not layout or not loc or loc == "en":
+        return layout
+    out = copy.deepcopy(layout)
+    for block in out.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        for key in ("content", "title"):
+            if isinstance(block.get(key), str):
+                block[key] = tr_default(block[key], loc)
+        for btn in block.get("buttons") or []:
+            if isinstance(btn, dict) and isinstance(btn.get("label"), str):
+                btn["label"] = tr_default(btn["label"], loc)
+    return out
+
+
+def load_layout(session, group_id, message_type: str, event_id=None,
+                locale: Optional[str] = None) -> dict:
     """The effective layout for one (group, message type[, event]).
 
     Resolution (web66a): the event's own override row -> the group's row ->
@@ -1254,12 +1282,17 @@ def load_layout(session, group_id, message_type: str, event_id=None) -> dict:
     reverts every event to the system defaults. Per-event overrides live
     under the event's host group — template group 1 for global events, whose
     overrides need no entitlement (superadmin-authored). Corrupt rows fall
-    through rather than break sends."""
+    through rather than break sends.
+
+    ``locale`` (the reader's language) translates the result only when it is a
+    default — the template group's own row or the code default; a group's or
+    an event's own layout is returned as written. Omitted (the web editor),
+    nothing is translated."""
     from db.models import EventMessageLayout
 
     default = DEFAULT_LAYOUTS.get(message_type) or {"blocks": []}
     if session is None:
-        return default
+        return localize_layout(default, locale)
 
     entitled = False
     if group_id and group_id != TEMPLATE_GROUP_ID:
@@ -1283,15 +1316,18 @@ def load_layout(session, group_id, message_type: str, event_id=None) -> dict:
             .all()
         )
     except Exception:
-        return default
+        return localize_layout(default, locale)
     by_key = {(r.group_id, getattr(r, "event_id", 0) or 0): r for r in rows}
     for key in candidates:
         row = by_key.get(key)
         if row is not None:
             layout = _parse_layout_row(row)
             if layout is not None:
+                # Only the template group's default row is a system default.
+                if key == (TEMPLATE_GROUP_ID, 0):
+                    return localize_layout(layout, locale)
                 return layout
-    return default
+    return localize_layout(default, locale)
 
 
 # --------------------------------------------------------------------------- #
@@ -1316,7 +1352,7 @@ def _substitute(text: str, context: dict) -> str:
 
 def render_message_spec(
     layout: dict, context: dict, standings=None, deep_link: bool = True,
-    launch_link: bool = False, footer: Optional[str] = None,
+    launch_link: bool = False, footer: Optional[str] = None, loc: str = "en",
 ) -> dict:
     """Resolve one layout against its context into primitive blocks —
     pure data in, pure data out (the unit-testable half of rendering).
@@ -1368,7 +1404,7 @@ def render_message_spec(
             except (TypeError, ValueError):
                 limit = 10
             title = _substitute(block.get("title") or "", context)
-            body = standings_lines(standings, limit)
+            body = standings_lines(standings, limit, loc)
             blocks.append({"type": "text", "content": f"{title}\n{body}" if title else body})
         elif kind == "buttons":
             buttons = []
@@ -1499,14 +1535,22 @@ def render_event_components(
     allow_launch: bool = True,
     image_ref: Optional[str] = None,
     event_id=None,
+    locale: Optional[str] = None,
 ) -> list:
     """One-stop: load the effective layout, resolve it, build components.
 
     ``allow_launch`` False (the destination is a thread/announcement channel,
     where Discord refuses LAUNCH_ACTIVITY) renders launch buttons as Activity
     Link URL buttons — a client-side launch that works from those channels.
-    ``image_ref`` is passed straight through to :func:`build_components`."""
+    ``image_ref`` is passed straight through to :func:`build_components`.
+    ``locale`` defaults to ``group_id``'s language (the post is read by the
+    whole server); only default layouts are translated (:func:`load_layout`)."""
     from services.event_notifications import event_footer_line
+
+    if locale is None:
+        from utils.i18n import group_locale
+
+        locale = group_locale(session, group_id)
 
     # Board-game victory gets its own layout — the turn layout is a static
     # token template with no conditional branch, so a winning roll would
@@ -1518,18 +1562,21 @@ def render_event_components(
     if message_type == "event_signup_prompt" and context.get("signups_closed"):
         message_type = "event_signup_closed"
     layout = load_layout(session, group_id, message_type,
-                         event_id=event_id or (context or {}).get("event_id"))
+                         event_id=event_id or (context or {}).get("event_id"),
+                         locale=locale)
     enabled = deeplink_enabled()
     footer = event_footer_line(
         context.get("event_name"),
         context.get("starts_at_unix"),
         context.get("ends_at_unix"),
+        loc=locale,
     )
     spec = render_message_spec(
         layout, context, standings=standings,
         deep_link=enabled and allow_launch,
         launch_link=enabled and not allow_launch,
         footer=footer,
+        loc=locale,
     )
     return build_components(spec, ping_text=ping_text, extra_rows=extra_rows, image_ref=image_ref)
 
@@ -1537,17 +1584,24 @@ def render_event_components(
 # --------------------------------------------------------------------------- #
 # Context building (queue payload -> flat {token: value})
 # --------------------------------------------------------------------------- #
-def notification_context(notification_type: str, data: dict) -> dict:
+def notification_context(notification_type: str, data: dict,
+                         locale: Optional[str] = None) -> dict:
     """Flatten one (enriched) notification_queue payload into the token dict
     the layouts substitute from. Values that are None/empty/zero are omitted
-    so their lines drop out of the rendered message."""
+    so their lines drop out of the rendered message.
+
+    ``locale`` is the language of the post (the group's — see
+    :func:`render_event_components`); the lines composed here are worded in
+    it. Falls back to a ``locale`` key on the payload, then English."""
     from services.event_notifications import (
-        BOARD_TURN_LINE_KEYS, _completion_item_redundant, _fmt_minutes_left, _fmt_ts,
+        BOARD_TURN_LINE_KEYS, SIGNUP_INSTRUCTIONS, SIGNUP_INSTRUCTIONS_DEFAULT,
+        _completion_item_redundant, _fmt_minutes_left, _fmt_ts,
         _received_item_text, _remaining_text, event_url, fmt_pts, format_gp,
         line_bonus_summary, sweep_contributor_lines,
     )
 
     data = data or {}
+    loc = locale or data.get("locale") or "en"
     context = {}
 
     def put(key, value):
@@ -1572,13 +1626,14 @@ def notification_context(notification_type: str, data: dict) -> dict:
     if notification_type == "event_line":
         # Always resolvable (falls back to "completed a full line" on legacy
         # payloads without line identity) so the title line never drops.
-        context["line_summary"] = line_bonus_summary(data)
+        context["line_summary"] = line_bonus_summary(data, loc)
     if notification_type == "event_lead_change" and data.get("received_item"):
         # Loot Sweep: name the drop (+ points) that took the lead.
         pts = data.get("points")
         context["lead_via_line"] = (
-            f"-# with **{data['received_item']}**"
-            + (f" (`+{fmt_pts(pts)} pts`)" if pts else ""))
+            tr("-# with **{item}** (`+{points} pts`)", loc,
+               item=data['received_item'], points=fmt_pts(pts)) if pts
+            else tr("-# with **{item}**", loc, item=data['received_item']))
     put("starts_at", _fmt_ts(data.get("starts_at")))
     put("ends_at", _fmt_ts(data.get("ends_at")))
     # Recurring schedules (web82a) — window lifecycle posts + the started
@@ -1632,28 +1687,28 @@ def notification_context(notification_type: str, data: dict) -> dict:
     # essentially named after this one item (the title already says it). Same
     # text as the legacy embed's "Received" field so both renderers agree.
     if not _completion_item_redundant(data):
-        put("received_line", _received_item_text(data))
+        put("received_line", _received_item_text(data, loc))
     # Progress posts (suggestion #267): what the tile still needs.
-    put("remaining_line", _remaining_text(data))
+    put("remaining_line", _remaining_text(data, loc))
 
     # Pending review: what the submission matched on (suggestion #229).
     if data.get("matched_target"):
-        put("counted_line", f"**Counted** {data['matched_target']}")
+        put("counted_line", tr("**Counted** {target}", loc, target=data['matched_target']))
     elif data.get("source_type") == "claim" and data.get("note"):
         # A player's claim on a manual task (ticket #551) matched nothing;
         # the stored default layout has no note token, so their words ride
         # on this line instead.
-        put("counted_line", f"**Note** {data['note']}")
+        put("counted_line", tr("**Note** {note}", loc, note=data['note']))
 
     # Manual awards: the organizer's reason for granting credit (enqueued
     # only when one was written) — same text as the legacy embed's "Note".
     if data.get("note"):
-        put("note_line", f"-# Note: {data['note']}")
+        put("note_line", tr("-# Note: {note}", loc, note=data['note']))
 
     # Bingo cells — labels are the readable "tile" identity; fall back to the
     # raw index for callers that only have that (legacy queued rows).
     cell = data.get("cell_label") or (
-        f"Cell {data.get('cell_idx')}" if data.get("cell_idx") is not None else None)
+        tr("Cell {n}", loc, n=data.get('cell_idx')) if data.get("cell_idx") is not None else None)
     put("cell_label", cell)
     cell_labels = data.get("cell_labels") or []
     cells = data.get("cell_idxs") or []
@@ -1668,17 +1723,20 @@ def notification_context(notification_type: str, data: dict) -> dict:
     # (event_completion only; see services.event_engine._task_contributors).
     contributors = data.get("contributors") or []
     # point_collection ledgers count points, not items — label the quantities.
-    contrib_unit = " pts" if data.get("points_based") else ""
+    points_based = bool(data.get("points_based"))
 
     def _contrib(c):
-        line = (f"**{c.get('player_name') or 'Unknown'}** "
-                f"`{format_gp(c.get('quantity') or 0)}{contrib_unit}`")
+        qty = format_gp(c.get('quantity') or 0)
+        amount = tr("{points} pts", loc, points=qty) if points_based else qty
+        line = f"**{c.get('player_name') or tr('Unknown', loc)}** `{amount}`"
         # Contribution-share points (task points × net share, floats) —
         # see services.event_engine._award_contribution_points.
         share = c.get("points_share")
         if share:
-            line += f" (+{share:g} pts)"
+            line += " " + tr("(+{points} pts)", loc, points=f"{share:g}")
         return line
+
+    contributors_header = tr("**Contributors**", loc)
 
     if contributors:
         # Raw comma-joined list, kept for custom layouts that reference it.
@@ -1690,17 +1748,19 @@ def notification_context(notification_type: str, data: dict) -> dict:
     # compact comma list so the message doesn't turn into a wall of rows.
     if len(contributors) == 1:
         put("completed_by_line",
-            f"**Completed by** `{contributors[0].get('player_name') or 'Unknown'}`")
+            tr("**Completed by** `{player}`", loc,
+               player=contributors[0].get('player_name') or tr('Unknown', loc)))
     elif 1 < len(contributors) <= 5:
         medals = ("\U0001F947", "\U0001F948", "\U0001F949")  # 🥇 🥈 🥉
         rows = [f"{medals[i] if i < len(medals) else '•'} {_contrib(c)}"
                 for i, c in enumerate(contributors)]
-        put("contributors_block", "**Contributors**\n" + "\n".join(rows))
+        put("contributors_block", contributors_header + "\n" + "\n".join(rows))
     elif len(contributors) > 5:
         put("contributors_block",
-            "**Contributors**\n" + ", ".join(_contrib(c) for c in contributors))
+            contributors_header + "\n" + ", ".join(_contrib(c) for c in contributors))
     elif data.get("player_name"):
-        put("completed_by_line", f"**Completed by** `{data['player_name']}`")
+        put("completed_by_line", tr("**Completed by** `{player}`", loc,
+                                    player=data['player_name']))
 
     # Team standing block. A bingo completion summarizes the team's board
     # (total tiles / total points / position); every other kind keeps the
@@ -1713,15 +1773,16 @@ def notification_context(notification_type: str, data: dict) -> dict:
     elif tiles is not None or rank is not None:
         parts = []
         if tiles is not None:
-            parts.append(f"**Total tiles completed** `{int(tiles)}`")
+            parts.append(tr("**Total tiles completed** `{count}`", loc, count=int(tiles)))
         if score is not None:
-            parts.append(f"**Total points earned** `{int(score)} pts`")
+            parts.append(tr("**Total points earned** `{points} pts`", loc, points=int(score)))
         if rank and tcount:
-            parts.append(f"**Team position** #{int(rank)}/{int(tcount)} teams")
+            parts.append(tr("**Team position** #{rank}/{count} teams", loc,
+                            rank=int(rank), count=int(tcount)))
         if parts:
             context["bingo_stats"] = "\n".join(parts)
     elif score is not None:
-        context["team_total_line"] = f"**Team total** `{int(score)} pts`"
+        context["team_total_line"] = tr("**Team total** `{points} pts`", loc, points=int(score))
 
     # Board game (web44a/web53a): dice + movement + wallet tokens for the
     # event_board_turn / event_board_roll_prompt layouts. Explicit context
@@ -1747,8 +1808,8 @@ def notification_context(notification_type: str, data: dict) -> dict:
     put("action_line", data.get("action_line"))
     put("action_detail_line", data.get("action_detail_line"))
     put("action_title", data.get("action_title") or (
-        "\U0001F6E1\ufe0f Attack blocked!" if data.get("absorbed")
-        else "\u2694\ufe0f Board skirmish"))
+        "\U0001F6E1\ufe0f " + tr("Attack blocked!", loc) if data.get("absorbed")
+        else "\u2694\ufe0f " + tr("Board skirmish", loc)))
     put("item_name", data.get("item_name"))
     put("target_team_name", data.get("target_team_name"))
     # Conquest (web120a): every line is pre-composed at enqueue
@@ -1760,45 +1821,42 @@ def notification_context(notification_type: str, data: dict) -> dict:
     if notification_type == "event_board_turn":
         team = (data.get("team_name")
                 or (f"Team {data.get('team_id')}" if data.get("team_id") else None)
-                or "A team")
+                or tr("A team", loc))
         jump = data.get("jump") if isinstance(data.get("jump"), dict) else {}
         if dice:
-            headline = f"\U0001F3B2 {team} rolled `{context['dice_str']}`"
+            headline = "\U0001F3B2 " + tr("{team} rolled `{dice}`", loc, team=team,
+                                          dice=context['dice_str'])
         elif data.get("won"):
-            headline = f"\U0001F3C6 {team} reached the finish!"
+            headline = "\U0001F3C6 " + tr("{team} reached the finish!", loc, team=team)
         elif data.get("stalled"):
-            headline = f"\U0001F6A7 {team} lost a turn"
+            headline = "\U0001F6A7 " + tr("{team} lost a turn", loc, team=team)
         elif jump.get("kind") == "ladder":
-            headline = f"\U0001FA9C {team} climbed a ladder"
+            headline = "\U0001FA9C " + tr("{team} climbed a ladder", loc, team=team)
         else:
-            headline = f"\U0001F3B2 {team} moved"
+            headline = "\U0001F3B2 " + tr("{team} moved", loc, team=team)
         context["turn_headline"] = headline
         if data.get("won"):
             if data.get("won_by_ladder"):
-                win_line = (f"**{team}** took a ladder straight onto the finish — "
-                            "the board is theirs!")
+                win_line = tr("**{team}** took a ladder straight onto the finish — "
+                              "the board is theirs!", loc, team=team)
             elif dice:
-                win_line = (f"**{team}** rolled `{context['dice_str']}` and crossed the "
-                            "finish line — the board is theirs!")
+                win_line = tr("**{team}** rolled `{dice}` and crossed the "
+                              "finish line — the board is theirs!", loc, team=team,
+                              dice=context['dice_str'])
             else:
-                win_line = (f"**{team}** completed the final tile's task and crossed "
-                            "the finish line — the board is theirs!")
+                win_line = tr("**{team}** completed the final tile's task and crossed "
+                              "the finish line — the board is theirs!", loc, team=team)
             context["win_line"] = win_line
     if notification_type == "event_board_roll_prompt" and data.get("player_name"):
-        context["roll_thanks_line"] = f" (thanks **{data['player_name']}**)"
+        context["roll_thanks_line"] = tr(" (thanks **{player}**)", loc,
+                                         player=data['player_name'])
     elif notification_type == "event_board_roll_prompt":
         context["roll_thanks_line"] = ""
 
     if notification_type in ("event_signup_prompt", "event_signup_closed"):
-        context["signup_instructions"] = {
-            "self_join": "Pick your account, then choose your team.",
-            "auto_assign": "Pick your account — you'll be placed on a team automatically.",
-            "signup_pool": "Pick your account to join the sign-up pool; "
-                           "admins will sort teams later.",
-            "solo": "Pick your account — it's a free-for-all, everyone "
-                    "competes on their own.",
-        }.get(data.get("formation_mode"), "Pick your account to enter.")
-        context.setdefault("description", "This event is open for sign-ups!")
+        context["signup_instructions"] = tr(SIGNUP_INSTRUCTIONS.get(
+            data.get("formation_mode"), SIGNUP_INSTRUCTIONS_DEFAULT), loc)
+        context.setdefault("description", tr("This event is open for sign-ups!", loc))
         # When the window shuts (web70a). Falls back to the event's end so a
         # legacy payload (queued before this field existed) still renders its
         # deadline line instead of dropping it.
@@ -1820,44 +1878,49 @@ def notification_context(notification_type: str, data: dict) -> dict:
             f"{qty}× {item}" if item and qty and qty != 1 else item)
         put("group_label", data.get("group_label"))
         if data.get("progress") is not None:
-            context["sweep_set_total_line"] = (
-                f"-# Set running total `{fmt_pts(data['progress'])} pts`")
+            context["sweep_set_total_line"] = tr(
+                "-# Set running total `{points} pts`", loc, points=fmt_pts(data['progress']))
         standing = []
         if data.get("team_score") is not None:
-            standing.append(f"**Team total** `{fmt_pts(data['team_score'])} pts`")
+            standing.append(tr("**Team total** `{points} pts`", loc,
+                               points=fmt_pts(data['team_score'])))
         if data.get("team_rank") and data.get("team_count"):
             standing.append(f"`#{int(data['team_rank'])}/{int(data['team_count'])}`")
         if standing:
             context["sweep_standing_line"] = " • ".join(standing)
         # Contributors, always medal-ranked (even a solo finisher), overriding
         # the generic completion path so group/set posts read consistently.
-        contrib = sweep_contributor_lines(data.get("contributors"))
+        contrib = sweep_contributor_lines(data.get("contributors"), loc=loc)
         if contrib:
-            context["contributors_block"] = "**Contributors**\n" + contrib
+            context["contributors_block"] = contributors_header + "\n" + contrib
 
         if notification_type == "event_sweep_item":
             context["received_points"] = fmt_pts(data.get("received_points"))
             if data.get("npc"):
-                context["sweep_npc_line"] = f"-# from **{data['npc']}**"
+                context["sweep_npc_line"] = tr("-# from **{npc}**", loc, npc=data['npc'])
             scored, mx = data.get("item_scored"), data.get("item_max")
             if scored is not None and mx:
                 nxt = data.get("next_receipt_points")
-                tail = (f" • next `+{fmt_pts(nxt)}`" if nxt not in (None, 0, 0.0)
-                        else " • fully farmed")
-                context["sweep_copies_line"] = (
-                    f"-# `{int(scored)}/{int(mx)}` scoring copies{tail}")
+                tail = (tr(" • next `+{points}`", loc, points=fmt_pts(nxt))
+                        if nxt not in (None, 0, 0.0)
+                        else tr(" • fully farmed", loc))
+                context["sweep_copies_line"] = tr(
+                    "-# `{scored}/{max}` scoring copies{tail}", loc,
+                    scored=int(scored), max=int(mx), tail=tail)
             gl, gh, gn = data.get("group_label"), data.get("group_have"), data.get("group_need")
             if gl and gh is not None and gn:
-                context["sweep_group_progress_line"] = (
-                    f"**{gl}** {text_progress_bar(gh, gn)} `{int(gh)}/{int(gn)} items`")
+                context["sweep_group_progress_line"] = tr(
+                    "**{group}** {bar} `{have}/{need} items`", loc, group=gl,
+                    bar=text_progress_bar(gh, gn), have=int(gh), need=int(gn))
             if data.get("player_name"):
-                context["sweep_by_line"] = f"-# by **{data['player_name']}**"
+                context["sweep_by_line"] = tr("-# by **{player}**", loc,
+                                              player=data['player_name'])
         else:  # group / set completion
             context["sweep_bonus"] = fmt_pts(data.get("bonus_points"))
             n = int(data.get("completion_n") or 1)
             if notification_type == "event_sweep_group" and n > 1:
-                context["sweep_group_again_line"] = (
-                    f"-# Completed ×{n} — the bonus decays each time")
+                context["sweep_group_again_line"] = tr(
+                    "-# Completed ×{n} — the bonus decays each time", loc, n=n)
             if notification_type == "event_sweep_set":
                 context["sweep_set_again_suffix"] = f" (×{n})" if n > 1 else ""
 
@@ -1865,7 +1928,7 @@ def notification_context(notification_type: str, data: dict) -> dict:
     # pre-composed by the enqueuer (lifecycle / engine) so this stays a pure
     # pass-through and drops cleanly for every other kind.
     if data.get("minutes_left"):
-        put("time_left_text", _fmt_minutes_left(data["minutes_left"]))
+        put("time_left_text", _fmt_minutes_left(data["minutes_left"], loc))
     put("competition_metric_line", data.get("competition_metric_line"))
     put("competition_summary_line", data.get("competition_summary_line"))
     put("milestone_line", data.get("milestone_line"))
@@ -1881,19 +1944,23 @@ def notification_context(notification_type: str, data: dict) -> dict:
             put("bonus_reason_line",
                 f"**{reason}**" + (f" — {scope}" if scope else ""))
         if bonus.get("cap_line"):
-            put("bonus_cap_line", f"-# {bonus['cap_line']} for this bonus")
+            put("bonus_cap_line", tr("-# {cap} for this bonus", loc, cap=bonus['cap_line']))
         rank = data.get("rank")
         if rank:
             value_text = data.get("rank_value_text")
-            line = (f"Now **#{int(rank)}**"
+            line = (tr("Now **#{rank}**", loc, rank=int(rank))
                     + (f" · `{value_text}`" if value_text else ""))
             # A team race also says where the award left the player's team —
             # inside the same token, so no group's layout needs re-seeding.
             team_rank, team_count = data.get("team_rank"), data.get("team_count")
             if data.get("team_race") and team_rank:
-                who = f"**{data['team_name']}**" if data.get("team_name") else "Their team"
-                line += (f" · {who} **#{int(team_rank)}**"
-                         + (f" of {int(team_count)}" if team_count else ""))
+                who = (f"**{data['team_name']}**" if data.get("team_name")
+                       else tr("Their team", loc))
+                if team_count:
+                    line += " · " + tr("{team} **#{rank}** of {count}", loc, team=who,
+                                       rank=int(team_rank), count=int(team_count))
+                else:
+                    line += f" · {who} **#{int(team_rank)}**"
             put("competition_position_line", line)
 
     return context

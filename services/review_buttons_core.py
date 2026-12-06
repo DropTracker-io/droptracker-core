@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from typing import Iterable, Optional
 
+from utils.i18n import tr, tr_plural
+
 PREFIX = "dtrv:"
 REVIEW_ROLE_KEY = "review_role_id"
 
@@ -137,7 +139,8 @@ def _strip(components) -> list:
 _COMPONENTS_V2 = 1 << 15
 
 
-def decided_message(message: dict, status_line: str, undo_custom_id: Optional[str] = None) -> dict:
+def decided_message(message: dict, status_line: str, undo_custom_id: Optional[str] = None,
+                    loc: str = "en") -> dict:
     """The edit for a review message once someone decided: the review buttons
     removed, a status line added, and an Undo button when one applies.
 
@@ -150,7 +153,7 @@ def decided_message(message: dict, status_line: str, undo_custom_id: Optional[st
     undo_row = None
     if undo_custom_id:
         undo_row = {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Undo", "custom_id": undo_custom_id}]}
+            {"type": 2, "style": 2, "label": tr("Undo", loc), "custom_id": undo_custom_id}]}
     if int(message.get("flags") or 0) & _COMPONENTS_V2:
         text = {"type": 10, "content": status_line}
         if components and components[-1].get("type") == 17:
@@ -175,7 +178,7 @@ def decided_message(message: dict, status_line: str, undo_custom_id: Optional[st
     return {"content": content[:2000], "components": components}
 
 
-def with_backlog(status_line: str, remaining) -> str:
+def with_backlog(status_line: str, remaining, loc: str = "en") -> str:
     """``status_line`` with "N still awaiting review" appended.
 
     Discord gives a reviewer no sense of the queue. They work through loose
@@ -191,10 +194,10 @@ def with_backlog(status_line: str, remaining) -> str:
         return status_line
     remaining = int(remaining)
     if remaining <= 0:
-        return f"{status_line} · nothing else is waiting"
-    if remaining == 1:
-        return f"{status_line} · 1 more is waiting for review"
-    return f"{status_line} · {remaining:,} more are waiting for review"
+        return tr("{status} · nothing else is waiting", loc, status=status_line)
+    return tr_plural(remaining, "{status} · {count} more is waiting for review",
+                     "{status} · {count} more are waiting for review", loc,
+                     status=status_line, count=f"{remaining:,}")
 
 
 def hold_custom_id(action: str, group_id: int, notification_id: int) -> str:
@@ -202,33 +205,33 @@ def hold_custom_id(action: str, group_id: int, notification_id: int) -> str:
     return f"{PREFIX}n:{code}:{int(group_id)}:{int(notification_id)}"
 
 
-def hold_review_buttons(group_id: int, notification_id: int) -> list:
+def hold_review_buttons(group_id: int, notification_id: int, loc: str = "en") -> list:
     """Approve / Reject row restored on a held non-drop card after an Undo."""
     return [{"type": 1, "components": [
-        {"type": 2, "style": 3, "label": "Approve",
+        {"type": 2, "style": 3, "label": tr("Approve", loc),
          "custom_id": hold_custom_id("approve", group_id, notification_id)},
-        {"type": 2, "style": 4, "label": "Reject",
+        {"type": 2, "style": 4, "label": tr("Reject", loc),
          "custom_id": hold_custom_id("reject", group_id, notification_id)},
     ]}]
 
 
-def drop_review_buttons(group_id: int, drop_id: int) -> list:
+def drop_review_buttons(group_id: int, drop_id: int, loc: str = "en") -> list:
     """Approve / Reject row restored on a manual-review ping after an Undo."""
     return [{"type": 1, "components": [
-        {"type": 2, "style": 3, "label": "Approve",
+        {"type": 2, "style": 3, "label": tr("Approve", loc),
          "custom_id": drop_custom_id("approve", group_id, drop_id)},
-        {"type": 2, "style": 4, "label": "Reject",
+        {"type": 2, "style": 4, "label": tr("Reject", loc),
          "custom_id": drop_custom_id("reject", group_id, drop_id)},
     ]}]
 
 
 def undone_message(message: dict, status_line: str, group_id: int, drop_id: int,
-                   kind: str = "drop") -> dict:
+                   kind: str = "drop", loc: str = "en") -> dict:
     """A manual-review ping after Undo: back to Approve / Reject, with a line
     saying who took the decision back. (Event cards have no Undo: a
     confirmed completion is corrected by revoking it on the site.)"""
-    edit = decided_message(message, status_line)
-    buttons = (hold_review_buttons(group_id, drop_id) if kind == "hold"
-               else drop_review_buttons(group_id, drop_id))
+    edit = decided_message(message, status_line, loc=loc)
+    buttons = (hold_review_buttons(group_id, drop_id, loc) if kind == "hold"
+               else drop_review_buttons(group_id, drop_id, loc))
     edit["components"] = buttons + list(edit.get("components") or [])
     return edit

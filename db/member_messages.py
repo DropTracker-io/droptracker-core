@@ -44,6 +44,8 @@ import random
 import re
 from dataclasses import dataclass
 
+from utils.i18n import interpolate, msg, tr
+
 #: ``player_custom_messages.message_type`` values.
 MESSAGE_TYPE_DEATH = "death"
 MESSAGE_TYPE_CLOG = "clog"
@@ -67,12 +69,12 @@ VIA_STAFF = "staff"
 #: Placeholders a member's death message may use, in display order. The
 #: samples are what the editors show in their previews.
 DEATH_TOKENS: tuple[dict, ...] = (
-    {"token": "{player_name}", "help": "Your name", "sample": "Zezima"},
-    {"token": "{killer}", "help": "What killed you", "sample": "Vorkath"},
-    {"token": "{location}", "help": "Where you died", "sample": "Ungael"},
-    {"token": "{value_lost}", "help": "GP value of the items you lost", "sample": "4.2M"},
-    {"token": "{value_kept}", "help": "GP value of the items you kept", "sample": "18.9M"},
-    {"token": "{killer_combat_level}", "help": "Your killer's combat level", "sample": "392"},
+    {"token": "{player_name}", "help": msg("Your name"), "sample": "Zezima"},
+    {"token": "{killer}", "help": msg("What killed you"), "sample": "Vorkath"},
+    {"token": "{location}", "help": msg("Where you died"), "sample": "Ungael"},
+    {"token": "{value_lost}", "help": msg("GP value of the items you lost"), "sample": "4.2M"},
+    {"token": "{value_kept}", "help": msg("GP value of the items you kept"), "sample": "18.9M"},
+    {"token": "{killer_combat_level}", "help": msg("Your killer's combat level"), "sample": "392"},
 )
 
 #: Also accepted, so a line copied from a group's own death messages still works.
@@ -145,29 +147,29 @@ class MessageKind:
         return frozenset([doc["token"] for doc in self.tokens] + list(self.aliases))
 
 
-_PLAYER_TOKEN = {"token": "{player_name}", "help": "Your name", "sample": "Zezima"}
+_PLAYER_TOKEN = {"token": "{player_name}", "help": msg("Your name"), "sample": "Zezima"}
 
 MESSAGE_KINDS: dict = {
     MESSAGE_TYPE_DEATH: MessageKind(
         key=MESSAGE_TYPE_DEATH,
-        noun="death",
+        noun=msg("death"),
         tokens=DEATH_TOKENS,
         aliases=DEATH_TOKEN_ALIASES,
         data_tokens=DEATH_DATA_TOKENS,
         client_tokens=_CLIENT_VALUE_TOKENS,
-        example="{player_name} forgot to pray against {killer}",
+        example=msg("{player_name} forgot to pray against {killer}"),
     ),
     MESSAGE_TYPE_CLOG: MessageKind(
         key=MESSAGE_TYPE_CLOG,
-        noun="collection log",
+        noun=msg("collection log"),
         tokens=(
             _PLAYER_TOKEN,
-            {"token": "{item_name}", "help": "The item you logged", "sample": "Tanzanite fang"},
-            {"token": "{source}", "help": "Where it came from", "sample": "Zulrah"},
-            {"token": "{kill_count}", "help": "Your kill count there", "sample": "412"},
-            {"token": "{slots_unlocked}", "help": "Your collection log slots", "sample": "1,024"},
-            {"token": "{slots_total}", "help": "Collection log slots in the game", "sample": "1,692"},
-            {"token": "{completed_collection}", "help": "The collection log page this slot completed (only on the last slot of a page)", "sample": "Royal Titans"},
+            {"token": "{item_name}", "help": msg("The item you logged"), "sample": "Tanzanite fang"},
+            {"token": "{source}", "help": msg("Where it came from"), "sample": "Zulrah"},
+            {"token": "{kill_count}", "help": msg("Your kill count there"), "sample": "412"},
+            {"token": "{slots_unlocked}", "help": msg("Your collection log slots"), "sample": "1,024"},
+            {"token": "{slots_total}", "help": msg("Collection log slots in the game"), "sample": "1,692"},
+            {"token": "{completed_collection}", "help": msg("The collection log page this slot completed (only on the last slot of a page)"), "sample": "Royal Titans"},
         ),
         aliases={"{npc_name}": "{source}", "{kc_received}": "{kill_count}"},
         data_tokens=frozenset({
@@ -175,34 +177,34 @@ MESSAGE_KINDS: dict = {
             "{slots_unlocked}", "{slots_total}", "{completed_collection}",
         }),
         client_tokens=frozenset({"{item_name}", "{source}", "{npc_name}", "{player_name_plain}"}),
-        example="{player_name} finally saw a {item_name} after {kill_count} kills",
+        example=msg("{player_name} finally saw a {item_name} after {kill_count} kills"),
     ),
     MESSAGE_TYPE_DROP: MessageKind(
         key=MESSAGE_TYPE_DROP,
-        noun="drop",
+        noun=msg("drop"),
         tokens=(
             _PLAYER_TOKEN,
-            {"token": "{item_name}", "help": "The item you got", "sample": "Twisted bow"},
-            {"token": "{source}", "help": "What dropped it", "sample": "Great Olm"},
-            {"token": "{value}", "help": "What it's worth", "sample": "1.2B"},
-            {"token": "{quantity}", "help": "How many", "sample": "1"},
-            {"token": "{kill_count}", "help": "Your kill count there", "sample": "57"},
+            {"token": "{item_name}", "help": msg("The item you got"), "sample": "Twisted bow"},
+            {"token": "{source}", "help": msg("What dropped it"), "sample": "Great Olm"},
+            {"token": "{value}", "help": msg("What it's worth"), "sample": "1.2B"},
+            {"token": "{quantity}", "help": msg("How many"), "sample": "1"},
+            {"token": "{kill_count}", "help": msg("Your kill count there"), "sample": "57"},
         ),
         aliases={"{npc_name}": "{source}"},
         data_tokens=frozenset({"{source}", "{npc_name}", "{value}", "{quantity}", "{kill_count}"}),
         client_tokens=frozenset({"{item_name}", "{source}", "{npc_name}", "{player_name_plain}"}),
-        example="{player_name} just made {value} off {source}",
+        example=msg("{player_name} just made {value} off {source}"),
     ),
     MESSAGE_TYPE_PB: MessageKind(
         key=MESSAGE_TYPE_PB,
-        noun="personal best",
+        noun=msg("personal best"),
         tokens=(
             _PLAYER_TOKEN,
-            {"token": "{boss}", "help": "The boss or activity", "sample": "Vorkath"},
-            {"token": "{time}", "help": "Your new best time", "sample": "1:02.40"},
-            {"token": "{team_size}", "help": "Team size", "sample": "Solo"},
-            {"token": "{kill_count}", "help": "Your kill count there", "sample": "1,204"},
-            {"token": "{speed_tier}", "help": "The combat achievement speed tier the time meets", "sample": "Grandmaster"},
+            {"token": "{boss}", "help": msg("The boss or activity"), "sample": "Vorkath"},
+            {"token": "{time}", "help": msg("Your new best time"), "sample": "1:02.40"},
+            {"token": "{team_size}", "help": msg("Team size"), "sample": "Solo"},
+            {"token": "{kill_count}", "help": msg("Your kill count there"), "sample": "1,204"},
+            {"token": "{speed_tier}", "help": msg("The combat achievement speed tier the time meets"), "sample": "Grandmaster"},
         ),
         aliases={"{npc_name}": "{boss}", "{personal_best}": "{time}"},
         data_tokens=frozenset({
@@ -210,7 +212,7 @@ MESSAGE_KINDS: dict = {
             "{speed_tier}",
         }),
         client_tokens=frozenset({"{boss}", "{npc_name}", "{team_size}", "{player_name_plain}"}),
-        example="{player_name} shaved {boss} down to {time}",
+        example=msg("{player_name} shaved {boss} down to {time}"),
     ),
 }
 
@@ -222,7 +224,7 @@ def message_kind(message_type) -> MessageKind:
     """The kind for a stored or requested type. Raises ``MemberMessageError``."""
     kind = MESSAGE_KINDS.get(str(message_type or MESSAGE_TYPE_DEATH))
     if kind is None:
-        raise MemberMessageError("Unknown message type.")
+        raise _error(msg("Unknown message type."))
     return kind
 
 _TOKEN_RE = re.compile(r"\{[a-z0-9_]+\}", re.IGNORECASE)
@@ -251,34 +253,60 @@ _SPACES_RE = re.compile(r"\s{2,}")
 
 
 class MemberMessageError(ValueError):
-    """A message list that cannot be saved. ``str(error)`` is shown to the member."""
+    """A message list that cannot be saved. ``str(error)`` is shown to the member.
+
+    ``str(error)`` is English; :meth:`localized` gives the same reason in the
+    member's language (``template`` is the English key, ``vars`` its values).
+    """
+
+    def __init__(self, message: str, template: str | None = None, **vars):
+        super().__init__(message)
+        self.template = template or message
+        self.vars = vars
+
+    def localized(self, locale) -> str:
+        return tr(self.template, locale, **self.vars)
+
+
+def _error(template: str, **vars) -> MemberMessageError:
+    return MemberMessageError(interpolate(template, vars), template, **vars)
 
 
 # ── Validation ────────────────────────────────────────────────────────────────
 
-def message_issue(text: str, message_type: str = MESSAGE_TYPE_DEATH) -> str | None:
-    """Why one (already trimmed) message cannot be saved, or ``None``."""
+def _message_issue(text: str, message_type: str = MESSAGE_TYPE_DEATH):
+    """``(english_template, vars)`` for why a message cannot be saved, or ``None``."""
     kind = MESSAGE_KINDS.get(message_type) or MESSAGE_KINDS[MESSAGE_TYPE_DEATH]
     if len(text) > MAX_MESSAGE_LENGTH:
-        return f"Each message can be at most {MAX_MESSAGE_LENGTH} characters."
+        return msg("Each message can be at most {max} characters."), {"max": MAX_MESSAGE_LENGTH}
     if _CONTROL_RE.search(text):
-        return "Each message has to be a single line of text."
+        return msg("Each message has to be a single line of text."), {}
     if _DISCORD_ENTITY_RE.search(text):
-        return "Messages can't mention people, roles or channels, or use custom emoji."
+        return msg("Messages can't mention people, roles or channels, or use custom emoji."), {}
     if _LINK_RE.search(text):
-        return "Messages can't contain links."
+        return msg("Messages can't contain links."), {}
     if _BLOCK_MARKDOWN_RE.search(text):
-        return "Messages can't start with a heading or a quote."
+        return msg("Messages can't start with a heading or a quote."), {}
     unknown = sorted({
         token for token in _TOKEN_RE.findall(text)
         if token.lower() not in kind.allowed_tokens
     })
     if unknown:
+        # The names go in through a placeholder whose value is never
+        # re-scanned, so "{killer}" in them stays literal text.
         names = ", ".join(unknown)
         allowed = ", ".join(doc["token"] for doc in kind.tokens)
-        plural = "s" if len(unknown) > 1 else ""
-        return f"Unknown placeholder{plural} {names}. You can use {allowed}."
+        template = (msg("Unknown placeholders {names}. You can use {allowed}.")
+                    if len(unknown) > 1 else
+                    msg("Unknown placeholder {names}. You can use {allowed}."))
+        return template, {"names": names, "allowed": allowed}
     return None
+
+
+def message_issue(text: str, message_type: str = MESSAGE_TYPE_DEATH) -> str | None:
+    """Why one (already trimmed) message cannot be saved, or ``None``."""
+    issue = _message_issue(text, message_type)
+    return interpolate(issue[0], issue[1]) if issue else None
 
 
 def normalize_messages(value, message_type: str = MESSAGE_TYPE_DEATH) -> list[str]:
@@ -297,12 +325,12 @@ def normalize_messages(value, message_type: str = MESSAGE_TYPE_DEATH) -> list[st
         try:
             value = json.loads(value)
         except (TypeError, ValueError):
-            raise MemberMessageError("Messages must be a list of text lines.")
+            raise _error(msg("Messages must be a list of text lines."))
     if not isinstance(value, list) or any(not isinstance(entry, str) for entry in value):
-        raise MemberMessageError("Messages must be a list of text lines.")
+        raise _error(msg("Messages must be a list of text lines."))
     # Refuse absurd payloads before touching every entry.
     if len(value) > MAX_MESSAGES * 4:
-        raise MemberMessageError(f"You can save at most {MAX_MESSAGES} messages.")
+        raise _error(msg("You can save at most {max} messages."), max=MAX_MESSAGES)
 
     cleaned: list[str] = []
     seen: set[str] = set()
@@ -310,13 +338,13 @@ def normalize_messages(value, message_type: str = MESSAGE_TYPE_DEATH) -> list[st
         text = _TOKEN_RE.sub(lambda m: m.group(0).lower(), raw.strip())
         if not text or text in seen:
             continue
-        issue = message_issue(text, message_type)
+        issue = _message_issue(text, message_type)
         if issue:
-            raise MemberMessageError(issue)
+            raise _error(issue[0], **issue[1])
         seen.add(text)
         cleaned.append(text)
     if len(cleaned) > MAX_MESSAGES:
-        raise MemberMessageError(f"You can save at most {MAX_MESSAGES} messages.")
+        raise _error(msg("You can save at most {max} messages."), max=MAX_MESSAGES)
     return cleaned
 
 

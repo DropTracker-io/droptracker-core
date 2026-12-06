@@ -32,6 +32,8 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import bindparam, text
 
+from utils.i18n import tr, tr_plural
+
 # Mirrors services.event_engine.ACTIVE_EVENTS_KEY — the set the events worker
 # maintains. Duplicated as a literal (not imported) because importing the
 # engine here would drag the whole events stack into the bot's submit path;
@@ -304,13 +306,13 @@ def clear_awaiting_proof(conn, discord_id) -> None:
 # ── Presentation (pure) ───────────────────────────────────────────────────────
 
 
-def proof_attachment_error(content_type, size) -> str | None:
+def proof_attachment_error(content_type, size, loc: str = "en") -> str | None:
     """Same gate the ``proof`` option applies, for the follow-up surfaces."""
     ctype = (content_type or "").split(";")[0].strip().lower()
     if ctype not in PROOF_CONTENT_TYPES:
-        return "That file type isn't supported — attach a PNG, JPEG, WebP or GIF image."
+        return tr("That file type isn't supported — attach a PNG, JPEG, WebP or GIF image.", loc)
     if int(size or 0) > PROOF_MAX_BYTES:
-        return "Proof screenshots are capped at 10 MB."
+        return tr("Proof screenshots are capped at 10 MB.", loc)
     return None
 
 
@@ -337,51 +339,57 @@ def event_names(rows) -> list:
     return names
 
 
-def format_names(names, limit: int = 2) -> str:
+def format_names(names, limit: int = 2, loc: str = "en") -> str:
     """"**A**", "**A** and **B**", "**A**, **B** and 2 others"."""
     bolded = [f"**{n}**" for n in (names or [])]
     if not bolded:
-        return "an event"
+        return tr("an event", loc)
     if len(bolded) == 1:
         return bolded[0]
     if len(bolded) <= limit:
-        return f"{', '.join(bolded[:-1])} and {bolded[-1]}"
+        return tr("{names} and {last}", loc, names=", ".join(bolded[:-1]), last=bolded[-1])
     extra = len(bolded) - limit
-    return f"{', '.join(bolded[:limit])} and {extra} other{'s' if extra > 1 else ''}"
+    return tr_plural(extra, "{names} and {count} other", "{names} and {count} others", loc,
+                     names=", ".join(bolded[:limit]))
 
 
-def proof_prompt_text(summary: str, rows, command_hint: str = "`/submit proof`") -> str:
+def proof_prompt_text(summary: str, rows, command_hint: str = "`/submit proof`",
+                      loc: str = "en") -> str:
     """The nudge shown after a proofless submission that landed in a review
     queue. Deliberately never shown for submissions that touch no event."""
-    where = format_names(event_names(rows))
+    where = format_names(event_names(rows), loc=loc)
     tasks = []
     for row in rows or []:
         label = (row.get("task_label") or "").strip()
         if label and label not in tasks:
             tasks.append(label)
-    task_line = f"\nCounted towards: {format_names(tasks)}." if tasks else ""
-    return (
-        f"{summary} counts towards {where}, so it's now **waiting for an admin "
-        f"to confirm it** — and submissions with no screenshot usually get "
-        f"rejected.{task_line}\n\n"
-        f"**Send the screenshot now and it's added to what you already "
-        f"submitted** — you don't have to submit it again:\n"
-        f"• run {command_hint} and attach it, or\n"
-        f"• just DM me the screenshot\n"
-        f"-# Only event submissions held for review are asked for proof."
+    task_line = ("\n" + tr("Counted towards: {tasks}.", loc, tasks=format_names(tasks, loc=loc))) if tasks else ""
+    return tr(
+        "{summary} counts towards {where}, so it's now **waiting for an admin "
+        "to confirm it** — and submissions with no screenshot usually get "
+        "rejected.{task_line}\n\n"
+        "**Send the screenshot now and it's added to what you already "
+        "submitted** — you don't have to submit it again:\n"
+        "• run {command_hint} and attach it, or\n"
+        "• just DM me the screenshot\n"
+        "-# Only event submissions held for review are asked for proof.",
+        loc, summary=summary, where=where, task_line=task_line, command_hint=command_hint,
     )
 
 
-def attached_summary_text(rows, updated: int) -> str:
+def attached_summary_text(rows, updated: int, loc: str = "en") -> str:
     """Confirmation copy once a follow-up screenshot has been written."""
     if updated <= 0:
-        return (
+        return tr(
             "That submission isn't waiting on proof any more — an admin has "
-            "already reviewed it, so the screenshot wasn't attached."
+            "already reviewed it, so the screenshot wasn't attached.", loc
         )
-    where = format_names(event_names(rows))
-    noun = "submission" if updated == 1 else "submissions"
-    return (
-        f"Added your screenshot to {updated} pending {noun} in {where}. "
-        f"Whoever reviews it will see the proof — no need to submit again."
+    where = format_names(event_names(rows), loc=loc)
+    return tr_plural(
+        updated,
+        "Added your screenshot to {count} pending submission in {where}. "
+        "Whoever reviews it will see the proof — no need to submit again.",
+        "Added your screenshot to {count} pending submissions in {where}. "
+        "Whoever reviews it will see the proof — no need to submit again.",
+        loc, where=where,
     )

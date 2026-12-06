@@ -56,6 +56,7 @@ from sqlalchemy import text
 
 from db.app_logger import AppLogger
 from services import points_cards as cards
+from utils.i18n import ctx_locale, ldesc, tr
 
 app_logger = AppLogger()
 
@@ -135,7 +136,8 @@ def _points_active(group_id: int) -> bool:
     return group_points_active(group_id)
 
 
-def _load_board(guild_id, discord_id, period: str, page, *, jump_to_viewer: bool = False) -> dict:
+def _load_board(guild_id, discord_id, period: str, page, *, jump_to_viewer: bool = False,
+                loc: str = "en") -> dict:
     """The board spec for one page, or ``{"error": ...}``."""
     from db.models.base import db_session
     from db.point_standings import (
@@ -148,7 +150,7 @@ def _load_board(guild_id, discord_id, period: str, page, *, jump_to_viewer: bool
     with db_session() as s:
         group = _group_for_guild(s, guild_id)
         if group is None:
-            return {"error": "This server is not linked to a DropTracker group."}
+            return {"error": tr("This server is not linked to a DropTracker group.", loc)}
         gid = group["group_id"]
         seasons = load_seasons(s, gid)
 
@@ -156,13 +158,14 @@ def _load_board(guild_id, discord_id, period: str, page, *, jump_to_viewer: bool
         if sid is not None:
             season = next((x for x in seasons if x["id"] == sid), None)
             if season is None:
-                return {"error": "That season no longer exists — pick another period."}
+                return {"error": tr("That season no longer exists — pick another period.", loc)}
             token, start, end = f"season:{sid}", season["start_at"], season["end_at"]
         else:
             try:
                 token, start, end = resolve_period(period)
             except ValueError as exc:
-                return {"error": str(exc)}
+                text = exc.text(loc) if hasattr(exc, "text") else str(exc)
+                return {"error": text}
 
         combine = combine_enabled(s, gid)
         standings = load_standings(s, gid, start=start, end=end, combine=combine)
@@ -172,13 +175,13 @@ def _load_board(guild_id, discord_id, period: str, page, *, jump_to_viewer: bool
     view = cards.board_view(
         group_id=gid, group_name=group["group_name"], standings=standings,
         period=token, seasons=seasons, page=page if isinstance(page, int) else 1,
-        combined=combine, viewer_player_ids=viewer_ids,
+        combined=combine, viewer_player_ids=viewer_ids, loc=loc,
     )
     if jump_to_viewer and view["viewer_page"] and view["viewer_page"] != view["page"]:
         view = cards.board_view(
             group_id=gid, group_name=group["group_name"], standings=standings,
             period=token, seasons=seasons, page=view["viewer_page"],
-            combined=combine, viewer_player_ids=viewer_ids,
+            combined=combine, viewer_player_ids=viewer_ids, loc=loc,
         )
     view["group_id"] = gid
     return view
@@ -194,7 +197,8 @@ def _player_model():
     return Player
 
 
-def _load_card(guild_id, viewer_discord_id, *, target_discord_id=None, rsn: Optional[str] = None) -> dict:
+def _load_card(guild_id, viewer_discord_id, *, target_discord_id=None, rsn: Optional[str] = None,
+               loc: str = "en") -> dict:
     """The player-card spec for a self view, a member lookup or an RSN lookup."""
     from db.models.base import db_session
     from db.point_standings import group_names, load_points_card, member_player_ids, totals_by_group
@@ -209,28 +213,29 @@ def _load_card(guild_id, viewer_discord_id, *, target_discord_id=None, rsn: Opti
         if rsn:
             found = find_player_by_rsn(s, _player_model(), rsn)
             if found is None:
-                return {"error": f"No player named `{rsn}` is tracked by DropTracker."}
+                return {"error": tr("No player named `{rsn}` is tracked by DropTracker.", loc, rsn=rsn)}
             accounts = _accounts_where(s, "p.player_id = :pid", {"pid": int(found.player_id)})
             is_self = bool(accounts) and accounts[0]["player_id"] in viewer_ids
         elif target_discord_id is not None and str(target_discord_id) != str(viewer_discord_id):
             if gid is None:
-                return {"error": "Looking up a Discord member only works inside a clan's server."}
+                return {"error": tr("Looking up a Discord member only works inside a clan's server.", loc)}
             _target_user, accounts = _accounts_of_discord_user(s, target_discord_id)
             # Only what this clan can already see: their accounts in THIS clan.
             in_clan = member_player_ids(s, gid, [a["player_id"] for a in accounts])
             accounts = [a for a in accounts if a["player_id"] in in_clan]
             is_self = False
             if not accounts:
-                return {"error": f"That member has no accounts in **{group['group_name']}**."}
+                return {"error": tr("That member has no accounts in **{group}**.", loc,
+                                    group=group["group_name"])}
         else:
             accounts, is_self = viewer_accounts, True
             if not accounts:
-                return {"error": "You haven't claimed an account yet — use `/claim-rsn` first."}
+                return {"error": tr("You haven't claimed an account yet — use `/claim-rsn` first.", loc)}
 
         if not is_self:
             accounts = [a for a in accounts if not a["hidden"]]
             if not accounts:
-                return {"error": "That player has chosen to hide their profile."}
+                return {"error": tr("That player has chosen to hide their profile.", loc)}
 
         ids = [a["player_id"] for a in accounts]
         card = load_points_card(s, gid, ids) if gid is not None else None
@@ -240,7 +245,7 @@ def _load_card(guild_id, viewer_discord_id, *, target_discord_id=None, rsn: Opti
             totals.pop(gid, None)
             names = group_names(s, list(totals))
             other_groups = sorted(
-                ((names.get(g, f"Group #{g}"), pts) for g, pts in totals.items()),
+                ((names.get(g, tr("Group #{id}", loc, id=g)), pts) for g, pts in totals.items()),
                 key=lambda item: -item[1],
             )
 
@@ -249,6 +254,7 @@ def _load_card(guild_id, viewer_discord_id, *, target_discord_id=None, rsn: Opti
         group_name=group["group_name"] if group else None, card=card,
         other_groups=other_groups,
         points_active=_points_active(gid) if gid is not None else True,
+        loc=loc,
     )
 
 
@@ -264,17 +270,17 @@ def _suggest_names(guild_id, typed: str) -> list:
 # --------------------------------------------------------------------------- #
 # Specs -> Discord objects
 # --------------------------------------------------------------------------- #
-def _board_message(view: dict) -> tuple:
+def _board_message(view: dict, loc: str = "en") -> tuple:
     embed = Embed(title=view["title"], description=view["description"], color=EMBED_COLOR)
     embed.set_footer(text=view["footer"])
     buttons = ActionRow(
-        Button(style=ButtonStyle.SECONDARY, label="◀ Prev",
+        Button(style=ButtonStyle.SECONDARY, label=tr("◀ Prev", loc),
                custom_id=view["prev_id"], disabled=not view["can_prev"]),
-        Button(style=ButtonStyle.SECONDARY, label="Next ▶",
+        Button(style=ButtonStyle.SECONDARY, label=tr("Next ▶", loc),
                custom_id=view["next_id"], disabled=not view["can_next"]),
-        Button(style=ButtonStyle.PRIMARY, label="My rank",
+        Button(style=ButtonStyle.PRIMARY, label=tr("My rank", loc),
                custom_id=view["me_id"], disabled=not view["can_me"]),
-        Button(style=ButtonStyle.URL, label="Full leaderboard", url=view["url"]),
+        Button(style=ButtonStyle.URL, label=tr("Full leaderboard", loc), url=view["url"]),
     )
     picker = ActionRow(
         StringSelectMenu(
@@ -283,7 +289,7 @@ def _board_message(view: dict) -> tuple:
                 for o in view["period_options"]
             ],
             custom_id=view["period_select_id"],
-            placeholder="Choose a period",
+            placeholder=tr("Choose a period", loc),
             min_values=1,
             max_values=1,
         )
@@ -312,33 +318,35 @@ class PointsCommands(Extension):
     # -- /group-points ------------------------------------------------------ #
     @slash_command(
         name="group-points",
-        description="View this clan's points leaderboard",
+        description=ldesc("View this clan's points leaderboard"),
     )
     @slash_option(
         name="period",
-        description="Which standings to show (default: all-time). Seasons are in the reply's picker.",
+        description=ldesc("Which standings to show (default: all-time). Seasons are in the reply's picker."),
         required=False,
         opt_type=OptionType.STRING,
-        choices=[SlashCommandChoice(name=label, value=value) for value, label in cards.PRESETS],
+        choices=[SlashCommandChoice(name=ldesc(label), value=value) for value, label in cards.PRESETS],
     )
     async def group_points_cmd(self, ctx: SlashContext, period: str = "all"):
+        loc = ctx_locale(ctx)
         if not ctx.guild_id:
-            return await ctx.send("Use this command inside your clan's Discord server.", ephemeral=True)
+            return await ctx.send(tr("Use this command inside your clan's Discord server.", loc), ephemeral=True)
         await ctx.defer(ephemeral=True)
-        view = await asyncio.to_thread(_load_board, ctx.guild_id, ctx.author.id, period, 1)
+        view = await asyncio.to_thread(_load_board, ctx.guild_id, ctx.author.id, period, 1, loc=loc)
         if view.get("error"):
             return await ctx.send(view["error"], ephemeral=True)
-        embed, components = _board_message(view)
+        embed, components = _board_message(view, loc)
         await ctx.send(embeds=[embed], components=components, ephemeral=True)
 
     # -- /my-points --------------------------------------------------------- #
     @slash_command(
         name="my-points",
-        description="View your clan points: your rank, your accounts and your recent awards",
+        description=ldesc("View your clan points: your rank, your accounts and your recent awards"),
     )
     async def my_points_cmd(self, ctx: SlashContext):
+        loc = ctx_locale(ctx)
         await ctx.defer(ephemeral=True)
-        spec = await asyncio.to_thread(_load_card, ctx.guild_id, ctx.author.id)
+        spec = await asyncio.to_thread(_load_card, ctx.guild_id, ctx.author.id, loc=loc)
         if spec.get("error"):
             return await ctx.send(spec["error"], ephemeral=True)
         await ctx.send(embeds=[_card_embed(spec)], ephemeral=True)
@@ -346,29 +354,31 @@ class PointsCommands(Extension):
     # -- /lookup ------------------------------------------------------------ #
     @slash_command(
         name="lookup",
-        description="Look up a player's clan points and DropTracker stats",
+        description=ldesc("Look up a player's clan points and DropTracker stats"),
     )
     @slash_option(
         name="player",
-        description="An in-game name (RSN)",
+        description=ldesc("An in-game name (RSN)"),
         required=False,
         opt_type=OptionType.STRING,
         autocomplete=True,
     )
     @slash_option(
         name="member",
-        description="Or a member of this Discord server",
+        description=ldesc("Or a member of this Discord server"),
         required=False,
         opt_type=OptionType.USER,
     )
     async def lookup_cmd(self, ctx: SlashContext, player: str = None, member=None):
+        loc = ctx_locale(ctx)
         if player and member is not None:
-            return await ctx.send("Pick a player **or** a member, not both.", ephemeral=True)
+            return await ctx.send(tr("Pick a player **or** a member, not both.", loc), ephemeral=True)
         await ctx.defer(ephemeral=True)
         spec = await asyncio.to_thread(
             _load_card, ctx.guild_id, ctx.author.id,
             target_discord_id=member.id if member is not None else None,
             rsn=(player or "").strip() or None,
+            loc=loc,
         )
         if spec.get("error"):
             return await ctx.send(spec["error"], ephemeral=True)
@@ -401,11 +411,13 @@ class PointsCommands(Extension):
                 description="points_commands",
             )
             try:
-                await ctx.send("Something went wrong — try again in a moment.", ephemeral=True)
+                await ctx.send(tr("Something went wrong — try again in a moment.", ctx_locale(ctx)),
+                               ephemeral=True)
             except Exception:
                 pass
 
     async def _turn_page(self, ctx: ComponentContext, custom_id: str):
+        loc = ctx_locale(ctx)
         jump = False
         nav = cards.parse_nav_custom_id(custom_id)
         me = cards.parse_me_custom_id(custom_id)
@@ -424,7 +436,7 @@ class PointsCommands(Extension):
         # shows "This interaction failed" past 3s even when the edit lands.
         await ctx.defer(edit_origin=True)
         view = await asyncio.to_thread(
-            _load_board, ctx.guild_id, ctx.author.id, period, page, jump_to_viewer=jump
+            _load_board, ctx.guild_id, ctx.author.id, period, page, jump_to_viewer=jump, loc=loc,
         )
         if view.get("error"):
             return await ctx.edit_origin(content=view["error"], embeds=[], components=[])
@@ -432,9 +444,9 @@ class PointsCommands(Extension):
         # server is linked to. A mismatch means the link changed under the
         # message -- redraw for the current clan rather than trusting the id.
         if view["group_id"] != group_id:
-            view = await asyncio.to_thread(_load_board, ctx.guild_id, ctx.author.id, "all", 1)
+            view = await asyncio.to_thread(_load_board, ctx.guild_id, ctx.author.id, "all", 1, loc=loc)
             if view.get("error"):
                 return await ctx.edit_origin(content=view["error"], embeds=[], components=[])
-        embed, components = _board_message(view)
+        embed, components = _board_message(view, loc)
         await ctx.edit_origin(embeds=[embed], components=components)
 

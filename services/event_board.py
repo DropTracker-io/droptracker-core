@@ -26,6 +26,7 @@ from typing import Optional
 
 from db.app_logger import AppLogger
 from utils.discord_threads import PROBLEM_STATES as THREAD_PROBLEM_STATES, ensure_thread_open
+from utils.i18n import group_locale, tr, tr_plural
 
 app_logger = AppLogger()
 
@@ -124,7 +125,7 @@ def _board_rows(session, event) -> list:
     return out
 
 
-def _standings(session, event_id: int, limit: int, event=None) -> list:
+def _standings(session, event_id: int, limit: int, event=None, loc: str = "en") -> list:
     from db.models import EventTeam
 
     query = (
@@ -156,7 +157,8 @@ def _standings(session, event_id: int, limit: int, event=None) -> list:
             rows.append({"name": t.name, "score": banked + extra})
         elif extra:
             rows.append({"name": t.name, "score": banked,
-                         "score_text": f"{banked} pts (+{extra} partial)"})
+                         "score_text": tr("{points} pts (+{extra} partial)", loc,
+                                          points=banked, extra=extra)})
         else:
             rows.append({"name": t.name, "score": banked})
     if mode == "folded":
@@ -170,11 +172,15 @@ def _is_competition(event) -> bool:
     return (getattr(event, "kind", None) or "standard") in COMPETITION_EVENT_KINDS
 
 
-def _plural(n: int, word: str) -> str:
-    return f"{n} {word}{'s' if n != 1 else ''}"
+def _teams(n: int, loc: str) -> str:
+    return tr_plural(n, "{count} team", "{count} teams", loc)
 
 
-def _competition_board_data(session, event, limit: int) -> tuple:
+def _players(n: int, loc: str) -> str:
+    return tr_plural(n, "{count} player", "{count} players", loc)
+
+
+def _competition_board_data(session, event, limit: int, loc: str = "en") -> tuple:
     """``(standings_rows, summary_line, count_label)`` for a sotw/botw board,
     with pre-worded ``score_text`` on every row.
 
@@ -202,12 +208,13 @@ def _competition_board_data(session, event, limit: int) -> tuple:
             rows = [{"name": t["name"], "score": t["score"],
                      "score_text": team_score_text(t["score"], config)}
                     for t in teams[:limit]]
-            label = f"{_plural(len(teams), 'team')} · {_plural(len(ranked), 'player')}"
+            label = f"{_teams(len(teams), loc)} · {_players(len(ranked), loc)}"
             summary = None
             if teams:
                 total_gained = sum(int(t["gained"] or 0) for t in teams)
                 summary = (f"⚔️ {label} · "
-                           f"{format_gained(total_gained, config.metric_kind)} gained")
+                           + tr("{amount} gained", loc,
+                                amount=format_gained(total_gained, config.metric_kind)))
                 top = [r for r in ranked if _value(r) > 0][:3]
                 if top:
                     summary += "\n🏅 " + " · ".join(
@@ -221,14 +228,15 @@ def _competition_board_data(session, event, limit: int) -> tuple:
         total_gained = sum(r["gained"] for r in ranked)
         summary = None
         if ranked:
-            summary = (f"⚔️ {_plural(len(ranked), 'player')}"
-                       f" · {format_gained(total_gained, config.metric_kind)} gained")
-        return rows, summary, _plural(len(ranked), "player")
+            summary = (f"⚔️ {_players(len(ranked), loc)} · "
+                       + tr("{amount} gained", loc,
+                            amount=format_gained(total_gained, config.metric_kind)))
+        return rows, summary, _players(len(ranked), loc)
     except Exception:
         return [], None, None
 
 
-def _tasks_summary(session, event) -> Optional[str]:
+def _tasks_summary(session, event, loc: str = "en") -> Optional[str]:
     """Aggregate progress line: task completions across all teams, plus
     claimed bingo cells when the event has a board."""
     from db.models import EventBingoCell, EventBingoCompletion, EventProgress, EventTeam
@@ -262,7 +270,8 @@ def _tasks_summary(session, event) -> Optional[str]:
                 completed += max(laps - (1 if p.completed else 0), 0)
     parts = []
     if completed:
-        parts.append(f"\U0001F4CB {completed} task completion{'s' if completed != 1 else ''}")
+        parts.append("\U0001F4CB " + tr_plural(completed, "{count} task completion",
+                                               "{count} task completions", loc))
     if event.has_bingo:
         cells = (
             session.query(EventBingoCompletion)
@@ -271,7 +280,8 @@ def _tasks_summary(session, event) -> Optional[str]:
             .count()
         )
         if cells:
-            parts.append(f"\U0001F3AF {cells} bingo cell{'s' if cells != 1 else ''} claimed")
+            parts.append("\U0001F3AF " + tr_plural(cells, "{count} bingo cell claimed",
+                                                   "{count} bingo cells claimed", loc))
     if not parts:
         return None
     return "-# " + " • ".join(parts)
@@ -302,7 +312,7 @@ def _window_state(session, event) -> dict | None:
         return None
 
 
-def _board_context(session, event, config: dict) -> dict:
+def _board_context(session, event, config: dict, loc: str = "en") -> dict:
     from db.models import EventTeam
     from services.event_notifications import event_url
 
@@ -311,27 +321,30 @@ def _board_context(session, event, config: dict) -> dict:
     # count entrants (and teams, on a team race) and add the summary headline.
     comp_summary, comp_count = None, None
     if _is_competition(event):
-        _rows, comp_summary, comp_count = _competition_board_data(session, event, 0)
+        _rows, comp_summary, comp_count = _competition_board_data(session, event, 0, loc)
     if event.status == "past":
-        status_line = "Final standings \U0001F3C1"
+        status_line = tr("Final standings", loc) + " \U0001F3C1"
     else:
         # Recurring schedules (web82a): between scoring windows the event is
         # still live but nothing counts — say so, and when it resumes.
         window_state = _window_state(session, event)
         if window_state and not window_state["open"]:
-            bits = ["⏸️ Paused"]
+            bits = ["⏸️ " + tr("Paused", loc)]
             if window_state["next_start"]:
-                bits.append(f"Resumes <t:{window_state['next_start']}:R>")
+                bits.append(tr("Resumes {time}", loc,
+                               time=f"<t:{window_state['next_start']}:R>"))
         else:
-            bits = ["Live"]
+            bits = [tr("Live", loc)]
             if window_state and window_state["current_end"]:
-                bits.append(f"Window closes <t:{window_state['current_end']}:R>")
+                bits.append(tr("Window closes {time}", loc,
+                               time=f"<t:{window_state['current_end']}:R>"))
             elif event.ends_at:
-                bits.append(f"Ends <t:{int(event.ends_at.timestamp())}:R>")
+                bits.append(tr("Ends {time}", loc,
+                               time=f"<t:{int(event.ends_at.timestamp())}:R>"))
         if comp_count is not None:
             bits.append(comp_count)
         else:
-            bits.append(f"{team_count} team{'s' if team_count != 1 else ''}")
+            bits.append(_teams(team_count, loc))
         status_line = " • ".join(bits)
 
     context = {
@@ -351,7 +364,7 @@ def _board_context(session, event, config: dict) -> dict:
         if comp_summary:
             context["competition_summary_line"] = comp_summary
     elif config["leaderboard"].get("show_tasks", True):
-        summary = _tasks_summary(session, event)
+        summary = _tasks_summary(session, event, loc)
         if summary:
             context["tasks_summary"] = summary
 
@@ -461,19 +474,23 @@ async def _refresh_event_board_locked(bot, session, event, *,
             # render failure keeps the full text standings.
             if getattr(event, "kind", None) == "loot_sweep" and board_img is not None:
                 top_n = min(top_n, 3)
+            # The board is read by the whole server it is posted in: a clan's
+            # own board row (clan-vs-clan) uses that clan's language.
+            loc = group_locale(session, getattr(row, "group_id", None) or event.group_id)
             layout = _apply_top_n(
-                load_layout(session, event.group_id, "event_board", event_id=event.id),
+                load_layout(session, event.group_id, "event_board", event_id=event.id,
+                            locale=loc),
                 top_n)
             # SOTW/BOTW: player standings on an individual race (not its one
             # roster team); team standings on a team race.
-            standings = (_competition_board_data(session, event, top_n)[0]
+            standings = (_competition_board_data(session, event, top_n, loc)[0]
                          if _is_competition(event)
-                         else _standings(session, event.id, top_n, event=event))
+                         else _standings(session, event.id, top_n, event=event, loc=loc))
             # Threads/announcement channels can't host a LAUNCH_ACTIVITY
             # callback — render an Activity Link URL button (client-side
             # launch) instead.
             enabled, supported = deeplink_enabled(), channel_supports_launch(channel)
-            context = _board_context(session, event, config)
+            context = _board_context(session, event, config, loc)
             spec = render_message_spec(
                 layout,
                 context,
@@ -484,7 +501,9 @@ async def _refresh_event_board_locked(bot, session, event, *,
                     context.get("event_name"),
                     context.get("starts_at_unix"),
                     context.get("ends_at_unix"),
+                    loc=loc,
                 ),
+                loc=loc,
             )
             # Attach the board as a FILE and reference it as attachment:// —
             # Components-V2 media galleries render attachments reliably where

@@ -45,6 +45,7 @@ from interactions.models import (
 )
 from db.app_logger import AppLogger
 from services import leader_updates
+from utils.i18n import ctx_locale, tr
 
 app_logger = AppLogger()
 
@@ -310,17 +311,20 @@ class NewsOptin(Extension):
     async def _handle_optin(self, ctx: ComponentContext):
         """Toggle the Follows-Updates role for the presser."""
         await ctx.defer(ephemeral=True)
+        # The panel itself sits in DropTracker's own server (English); the
+        # reply is the presser's alone, so it's in their language.
+        loc = ctx_locale(ctx)
 
         guild = ctx.guild or await self.bot.fetch_guild(ctx.guild_id)
         member = ctx.author
         if guild is None or member is None:
-            await ctx.send("Please press this from within the server.", ephemeral=True)
+            await ctx.send(tr("Please press this from within the server.", loc), ephemeral=True)
             return
 
         role = self._find_role(guild)
         if role is None:
             await ctx.send(
-                "⚠️ Update following isn't set up yet — please let an admin know.",
+                tr("⚠️ Update following isn't set up yet — please let an admin know.", loc),
                 ephemeral=True,
             )
             return
@@ -343,19 +347,19 @@ class NewsOptin(Extension):
                 )
             if following:
                 await ctx.send(
-                    f"✅ You're now following updates! You can see {chans}.\n"
-                    "Press the button again any time to unfollow.",
+                    tr("✅ You're now following updates! You can see {channels}.\n"
+                       "Press the button again any time to unfollow.", loc, channels=chans),
                     ephemeral=True,
                 )
             else:
                 await ctx.send(
-                    f"🔕 You've unfollowed updates. {chans} is hidden again, "
-                    "and it stays off until you press the button again.",
+                    tr("🔕 You've unfollowed updates. {channels} is hidden again, "
+                       "and it stays off until you press the button again.", loc, channels=chans),
                     ephemeral=True,
                 )
         except ix_errors.Forbidden:
             await ctx.send(
-                "❌ I don't have permission to change your roles — please let an admin know.",
+                tr("❌ I don't have permission to change your roles — please let an admin know.", loc),
                 ephemeral=True,
             )
         except Exception as e:
@@ -366,7 +370,7 @@ class NewsOptin(Extension):
                 description="news_optin",
             )
             await ctx.send(
-                "❌ Something went wrong — please let an admin know.",
+                tr("❌ Something went wrong — please let an admin know.", loc),
                 ephemeral=True,
             )
 

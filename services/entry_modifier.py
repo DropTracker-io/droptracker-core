@@ -60,6 +60,7 @@ from services.redis_updates import RedisLootTracker, loot_tracker, get_player_li
 from utils import group_config
 from utils.redis import redis_client
 from utils.site_urls import player_link
+from utils.i18n import LOCALES, ctx_locale, group_locale, tr, tr_default
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +69,33 @@ from utils.site_urls import player_link
 
 def _get_session():
     return Session()
+
+
+def _is_history_field(name) -> bool:
+    """The notification's "History" field, in any language it was written in."""
+    return name in {tr("History", loc) for loc in LOCALES}
+
+
+def _translate_default_embed(embed, loc: str) -> None:
+    """Translate a DEFAULT embed template (template group 1) in place, before
+    its placeholders are filled. Never called on a group's own design."""
+    if not embed or loc == "en":
+        return
+    for attr in ("title", "description"):
+        text = getattr(embed, attr, None)
+        if text:
+            setattr(embed, attr, tr_default(text, loc))
+    footer = getattr(embed, "footer", None)
+    if footer is not None and getattr(footer, "text", None):
+        footer.text = tr_default(footer.text, loc)
+    author = getattr(embed, "author", None)
+    if author is not None and getattr(author, "name", None):
+        author.name = tr_default(author.name, loc)
+    for f in getattr(embed, "fields", None) or []:
+        if f.name:
+            f.name = tr_default(f.name, loc)
+        if f.value:
+            f.value = tr_default(f.value, loc)
 
 
 def _format_gp(value: int) -> str:
@@ -180,6 +208,21 @@ async def _rebuild_notification_embed(drop, player, item, npc, group_id, db):
     embed_template = await db_ops.get_group_embed("drop", template_group)
     if not embed_template:
         return None
+    # A public post in the group's channel: the group's language. Only the
+    # default design (template group 1) is translated, never a group's own.
+    gloc = group_locale(db, group_id)
+    try:
+        from db.models import GroupEmbed
+
+        uses_default = template_group == 1 or not (
+            db.query(GroupEmbed.embed_id)
+            .filter(GroupEmbed.group_id == group_id, GroupEmbed.embed_type == "drop")
+            .first()
+        )
+    except Exception:
+        uses_default = template_group == 1
+    if uses_default:
+        _translate_default_embed(embed_template, gloc)
 
     player_id = player.player_id
     player_name = player.player_name
@@ -271,7 +314,8 @@ async def _rebuild_notification_embed(drop, player, item, npc, group_id, db):
         })
 
     members_text = ", ".join(
-        f"{m['player_name']} (+{m['points_awarded']}, total {m['current_points']})"
+        tr("{name} (+{points}, total {total})", gloc, name=m['player_name'],
+           points=m['points_awarded'], total=m['current_points'])
         for m in members_awarded
     )
     suppress_members = (
@@ -303,7 +347,7 @@ async def _rebuild_notification_embed(drop, player, item, npc, group_id, db):
         "{player_name}": player_link(player_name, player_id),
         "{image_url}": video_url or image_url,
         "{video_url}": video_url,
-        "{video_link}": f"[Video]({video_url})" if video_url else "",
+        "{video_link}": f"[{tr('Video', gloc)}]({video_url})" if video_url else "",
     }
 
     if total_pts > 0:
@@ -360,7 +404,7 @@ def _extract_history(embed) -> str | None:
     if not embed or not embed.fields:
         return None
     for f in embed.fields:
-        if f.name == "History":
+        if _is_history_field(f.name):
             return f.value
     return None
 
@@ -377,11 +421,12 @@ async def _rebuild_and_edit_message(bot, drop, player, item, npc, notified, db,
     old_embed = await _fetch_message_embed(bot, notified.channel_id, notified.message_id)
     existing_history = _extract_history(old_embed)
 
+    gloc = group_locale(db, group_id)
     new_embed = await _rebuild_notification_embed(drop, player, item, npc, group_id, db)
     if not new_embed:
         if history_line:
             await _update_history_field(
-                bot, notified.channel_id, notified.message_id, history_line,
+                bot, notified.channel_id, notified.message_id, history_line, gloc,
             )
         return
 
@@ -391,7 +436,7 @@ async def _rebuild_and_edit_message(bot, drop, player, item, npc, notified, db,
         new_line = f"-# {history_line}"
         lines = f"{lines}\n{new_line}" if lines else new_line
     if lines:
-        new_embed.add_field(name="History", value=lines, inline=False)
+        new_embed.add_field(name=tr("History", gloc), value=lines, inline=False)
 
     try:
         channel = await bot.fetch_channel(int(notified.channel_id))
@@ -418,42 +463,44 @@ def _get_split_player_names(drop_id: int, group_id: int, receiver_player_id: int
     return [name for _, name in rows]
 
 
-def _build_overview_embed(drop, item, npc, player, notified, split_names, all_points):
-    """Build the ephemeral overview embed shown to the admin."""
+def _build_overview_embed(drop, item, npc, player, notified, split_names, all_points, loc: str = "en"):
+    """Build the ephemeral overview embed shown to the admin (their language)."""
     total_pts = sum(p.amount for p in all_points)
-    status = "Hidden" if drop.hidden else "Active"
+    status = tr("Hidden", loc) if drop.hidden else tr("Active", loc)
 
     desc_lines = [
-        f"**Item:** {item.item_name} (x{drop.quantity})",
-        f"**Player:** {player.player_name}",
-        f"**NPC:** {npc.npc_name if npc else 'Unknown'}",
-        f"**Value:** {_format_gp(drop.value * drop.quantity)} GP",
-        f"**Date:** {drop.date_added.strftime('%b %d, %Y %H:%M') if drop.date_added else 'N/A'}",
-        f"**Points Awarded:** {_format_gp(total_pts)}",
+        tr("**Item:** {item} (x{quantity})", loc, item=item.item_name, quantity=drop.quantity),
+        tr("**Player:** {player}", loc, player=player.player_name),
+        tr("**NPC:** {npc}", loc, npc=npc.npc_name if npc else 'Unknown'),
+        tr("**Value:** {value} GP", loc, value=_format_gp(drop.value * drop.quantity)),
+        tr("**Date:** {date}", loc,
+           date=drop.date_added.strftime('%b %d, %Y %H:%M') if drop.date_added else 'N/A'),
+        tr("**Points Awarded:** {points}", loc, points=_format_gp(total_pts)),
     ]
     if split_names:
-        desc_lines.append(f"**Split Members:** {', '.join(split_names)}")
-    desc_lines.append(f"**Status:** {status}")
+        desc_lines.append(tr("**Split Members:** {names}", loc, names=', '.join(split_names)))
+    desc_lines.append(tr("**Status:** {status}", loc, status=status))
 
     embed = Embed(
-        title="Submission Details",
+        title=tr("Submission Details", loc),
         description="\n".join(desc_lines),
         color=0x2B2D31,
     )
     embed.set_thumbnail(url=f"https://static.runelite.net/cache/item/icon/{drop.item_id}.png")
-    embed.set_footer(text=f"Drop ID: {drop.drop_id} | Notified ID: {notified.id}")
+    embed.set_footer(text=tr("Drop ID: {drop_id} | Notified ID: {notified_id}", loc,
+                             drop_id=drop.drop_id, notified_id=notified.id))
     return embed
 
 
-def _overview_buttons(notified_id: int, is_hidden: bool):
-    hide_label = "Unhide" if is_hidden else "Hide"
+def _overview_buttons(notified_id: int, is_hidden: bool, loc: str = "en"):
+    hide_label = tr("Unhide", loc) if is_hidden else tr("Hide", loc)
     hide_style = ButtonStyle.SUCCESS if is_hidden else ButtonStyle.SECONDARY
     return [
         ActionRow(
-            Button(label="Delete", style=ButtonStyle.DANGER, custom_id=f"entry_delete_{notified_id}"),
+            Button(label=tr("Delete", loc), style=ButtonStyle.DANGER, custom_id=f"entry_delete_{notified_id}"),
             Button(label=hide_label, style=hide_style, custom_id=f"entry_hide_{notified_id}"),
-            Button(label="Edit Value", style=ButtonStyle.PRIMARY, custom_id=f"entry_edit_value_{notified_id}"),
-            Button(label="Modify Splits", style=ButtonStyle.PRIMARY, custom_id=f"entry_modify_splits_{notified_id}"),
+            Button(label=tr("Edit Value", loc), style=ButtonStyle.PRIMARY, custom_id=f"entry_edit_value_{notified_id}"),
+            Button(label=tr("Modify Splits", loc), style=ButtonStyle.PRIMARY, custom_id=f"entry_modify_splits_{notified_id}"),
         )
     ]
 
@@ -490,11 +537,11 @@ def _load_context(notified_id: int, db):
     }
 
 
-async def _send_overview(ctx, notified_id: int, db, *, edit: bool = False):
+async def _send_overview(ctx, notified_id: int, db, *, edit: bool = False, loc: str = "en"):
     """Send (or edit) the overview embed for a notified submission."""
     data = _load_context(notified_id, db)
     if not data:
-        text = "Could not load submission data."
+        text = tr("Could not load submission data.", loc)
         if edit:
             await ctx.edit_origin(content=text, embeds=[], components=[])
         else:
@@ -503,9 +550,9 @@ async def _send_overview(ctx, notified_id: int, db, *, edit: bool = False):
 
     embed = _build_overview_embed(
         data["drop"], data["item"], data["npc"], data["player"],
-        data["notified"], data["split_names"], data["all_points"],
+        data["notified"], data["split_names"], data["all_points"], loc,
     )
-    components = _overview_buttons(notified_id, data["drop"].hidden)
+    components = _overview_buttons(notified_id, data["drop"].hidden, loc)
 
     if edit:
         await ctx.edit_origin(embeds=[embed], components=components, content="")
@@ -653,7 +700,7 @@ async def _fetch_message_embed(bot, channel_id: str, message_id: str) -> Embed |
     return None
 
 
-async def _update_history_field(bot, channel_id: str, message_id: str, line: str):
+async def _update_history_field(bot, channel_id: str, message_id: str, line: str, loc: str = "en"):
     """
     Append a line to the "History" field on the message's first embed.
 
@@ -675,7 +722,7 @@ async def _update_history_field(bot, channel_id: str, message_id: str, line: str
         history_idx = None
         if embed.fields:
             for idx, field in enumerate(embed.fields):
-                if field.name == "History":
+                if _is_history_field(field.name):
                     history_idx = idx
                     break
 
@@ -683,7 +730,7 @@ async def _update_history_field(bot, channel_id: str, message_id: str, line: str
             existing = embed.fields[history_idx].value
             embed.fields[history_idx].value = f"{existing}\n{new_line}"
         else:
-            embed.add_field(name="History", value=new_line, inline=False)
+            embed.add_field(name=tr("History", loc), value=new_line, inline=False)
 
         await msg.edit(embeds=[embed])
     except Exception as e:
@@ -713,11 +760,11 @@ def _points_for_drop(drop_id: int, group_id: int, db) -> int:
     return int(total or 0)
 
 
-def _points_line(before: int, after: int) -> str | None:
+def _points_line(before: int, after: int, loc: str = "en") -> str | None:
     """How the group's points for the drop moved; None when they did not."""
     if before == after:
         return None
-    return f"**Points:** {_format_gp(before)} → {_format_gp(after)}"
+    return tr("**Points:** {before} → {after}", loc, before=_format_gp(before), after=_format_gp(after))
 
 
 def _note_names(data: dict) -> tuple[str, str]:
@@ -728,68 +775,72 @@ def _note_names(data: dict) -> tuple[str, str]:
     return player_name, item_name
 
 
-def _drop_lines(player_name: str, item_name: str, quantity) -> list[str]:
-    return [f"**Player:** {player_name}", f"**Item:** {item_name} (x{quantity or 1})"]
+def _drop_lines(player_name: str, item_name: str, quantity, loc: str = "en") -> list[str]:
+    return [tr("**Player:** {player}", loc, player=player_name),
+            tr("**Item:** {item} (x{quantity})", loc, item=item_name, quantity=quantity or 1)]
 
 
 def _note_text(lines) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def _deleted_note(player_name, item_name, quantity, total_value, points_before):
+def _deleted_note(player_name, item_name, quantity, total_value, points_before, loc: str = "en"):
     """(title, description, colour) for a deleted drop.
 
     The notification is deleted with the drop, so this note is the one place
     left that says which drop it was.
     """
-    return "Drop deleted", _note_text([
-        *_drop_lines(player_name, item_name, quantity),
-        f"**Value:** {_format_gp(total_value)} GP",
-        _points_line(points_before, 0),
+    return tr("Drop deleted", loc), _note_text([
+        *_drop_lines(player_name, item_name, quantity, loc),
+        tr("**Value:** {value} GP", loc, value=_format_gp(total_value)),
+        _points_line(points_before, 0, loc),
     ]), _NOTE_DELETED
 
 
-def _hidden_note(points_before):
+def _hidden_note(points_before, loc: str = "en"):
     """Names no player, item or value, on purpose: hiding swapped the
     notification for a blank card, and repeating what it said would undo that.
     The note replies to that card, which is enough to tell which drop it was."""
-    return "Drop hidden", _note_text([
-        "It no longer counts towards loot totals or points.",
-        _points_line(points_before, 0),
+    return tr("Drop hidden", loc), _note_text([
+        tr("It no longer counts towards loot totals or points.", loc),
+        _points_line(points_before, 0, loc),
     ]), _NOTE_HIDDEN
 
 
-def _restored_note(player_name, item_name, quantity, points_before, points_after):
-    return "Drop restored", _note_text([
-        *_drop_lines(player_name, item_name, quantity),
-        _points_line(points_before, points_after),
+def _restored_note(player_name, item_name, quantity, points_before, points_after, loc: str = "en"):
+    return tr("Drop restored", loc), _note_text([
+        *_drop_lines(player_name, item_name, quantity, loc),
+        _points_line(points_before, points_after, loc),
     ]), _NOTE_RESTORED
 
 
 def _value_note(player_name, item_name, quantity, total_before, total_after,
-                points_before, points_after):
-    return "Drop value changed", _note_text([
-        *_drop_lines(player_name, item_name, quantity),
-        f"**Value:** {_format_gp(total_before)} GP → {_format_gp(total_after)} GP",
-        _points_line(points_before, points_after),
+                points_before, points_after, loc: str = "en"):
+    return tr("Drop value changed", loc), _note_text([
+        *_drop_lines(player_name, item_name, quantity, loc),
+        tr("**Value:** {before} GP → {after} GP", loc,
+           before=_format_gp(total_before), after=_format_gp(total_after)),
+        _points_line(points_before, points_after, loc),
     ]), _NOTE_EDITED
 
 
-def _split_note(player_name, item_name, quantity, split_names, points_before, points_after):
+def _split_note(player_name, item_name, quantity, split_names, points_before, points_after,
+                loc: str = "en"):
     """Lists who the drop is split with now, not before: the old list is only
     knowable from point rows, which a group without point sharing never has."""
-    return "Drop split changed", _note_text([
-        *_drop_lines(player_name, item_name, quantity),
-        f"**Split with:** {', '.join(split_names) if split_names else 'nobody'}",
-        _points_line(points_before, points_after),
+    return tr("Drop split changed", loc), _note_text([
+        *_drop_lines(player_name, item_name, quantity, loc),
+        (tr("**Split with:** {names}", loc, names=', '.join(split_names)) if split_names
+         else tr("**Split with:** nobody", loc)),
+        _points_line(points_before, points_after, loc),
     ]), _NOTE_EDITED
 
 
-def _change_note_embed(note, actor_id, drop_id: int) -> Embed:
+def _change_note_embed(note, actor_id, drop_id: int, loc: str = "en") -> Embed:
     title, description, color = note
     embed = Embed(title=title, description=description, color=color)
-    embed.add_field(name="Performed by", value=f"<@{actor_id}>", inline=True)
-    embed.set_footer(text=f"Drop ID: {drop_id}")
+    embed.add_field(name=tr("Performed by", loc), value=f"<@{actor_id}>", inline=True)
+    embed.set_footer(text=tr("Drop ID: {drop_id}", loc, drop_id=drop_id))
     return embed
 
 
@@ -839,12 +890,13 @@ async def _announce_change(bot, ctx, db, *, group_id, channel_id, reply_to_messa
         note = build_note()
         if note is None:
             return
-        embed = _change_note_embed(note, ctx.author_id, drop_id)
+        # Posted in the channel: the group's language (build_note was given it too).
+        embed = _change_note_embed(note, ctx.author_id, drop_id, group_locale(db, group_id))
         if await _post_change_note(bot, channel_id, reply_to_message_id, embed):
             return
         await ctx.send(
-            "The change is saved, but I couldn't post it in this channel. "
-            "Check that I can send messages and embed links here.",
+            tr("The change is saved, but I couldn't post it in this channel. "
+               "Check that I can send messages and embed links here.", ctx_locale(ctx)),
             ephemeral=True,
         )
     except Exception as e:
@@ -887,13 +939,14 @@ class EntryModifier(Extension):
     @slash_default_member_permission(Permissions.ADMINISTRATOR)
     async def modify_entry(self, ctx: ContextMenuContext):
         message: Message = ctx.target
+        loc = ctx_locale(ctx)
         db = _get_session()
         try:
             # Fetch the guild row once, before any permission or lookup checks.
             guild_row = db.query(Guild).filter(Guild.guild_id == str(ctx.guild_id)).first()
 
             if not guild_row:
-                await ctx.send("This guild is not configured or recognized.", ephemeral=True)
+                await ctx.send(tr("This guild is not configured or recognized.", loc), ephemeral=True)
                 return
 
             # Use the group_id associated with this guild to search for the notification.
@@ -907,11 +960,11 @@ class EntryModifier(Extension):
             )
 
             if not notified:
-                await ctx.send("This message is not a tracked drop notification.", ephemeral=True)
+                await ctx.send(tr("This message is not a tracked drop notification.", loc), ephemeral=True)
                 return
 
             if not notified.drop_id:
-                await ctx.send("Only drop submissions can be modified via this menu.", ephemeral=True)
+                await ctx.send(tr("Only drop submissions can be modified via this menu.", loc), ephemeral=True)
                 return
 
             print(f"[EntryModifier] CTX Guild ID: {ctx.guild_id} Guild row's group id: {guild_row.group_id}")
@@ -921,10 +974,10 @@ class EntryModifier(Extension):
                 print(
                     f"[EntryModifier] No permissions - Guild row's group id: {guild_row.group_id} Notified group id: {notified.group_id}"
                 )
-                await ctx.send("You do not have permission to modify entries for this group.", ephemeral=True)
+                await ctx.send(tr("You do not have permission to modify entries for this group.", loc), ephemeral=True)
                 return
 
-            await _send_overview(ctx, notified.id, db)
+            await _send_overview(ctx, notified.id, db, loc=loc)
         finally:
             db.close()
 
@@ -948,7 +1001,7 @@ class EntryModifier(Extension):
         elif cid.startswith("entry_modify_splits_"):
             await self._handle_modify_splits_modal(ctx)
         elif cid.startswith("entry_cancel_"):
-            await ctx.edit_origin(content="Action cancelled.", embeds=[], components=[])
+            await ctx.edit_origin(content=tr("Action cancelled.", ctx_locale(ctx)), embeds=[], components=[])
 
     # ------------------------------------------------------------------
     # Delete
@@ -956,29 +1009,31 @@ class EntryModifier(Extension):
 
     async def _handle_delete_prompt(self, ctx: ComponentContext):
         notified_id = int(ctx.custom_id.split("_")[-1])
+        loc = ctx_locale(ctx)
         embed = Embed(
-            title="Confirm Deletion",
-            description=(
+            title=tr("Confirm Deletion", loc),
+            description=tr(
                 "This will **permanently** remove this drop, all associated points, "
-                "and update leaderboards. **This cannot be undone.**"
+                "and update leaderboards. **This cannot be undone.**", loc
             ),
             color=0xED4245,
         )
         components = [
             ActionRow(
-                Button(label="Confirm Delete", style=ButtonStyle.DANGER, custom_id=f"entry_delete_confirm_{notified_id}"),
-                Button(label="Cancel", style=ButtonStyle.SECONDARY, custom_id=f"entry_cancel_{notified_id}"),
+                Button(label=tr("Confirm Delete", loc), style=ButtonStyle.DANGER, custom_id=f"entry_delete_confirm_{notified_id}"),
+                Button(label=tr("Cancel", loc), style=ButtonStyle.SECONDARY, custom_id=f"entry_cancel_{notified_id}"),
             )
         ]
         await ctx.edit_origin(embeds=[embed], components=components, content="")
 
     async def _handle_delete_confirm(self, ctx: ComponentContext):
         notified_id = int(ctx.custom_id.split("_")[-1])
+        loc = ctx_locale(ctx)
         db = _get_session()
         try:
             data = _load_context(notified_id, db)
             if not data:
-                await ctx.edit_origin(content="Submission not found.", embeds=[], components=[])
+                await ctx.edit_origin(content=tr("Submission not found.", loc), embeds=[], components=[])
                 return
 
             drop = data["drop"]
@@ -995,6 +1050,7 @@ class EntryModifier(Extension):
                 drop.quantity,
                 int(drop.value or 0) * int(drop.quantity or 1),
                 sum(p.amount for p in data["all_points"]),
+                group_locale(db, group_id),
             )
 
             # 1. Delete points across all groups
@@ -1033,7 +1089,7 @@ class EntryModifier(Extension):
             await _try_delete_discord_message(self.bot, orig_channel_id, orig_message_id)
 
             await ctx.edit_origin(
-                content="Drop has been permanently deleted. Points reversed, leaderboards updated.",
+                content=tr("Drop has been permanently deleted. Points reversed, leaderboards updated.", loc),
                 embeds=[],
                 components=[],
             )
@@ -1044,7 +1100,7 @@ class EntryModifier(Extension):
         except Exception as e:
             db.rollback()
             print(f"[EntryModifier] Delete failed: {e}")
-            await ctx.edit_origin(content=f"Delete failed: {e}", embeds=[], components=[])
+            await ctx.edit_origin(content=tr("Delete failed: {error}", loc, error=e), embeds=[], components=[])
         finally:
             db.close()
 
@@ -1054,11 +1110,12 @@ class EntryModifier(Extension):
 
     async def _handle_hide_toggle(self, ctx: ComponentContext):
         notified_id = int(ctx.custom_id.split("_")[-1])
+        loc = ctx_locale(ctx)
         db = _get_session()
         try:
             data = _load_context(notified_id, db)
             if not data:
-                await ctx.edit_origin(content="Submission not found.", embeds=[], components=[])
+                await ctx.edit_origin(content=tr("Submission not found.", loc), embeds=[], components=[])
                 return
 
             drop = data["drop"]
@@ -1066,6 +1123,8 @@ class EntryModifier(Extension):
             player_id = drop.player_id
             was_hidden = bool(drop.hidden)
             points_before = sum(p.amount for p in data["all_points"])
+            # The notification and the change note are public: group's language.
+            gloc = group_locale(db, notified.group_id)
 
             if not drop.hidden:
                 # --- HIDE ---
@@ -1092,8 +1151,8 @@ class EntryModifier(Extension):
                 _redis_force_update(player_id, db)
 
                 hidden_embed = Embed(
-                    title="[HIDDEN] Submission",
-                    description="This submission has been hidden by an administrator.",
+                    title=tr("[HIDDEN] Submission", gloc),
+                    description=tr("This submission has been hidden by an administrator.", gloc),
                     color=0x95A5A6,
                 )
                 await _try_replace_embed(self.bot, notified.channel_id, notified.message_id, hidden_embed)
@@ -1141,32 +1200,32 @@ class EntryModifier(Extension):
                     drop, player, data["item"], data["npc"], notified.group_id, db,
                 )
                 if rebuilt:
-                    history_line = "Submission restored by an administrator"
+                    history_line = tr("Submission restored by an administrator", gloc)
                     lines = old_history or ""
                     new_line = f"-# {history_line}"
                     lines = f"{lines}\n{new_line}" if lines else new_line
-                    rebuilt.add_field(name="History", value=lines, inline=False)
+                    rebuilt.add_field(name=tr("History", gloc), value=lines, inline=False)
                     await _try_restore_embed(
                         self.bot, notified.channel_id, notified.message_id, rebuilt,
                     )
                 else:
                     await _update_history_field(
                         self.bot, notified.channel_id, notified.message_id,
-                        "Submission restored by an administrator",
+                        tr("Submission restored by an administrator", gloc), gloc,
                     )
 
                 notified.cached_embed = None
                 db.commit()
 
             # Re-render the overview for the admin
-            await _send_overview(ctx, notified_id, db, edit=True)
+            await _send_overview(ctx, notified_id, db, edit=True, loc=loc)
 
             def build_note():
                 if not was_hidden:
-                    return _hidden_note(points_before)
+                    return _hidden_note(points_before, gloc)
                 return _restored_note(
                     *_note_names(data), drop.quantity, points_before,
-                    _points_for_drop(drop.drop_id, notified.group_id, db),
+                    _points_for_drop(drop.drop_id, notified.group_id, db), gloc,
                 )
 
             await _announce_change(
@@ -1177,7 +1236,7 @@ class EntryModifier(Extension):
         except Exception as e:
             db.rollback()
             print(f"[EntryModifier] Hide toggle failed: {e}")
-            await ctx.edit_origin(content=f"Operation failed: {e}", embeds=[], components=[])
+            await ctx.edit_origin(content=tr("Operation failed: {error}", loc, error=e), embeds=[], components=[])
         finally:
             db.close()
 
@@ -1187,22 +1246,23 @@ class EntryModifier(Extension):
 
     async def _handle_edit_value_modal(self, ctx: ComponentContext):
         notified_id = int(ctx.custom_id.split("_")[-1])
+        loc = ctx_locale(ctx)
         db = _get_session()
         try:
             data = _load_context(notified_id, db)
             if not data:
-                await ctx.edit_origin(content="Submission not found.", embeds=[], components=[])
+                await ctx.edit_origin(content=tr("Submission not found.", loc), embeds=[], components=[])
                 return
 
             modal = Modal(
                 ShortText(
-                    label="New GP Value (per item)",
+                    label=tr("New GP Value (per item)", loc),
                     custom_id="new_value",
                     placeholder=str(data["drop"].value),
                     value=str(data["drop"].value),
                     required=True,
                 ),
-                title="Edit Drop Value",
+                title=tr("Edit Drop Value", loc),
                 custom_id=f"entry_edit_value_modal_{notified_id}",
             )
             await ctx.send_modal(modal)
@@ -1215,23 +1275,24 @@ class EntryModifier(Extension):
 
     async def _handle_modify_splits_modal(self, ctx: ComponentContext):
         notified_id = int(ctx.custom_id.split("_")[-1])
+        loc = ctx_locale(ctx)
         db = _get_session()
         try:
             data = _load_context(notified_id, db)
             if not data:
-                await ctx.edit_origin(content="Submission not found.", embeds=[], components=[])
+                await ctx.edit_origin(content=tr("Submission not found.", loc), embeds=[], components=[])
                 return
 
             current_splits = ", ".join(data["split_names"]) if data["split_names"] else ""
             modal = Modal(
                 ShortText(
-                    label="Split players (comma-separated, or blank)",
+                    label=tr("Split players (comma-separated, or blank)", loc),
                     custom_id="split_players",
-                    placeholder="Player1, Player2, Player3",
+                    placeholder=tr("Player1, Player2, Player3", loc),
                     value=current_splits,
                     required=False,
                 ),
-                title="Modify Split Players",
+                title=tr("Modify Split Players", loc),
                 custom_id=f"entry_modify_splits_modal_{notified_id}",
             )
             await ctx.send_modal(modal)
@@ -1248,12 +1309,13 @@ class EntryModifier(Extension):
 
     async def _process_edit_value(self, ctx: ComponentContext):
         notified_id = int(ctx.custom_id.split("_")[-1])
+        loc = ctx_locale(ctx)
         raw_value = ctx.responses.get("new_value", "").strip()
 
         # Accept values like "1,500,000,000" or "1500000000"
         cleaned = raw_value.replace(",", "").replace(" ", "")
         if not cleaned.isdigit():
-            await ctx.send("Invalid value. Please enter a whole number.", ephemeral=True)
+            await ctx.send(tr("Invalid value. Please enter a whole number.", loc), ephemeral=True)
             return
 
         new_value = int(cleaned)
@@ -1261,13 +1323,14 @@ class EntryModifier(Extension):
         try:
             data = _load_context(notified_id, db)
             if not data:
-                await ctx.send("Submission not found.", ephemeral=True)
+                await ctx.send(tr("Submission not found.", loc), ephemeral=True)
                 return
 
             drop = data["drop"]
             notified = data["notified"]
             total_before = int(drop.value or 0) * int(drop.quantity or 1)
             points_before = sum(p.amount for p in data["all_points"])
+            gloc = group_locale(db, notified.group_id)
 
             # 1. Reverse existing points
             _delete_points_for_drop_all_groups(drop.drop_id, db)
@@ -1324,11 +1387,12 @@ class EntryModifier(Extension):
             # 5. Rebuild the notification embed so all fields reflect the change
             await _rebuild_and_edit_message(
                 self.bot, drop, data["player"], data["item"], data["npc"], notified, db,
-                history_line=f"Value updated to {_format_gp(new_value * drop.quantity)} GP",
+                history_line=tr("Value updated to {value} GP", gloc,
+                                value=_format_gp(new_value * drop.quantity)),
             )
 
             # 6. Show updated overview
-            await _send_overview(ctx, notified_id, db)
+            await _send_overview(ctx, notified_id, db, loc=loc)
 
             def build_note():
                 # Re-entering the value it already had changes nothing worth
@@ -1339,7 +1403,7 @@ class EntryModifier(Extension):
                     return None
                 return _value_note(
                     *_note_names(data), drop.quantity, total_before, total_after,
-                    points_before, points_after,
+                    points_before, points_after, gloc,
                 )
 
             await _announce_change(
@@ -1350,7 +1414,7 @@ class EntryModifier(Extension):
         except Exception as e:
             db.rollback()
             print(f"[EntryModifier] Edit value failed: {e}")
-            await ctx.send(f"Edit failed: {e}", ephemeral=True)
+            await ctx.send(tr("Edit failed: {error}", loc, error=e), ephemeral=True)
         finally:
             db.close()
 
@@ -1360,16 +1424,18 @@ class EntryModifier(Extension):
 
         new_split_names = [p.strip() for p in raw_players.split(",") if p.strip()] if raw_players else []
 
+        loc = ctx_locale(ctx)
         db = _get_session()
         try:
             data = _load_context(notified_id, db)
             if not data:
-                await ctx.send("Submission not found.", ephemeral=True)
+                await ctx.send(tr("Submission not found.", loc), ephemeral=True)
                 return
 
             drop = data["drop"]
             notified = data["notified"]
             points_before = sum(p.amount for p in data["all_points"])
+            gloc = group_locale(db, notified.group_id)
 
             # 1. Reverse existing points for this group
             _delete_points_for_drop(drop.drop_id, notified.group_id, db)
@@ -1427,26 +1493,27 @@ class EntryModifier(Extension):
                 _redis_force_update(sp_id, db)
 
             # 6. Rebuild the notification embed so all fields reflect the change
-            split_note = f"Split updated: {', '.join(new_split_names)}" if new_split_names else "Splits removed"
+            split_note = (tr("Split updated: {names}", gloc, names=', '.join(new_split_names))
+                          if new_split_names else tr("Splits removed", gloc))
             await _rebuild_and_edit_message(
                 self.bot, drop, data["player"], data["item"], data["npc"], notified, db,
                 history_line=split_note,
             )
 
             # 7. Show updated overview
-            await _send_overview(ctx, notified_id, db)
+            await _send_overview(ctx, notified_id, db, loc=loc)
             await _announce_change(
                 self.bot, ctx, db, group_id=group_id,
                 channel_id=notified.channel_id, reply_to_message_id=notified.message_id,
                 drop_id=drop.drop_id,
                 build_note=lambda: _split_note(
                     *_note_names(data), drop.quantity, new_split_names,
-                    points_before, _points_for_drop(drop.drop_id, group_id, db),
+                    points_before, _points_for_drop(drop.drop_id, group_id, db), gloc,
                 ),
             )
         except Exception as e:
             db.rollback()
             print(f"[EntryModifier] Modify splits failed: {e}")
-            await ctx.send(f"Modify splits failed: {e}", ephemeral=True)
+            await ctx.send(tr("Modify splits failed: {error}", loc, error=e), ephemeral=True)
         finally:
             db.close()

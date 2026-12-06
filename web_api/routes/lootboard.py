@@ -27,6 +27,7 @@ from quart import Blueprint, jsonify, request
 
 from db import Group, GroupConfiguration, IgnoredPlayer, ItemList, LootboardStyle, Player
 from utils.dynamic_handling import get_stacked_display_id
+from utils.i18n import group_locale, msg, tr
 from web_api.common import (
     abort_problem,
     db_session,
@@ -187,16 +188,26 @@ def _theme_url(local_url: str | None) -> str:
     return _DEFAULT_THEME_URL
 
 
-def _period_label(token: str) -> str:
-    """Human date shown in the header, mirroring generator.draw_headers."""
+#: Same English as lootboard.generator.MONTH_NAMES (so the same Dutch); kept
+#: here so the Web API doesn't import the PIL generator.
+_MONTH_NAMES = [
+    msg("January"), msg("February"), msg("March"), msg("April"), msg("May"), msg("June"),
+    msg("July"), msg("August"), msg("September"), msg("October"), msg("November"), msg("December"),
+]
+
+
+def _period_label(token: str, loc: str = "en") -> str:
+    """Human date shown in the header, mirroring generator.draw_headers, in
+    the group's language (``loc``)."""
     if token == "all":
-        return "All Time"
+        return tr("All Time", loc)
     if len(token) == 6 and token.isdigit():  # YYYYMM
-        return calendar.month_name[int(token[4:6])]
+        return tr(_MONTH_NAMES[int(token[4:6]) - 1], loc)
     if len(token) == 8 and token.isdigit():  # YYYYMMDD
-        return f"{calendar.month_name[int(token[4:6])]} {int(token[6:8])}, {token[:4]}"
+        return tr("{month} {day}, {year}", loc, month=tr(_MONTH_NAMES[int(token[4:6]) - 1], loc),
+                  day=int(token[6:8]), year=token[:4])
     if "W" in token:
-        return "This Week"
+        return tr("This Week", loc)
     return token
 
 
@@ -412,11 +423,14 @@ async def group_lootboard(group_id: int):
             total_value = sum(qv[1] for _, qv in agg.items())
 
             # Header prefix mirrors generator.draw_headers (group 2 == all players).
-            date_label = _period_label(token)
+            # The header is in the group's language, as on the PIL board.
+            loc = group_locale(s, group_id)
+            date_label = _period_label(token, loc)
             if group_id == 2:
-                header = f"Tracked Drops - All Players ({date_label}) - "
+                header = tr("Tracked Drops - All Players ({date}) - ", loc, date=date_label)
             else:
-                header = f"{group.group_name}'s Tracked Drops for {date_label} - "
+                header = tr("{server}'s Tracked Drops for {date} - ", loc,
+                            server=group.group_name, date=date_label)
 
             return {
                 "group_id": group_id,

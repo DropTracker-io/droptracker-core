@@ -28,6 +28,7 @@ from typing import Optional
 # Sibling service, stdlib-only at import time for the same reason as this
 # module (its db imports are function-local), so importing it here is safe.
 from services.event_buyins import sync_buyin_team, sync_buyin_teams
+from utils.i18n import msg
 
 
 class SignupError(Exception):
@@ -81,9 +82,9 @@ def signups_closed(ev, now: Optional[datetime] = None) -> Optional[str]:
     now = now or datetime.now()
     ends_at = getattr(ev, "ends_at", None)
     if getattr(ev, "status", None) == "past" or (ends_at and ends_at < now):
-        return "This event is over — sign-ups are closed."
+        return msg("This event is over — sign-ups are closed.")
     if not getattr(ev, "allow_late_signups", False) and event_started(ev, now):
-        return "Sign-ups closed when the event began."
+        return msg("Sign-ups closed when the event began.")
     return None
 
 
@@ -134,13 +135,13 @@ def assert_player_eligible(session, ev, player_id: int) -> None:
         return
     if not (player_group_ids(session, player_id) & gids):
         raise SignupError(403, "Not a group member",
-                          "That account is not a member of a participating clan.")
+                          msg("That account is not a member of a participating clan."))
 
 
 # The message a player sees when they can't be auto-signed-up because they
 # belong to several clans competing in the SAME event (G7). The only resolution
 # is a manual admin add to a specific team, so we tell them exactly that.
-MULTI_CLAN_SIGNUP_MESSAGE = (
+MULTI_CLAN_SIGNUP_MESSAGE = msg(
     "You're a member of more than one clan taking part in this event, so we "
     "can't add you to a team automatically — we don't know which side you're "
     "on. Ask a leader of the clan you want to play for to add you to one of "
@@ -245,14 +246,14 @@ def perform_signup(session, ev, player, user_id: int, team_id: Optional[int] = N
     formation = getattr(ev, "formation_mode", None) or "admin_assign"
     if not is_self_signup_mode(ev):
         raise SignupError(403, "Sign-ups closed",
-                          "This event's teams are set by its admins.")
+                          msg("This event's teams are set by its admins."))
     # Over, or begun without late sign-ups enabled (web70a). Checked after the
     # mode so an admin-assigned event keeps its precise "admins place players"
     # answer rather than a window message it never had.
     assert_signups_open(ev)
     if formation == "self_join" and ev.join_code:
         if not isinstance(join_code, str) or join_code.strip() != ev.join_code:
-            raise SignupError(403, "Join code required", "The join code is missing or wrong.")
+            raise SignupError(403, "Join code required", msg("The join code is missing or wrong."))
 
     assert_player_eligible(session, ev, player.player_id)
     # G7: a player in several participating clans can't be auto-placed — which
@@ -266,8 +267,8 @@ def perform_signup(session, ev, player, user_id: int, team_id: Optional[int] = N
     other = existing_entry_player_id(session, ev, user_id)
     if other is not None and other != player.player_id:
         raise SignupError(409, "Already signed up",
-                          "You've already entered this event with another account. "
-                          "Only one account per person can take part.")
+                          msg("You've already entered this event with another account. "
+                          "Only one account per person can take part."))
 
     from db.models import EventSignup, EventTeamMember
 
@@ -297,8 +298,8 @@ def perform_signup(session, ev, player, user_id: int, team_id: Optional[int] = N
     teams = eligible_teams(session, ev, player.player_id)
     if not teams:
         if _is_clan_vs_clan(ev):
-            raise SignupError(404, "No team", "Your clan has no team on this event yet.")
-        raise SignupError(404, "No teams", "This event has no teams to join yet.")
+            raise SignupError(404, "No team", msg("Your clan has no team on this event yet."))
+        raise SignupError(404, "No teams", msg("This event has no teams to join yet."))
 
     # Already placed? Idempotent.
     placed = (
@@ -316,7 +317,7 @@ def perform_signup(session, ev, player, user_id: int, team_id: Optional[int] = N
         else:
             team = next((t for t in teams if t.id == team_id), None)
             if team is None:
-                raise SignupError(422, "Pick a team", "Choose one of your clan's teams to join.")
+                raise SignupError(422, "Pick a team", msg("Choose one of your clan's teams to join."))
     else:  # auto_assign — balance onto the smallest eligible team.
         counts = _team_counts(session, [t.id for t in teams])
         team = min(teams, key=lambda t: (counts.get(t.id, 0), t.id))

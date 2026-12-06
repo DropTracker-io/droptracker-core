@@ -22,6 +22,8 @@ import json
 import time
 from typing import Callable, Iterable, Optional
 
+from utils.i18n import msg, tr
+
 #: "Did you mean?" buttons: ``dtsubmit:namepick:<token>:<choice>`` where
 #: ``<choice>`` is a candidate index, ``t`` (keep what I typed) or ``x`` (cancel).
 NAME_PICK_PREFIX = "dtsubmit:namepick:"
@@ -354,25 +356,55 @@ def resolve_fields(sub_type: str, fields: dict, *, items: Optional[NameCatalog],
     return out, corrections, None
 
 
-def question_text(question: dict) -> str:
+#: The "did you mean?" sentences per field label, (one candidate, several),
+#: written out whole so each translates as one sentence.
+_QUESTION_TEXTS = {
+    "an item": (
+        msg("We don't have an item called “{raw}”. Did you mean **{name}**? "
+            "Nothing has been submitted yet."),
+        msg("We don't have an item called “{raw}”. Pick the one you meant below. "
+            "Nothing has been submitted yet."),
+    ),
+    "a boss or NPC": (
+        msg("We don't have a boss or NPC called “{raw}”. Did you mean **{name}**? "
+            "Nothing has been submitted yet."),
+        msg("We don't have a boss or NPC called “{raw}”. Pick the one you meant below. "
+            "Nothing has been submitted yet."),
+    ),
+    "a boss": (
+        msg("We don't have a boss called “{raw}”. Did you mean **{name}**? "
+            "Nothing has been submitted yet."),
+        msg("We don't have a boss called “{raw}”. Pick the one you meant below. "
+            "Nothing has been submitted yet."),
+    ),
+}
+
+
+def question_text(question: dict, loc: str = "en") -> str:
     """The member-facing "did you mean?" sentence for a :func:`resolve_fields`
     question."""
     raw, label = question["raw"], question["label"]
     candidates = question["candidates"]
+    texts = _QUESTION_TEXTS.get(label)
+    if texts is None:  # an unknown label: English, as before
+        texts = (f"We don't have {label} called “{{raw}}”. Did you mean **{{name}}**? "
+                 "Nothing has been submitted yet.",
+                 f"We don't have {label} called “{{raw}}”. Pick the one you meant "
+                 "below. Nothing has been submitted yet.")
     if len(candidates) == 1:
-        return (f"We don't have {label} called “{raw}”. Did you mean "
-                f"**{candidates[0]}**? Nothing has been submitted yet.")
-    return (f"We don't have {label} called “{raw}”. Pick the one you meant "
-            "below. Nothing has been submitted yet.")
+        return tr(texts[0], loc, raw=raw, name=candidates[0])
+    return tr(texts[1], loc, raw=raw)
 
 
-def correction_lines(corrections) -> list:
+def correction_lines(corrections, loc: str = "en") -> list:
     """Lines telling the member what a corrected name was recorded as."""
-    return [f"-# Recorded as **{resolved}** (you typed “{typed}”)."
+    return [tr("-# Recorded as **{resolved}** (you typed “{typed}”).", loc,
+               resolved=resolved, typed=typed)
             for _field, typed, resolved in corrections]
 
 
-def pick_components(token: str, candidates, *, allow_as_typed: bool = True) -> list:
+def pick_components(token: str, candidates, *, allow_as_typed: bool = True,
+                    loc: str = "en") -> list:
     """Raw Discord components for a "did you mean?" question: one button per
     candidate, then "keep what I typed" and Cancel."""
     picks = [
@@ -382,9 +414,9 @@ def pick_components(token: str, candidates, *, allow_as_typed: bool = True) -> l
     ]
     extras = []
     if allow_as_typed:
-        extras.append({"type": 2, "style": 2, "label": "Keep what I typed",
+        extras.append({"type": 2, "style": 2, "label": tr("Keep what I typed", loc),
                        "custom_id": f"{NAME_PICK_PREFIX}{token}:{PICK_AS_TYPED}"})
-    extras.append({"type": 2, "style": 4, "label": "Cancel",
+    extras.append({"type": 2, "style": 4, "label": tr("Cancel", loc),
                    "custom_id": f"{NAME_PICK_PREFIX}{token}:{PICK_CANCEL}"})
     rows = []
     if picks:

@@ -14,6 +14,7 @@ from interactions import (
 from interactions.api.events import Component
 
 from db.models import session, GroupConfiguration
+from utils.i18n import ctx_locale, tr, user_locale
 
 POLLS_DIR = Path("/store/droptracker/disc/data/polls")
 POLLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -134,14 +135,19 @@ class GroupPollService(Extension):
         }
         _save_poll(poll_data)
 
-        embed = Embed(
-            title=f"Group Leader Poll #{poll_id}",
-            description=f"### {title}\n\n{description}\n\n**Please vote below, according to your preference.**",
-            color=0x5865F2,
-        )
-        for i, label in enumerate(option_labels):
-            embed.add_field(name=f"Option {i + 1}", value=label, inline=True)
-        embed.set_footer(text="Powered by the DropTracker | droptracker.io")
+        def _poll_embed(loc: str) -> Embed:
+            # The poll goes to each leader as a DM: its frame is in their
+            # language; the question and options are the owner's own words.
+            embed = Embed(
+                title=tr("Group Leader Poll #{poll_id}", loc, poll_id=poll_id),
+                description=f"### {title}\n\n{description}\n\n"
+                + tr("**Please vote below, according to your preference.**", loc),
+                color=0x5865F2,
+            )
+            for i, label in enumerate(option_labels):
+                embed.add_field(name=tr("Option {number}", loc, number=i + 1), value=label, inline=True)
+            embed.set_footer(text=tr("Powered by the DropTracker | droptracker.io", loc))
+            return embed
 
         buttons = [
             Button(
@@ -160,7 +166,15 @@ class GroupPollService(Extension):
         for uid in admin_ids:
             try:
                 user = await self.bot.fetch_user(int(uid))
-                await user.send(content=f"Hey, {user.mention}!\nA new poll has been created for you to vote in:\n\n", embeds=[embed], components=[action_row])
+                try:
+                    loc = user_locale(session, discord_id=uid)
+                except Exception:
+                    loc = "en"
+                await user.send(
+                    content=tr("Hey, {mention}!\nA new poll has been created for you to vote in:\n\n", loc, mention=user.mention),
+                    embeds=[_poll_embed(loc)],
+                    components=[action_row],
+                )
                 poll_data["sent_to"].append(uid)
                 sent += 1
             except Exception:
@@ -265,14 +279,15 @@ class GroupPollService(Extension):
         except (ValueError, IndexError):
             return
 
+        loc = ctx_locale(ctx)
         poll = _load_poll(poll_id)
         if not poll:
             return await ctx.send(
-                "This poll no longer exists.", ephemeral=True
+                tr("This poll no longer exists.", loc), ephemeral=True
             )
         if option_idx not in poll["votes"]:
             return await ctx.send(
-                "Invalid option for this poll.", ephemeral=True
+                tr("Invalid option for this poll.", loc), ephemeral=True
             )
 
         voter = str(ctx.author.id)
@@ -286,6 +301,7 @@ class GroupPollService(Extension):
 
         chosen_label = poll["options"][int(option_idx)]
         await ctx.send(
-            f"Your vote for **{chosen_label}** on poll **#{poll_id}** has been recorded. Thank you!",
+            tr("Your vote for **{option}** on poll **#{poll_id}** has been recorded. Thank you!",
+               loc, option=chosen_label, poll_id=poll_id),
             ephemeral=True,
         )

@@ -220,6 +220,18 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     # Read at send time by services/notification_text.py (is_plain_text,
     # member_pings_enabled). PLAIN_TEXT_TYPE_OPTIONS mirrors its
     # PLAIN_TEXT_OPTIONS; tests/unit/test_notification_style.py keeps them equal.
+    # Read by utils/i18n.group_locale: the language of the bot's DEFAULT
+    # wording in this group's channel posts. A group's own message text and
+    # embed designs go out exactly as written, whatever this says.
+    {
+        "key": "language",
+        "label": "Bot language",
+        "category": "style",
+        "type": "select",
+        "help": "Language of the bot's posts in your server: notifications, event posts and boards. Text you wrote yourself (custom messages and embed designs) is sent as written. Item, NPC and boss names stay in English, as in game.",
+        "default": "en",
+        "options": ["en", "nl"],
+    },
     {
         "key": "notification_pings",
         "label": "Ping members",

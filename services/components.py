@@ -7,6 +7,7 @@ from interactions.models import ContainerComponent, ThumbnailComponent, Separato
 from utils.app_emojis import partial_emoji as app_partial_emoji
 from utils.site_urls import PREMIUM_URL, WEBSITE_URL
 from services.guild_permissions import INVITE_PERMISSIONS
+from utils.i18n import ctx_locale, tr
 
 # One invite URL for every surface. Previously this file asked for
 # permissions=8 (Administrator) while the website's /meta/bot-invite asked
@@ -22,7 +23,7 @@ logo_media = UnfurledMediaItem(
 
 
 
-def info_action_row() -> ActionRow:
+def info_action_row(loc: str = "en") -> ActionRow:
     """The "how do I set this up" button pair.
 
     A function rather than a module constant because the button emoji are
@@ -32,13 +33,13 @@ def info_action_row() -> ActionRow:
     """
     return ActionRow(
         Button(
-            label="View Player Setup/Info",
+            label=tr("View Player Setup/Info", loc),
             style=ButtonStyle.GRAY,
             emoji=app_partial_emoji("newmember"),
             custom_id="player_setup_info"
         ),
         Button(
-            label="View Clan Setup Guide",
+            label=tr("View Clan Setup Guide", loc),
             style=ButtonStyle.GRAY,
             emoji=app_partial_emoji("developer"),
             custom_id="clan_setup_info"
@@ -64,7 +65,7 @@ async def get_external_latency():
 
 
 
-async def build_help_components(bot=None):
+async def build_help_components(bot=None, loc: str = "en"):
     """
     Build the help menu components with dynamically-resolved command IDs.
 
@@ -109,6 +110,7 @@ async def build_help_components(bot=None):
     remove_points_id   = await _cid("remove-group-points")
     points_audit_id    = await _cid("group-points-audit")
     settings_id        = await _cid("settings")
+    language_id        = await _cid("language")
     clan_log_id        = await _cid("clan-log")
     group_setup_id     = await _cid("group-setup")
 
@@ -118,10 +120,10 @@ async def build_help_components(bot=None):
             SectionComponent(
                 components=[
                     TextDisplayComponent(
-                        content="## Help Menu",
+                        content="## " + tr("Help Menu", loc),
                     ),
                     TextDisplayComponent(
-                        content=f"-# Guides for everything are in [our docs]({WEBSITE_URL}/docs).\n"
+                        content="-# " + tr("Guides for everything are in [our docs]({url}).", loc, url=f"{WEBSITE_URL}/docs") + "\n"
                     ),
                 ],
                 accessory=ThumbnailComponent(media=logo_media)
@@ -129,49 +131,50 @@ async def build_help_components(bot=None):
             SeparatorComponent(divider=True),
             TextDisplayComponent(
                 content=(
-                    "**User Commands**\n"
-                    f"-# </settings:{settings_id}> - Your notifications and privacy, all in one panel.\n"
-                    f"-# </accounts:{accounts_id}> - View your currently claimed in-game accounts.\n"
-                    f"-# </claim-rsn:{claim_rsn_id}> - Claim an in-game character as belonging to your Discord account.\n"
-                    f"-# </unclaim-rsn:{unclaim_rsn_id}> - Remove a RuneScape account from your Discord account.\n"
-                    f"-# </dm-settings:{dm_settings_id}> - Configure your direct message notification preferences.\n"
-                    f"-# </death-message:{death_message_id}> - Write what your clan sees when you die (if your clan allows members' own messages).\n"
-                    f"-# </hideme:{hideme_id}> - Toggle whether your character(s) appear on public leaderboards/global channels.\n"
-                    f"-# </pingme:{pingme_id}> - Toggle whether you get pinged when your submissions are sent to Discord.\n"
-                    f"-# </my-points:{my_points_id}> - View your clan points: your rank, your accounts and your recent awards.\n"
-                    f"-# </group-points:{group_points_id}> - Browse this server's points leaderboard, by period or season.\n"
-                    f"-# </lookup:{lookup_id}> - Look up another player's clan points and DropTracker stats.\n"
-                    f"-# </clan-log:{clan_log_id}> - See which boss uniques your clan has, and what's still missing.\n"
-                    f"-# </submit drop:{submit_id}> - Manually submit something you received, if the plugin missed it.\n"
-                    "-# > Swap `drop` for `clog`, `pb`, `ca` or `pet` to submit any other achievement type.\n"
+                    "**" + tr("User Commands", loc) + "**\n"
+                    "-# " + tr("{cmd} - Your notifications and privacy, all in one panel.", loc, cmd=f"</settings:{settings_id}>") + "\n"
+                    "-# " + tr("{cmd} - Choose the language the bot uses when it replies to you or DMs you.", loc, cmd=f"</language:{language_id}>") + "\n"
+                    "-# " + tr("{cmd} - View your currently claimed in-game accounts.", loc, cmd=f"</accounts:{accounts_id}>") + "\n"
+                    "-# " + tr("{cmd} - Claim an in-game character as belonging to your Discord account.", loc, cmd=f"</claim-rsn:{claim_rsn_id}>") + "\n"
+                    "-# " + tr("{cmd} - Remove a RuneScape account from your Discord account.", loc, cmd=f"</unclaim-rsn:{unclaim_rsn_id}>") + "\n"
+                    "-# " + tr("{cmd} - Configure your direct message notification preferences.", loc, cmd=f"</dm-settings:{dm_settings_id}>") + "\n"
+                    "-# " + tr("{cmd} - Write what your clan sees when you die (if your clan allows members' own messages).", loc, cmd=f"</death-message:{death_message_id}>") + "\n"
+                    "-# " + tr("{cmd} - Toggle whether your character(s) appear on public leaderboards/global channels.", loc, cmd=f"</hideme:{hideme_id}>") + "\n"
+                    "-# " + tr("{cmd} - Toggle whether you get pinged when your submissions are sent to Discord.", loc, cmd=f"</pingme:{pingme_id}>") + "\n"
+                    "-# " + tr("{cmd} - View your clan points: your rank, your accounts and your recent awards.", loc, cmd=f"</my-points:{my_points_id}>") + "\n"
+                    "-# " + tr("{cmd} - Browse this server's points leaderboard, by period or season.", loc, cmd=f"</group-points:{group_points_id}>") + "\n"
+                    "-# " + tr("{cmd} - Look up another player's clan points and DropTracker stats.", loc, cmd=f"</lookup:{lookup_id}>") + "\n"
+                    "-# " + tr("{cmd} - See which boss uniques your clan has, and what's still missing.", loc, cmd=f"</clan-log:{clan_log_id}>") + "\n"
+                    "-# " + tr("{cmd} - Manually submit something you received, if the plugin missed it.", loc, cmd=f"</submit drop:{submit_id}>") + "\n"
+                    "-# > " + tr("Swap `drop` for `clog`, `pb`, `ca` or `pet` to submit any other achievement type.", loc) + "\n"
                 )
             ),
             SeparatorComponent(divider=True),
             TextDisplayComponent(
                 content=(
-                    "**Group Leader / Admin Commands**\n"
-                    f"-# </group-setup:{group_setup_id}> - Set up your clan's group, or change its settings, right here in Discord.\n"
-                    f"-# </sync-wom:{sync_wom_id}> - Refresh your member list from WiseOldMan now (once every 24 hours).\n"
-                    f"-# </force-group-sync:{force_sync_id}> - Force a WiseOldMan membership sync for your group.\n"
-                    f"-# </toggle-split-tracking:{split_tracking_id}> - Enable or disable split GP tracking for your group.\n"
-                    f"-# </add-group-points:{add_points_id}> - Manually add points to a member's balance.\n"
-                    f"-# </remove-group-points:{remove_points_id}> - Manually remove points from a member's balance.\n"
-                    f"-# </group-points-audit:{points_audit_id}> - View recent manual point adjustments for your group.\n"
-                    f"-# </reset-group-points:{reset_points_id}> - Reset your group's points back to zero.\n"
-                    f"-# </send_player_faq:{player_faq_id}> - Post a player FAQ/setup message to a channel.\n"
-                    "-# > Right-click menus: **Modify Entry** (on a drop notification) to edit or delete it, "
-                    "and **Player Lookup** (on a member) to view their tracked accounts.\n"
+                    "**" + tr("Group Leader / Admin Commands", loc) + "**\n"
+                    "-# " + tr("{cmd} - Set up your clan's group, or change its settings, right here in Discord.", loc, cmd=f"</group-setup:{group_setup_id}>") + "\n"
+                    "-# " + tr("{cmd} - Refresh your member list from WiseOldMan now (once every 24 hours).", loc, cmd=f"</sync-wom:{sync_wom_id}>") + "\n"
+                    "-# " + tr("{cmd} - Force a WiseOldMan membership sync for your group.", loc, cmd=f"</force-group-sync:{force_sync_id}>") + "\n"
+                    "-# " + tr("{cmd} - Enable or disable split GP tracking for your group.", loc, cmd=f"</toggle-split-tracking:{split_tracking_id}>") + "\n"
+                    "-# " + tr("{cmd} - Manually add points to a member's balance.", loc, cmd=f"</add-group-points:{add_points_id}>") + "\n"
+                    "-# " + tr("{cmd} - Manually remove points from a member's balance.", loc, cmd=f"</remove-group-points:{remove_points_id}>") + "\n"
+                    "-# " + tr("{cmd} - View recent manual point adjustments for your group.", loc, cmd=f"</group-points-audit:{points_audit_id}>") + "\n"
+                    "-# " + tr("{cmd} - Reset your group's points back to zero.", loc, cmd=f"</reset-group-points:{reset_points_id}>") + "\n"
+                    "-# " + tr("{cmd} - Post a player FAQ/setup message to a channel.", loc, cmd=f"</send_player_faq:{player_faq_id}>") + "\n"
+                    "-# > " + tr("Right-click menus: **Modify Entry** (on a drop notification) to edit or delete it, "
+                                 "and **Player Lookup** (on a member) to view their tracked accounts.", loc) + "\n"
                 )
             ),
             SeparatorComponent(divider=True),
             ActionRow(
                 Button(
-                    label="Docs",
+                    label=tr("Docs", loc),
                     style=ButtonStyle.URL,
                     url=f"{WEBSITE_URL}/docs"
                 ),
                 Button(
-                    label="Join our Discord",
+                    label=tr("Join our Discord", loc),
                     style=ButtonStyle.URL,
                     url="https://discord.gg/droptracker"
                 ),
@@ -181,36 +184,42 @@ async def build_help_components(bot=None):
                     url="https://github.com/DropTracker-io/"
                 ),
                 Button(
-                    label="Support us",
+                    label=tr("Support us", loc),
                     style=ButtonStyle.URL,
                     url=PREMIUM_URL
                 )
             ),
             SeparatorComponent(divider=True),
-            info_action_row(),
+            info_action_row(loc),
             SeparatorComponent(divider=True),
         )
     ]
 
 
-invite_components = [
-    ContainerComponent(
+def build_invite_components(loc: str = "en"):
+    return [_invite_container(loc)]
+
+
+def _invite_container(loc: str = "en"):
+    return ContainerComponent(
         SeparatorComponent(divider=True),
         SectionComponent(
             components=[
                 TextDisplayComponent(
-                    content="## Invite me to your Discord Server",
+                    content="## " + tr("Invite me to your Discord Server", loc),
                 ),
             ],
             accessory=Button(
-                label="Invite the DropTracker.io Bot",
+                label=tr("Invite the DropTracker.io Bot", loc),
                 style=ButtonStyle.LINK,
                 url=BOT_INVITE_URL
             )
         ),
         SeparatorComponent(divider=True),
     )
-]
+
+
+invite_components = build_invite_components()
 
 
 async def _command_mentions(bot, names):
@@ -232,7 +241,7 @@ async def _command_mentions(bot, names):
     return out
 
 
-async def build_player_setup(bot=None, group_name=None):
+async def build_player_setup(bot=None, group_name=None, loc: str = "en"):
     """The members' getting-started guide (``/send_player_faq`` and the
     "player setup" button), worded by ``utils.member_guide`` so it matches
     the copy the website posts.
@@ -244,13 +253,13 @@ async def build_player_setup(bot=None, group_name=None):
 
     mentions = await _command_mentions(
         bot, ["claim-rsn", "pingme", "hideme", "submit drop", "my-points", "settings"])
-    body = "\n\n".join(f"**{h}**\n{b}" for h, b in member_guide.sections(lambda n: mentions[n]))
+    body = "\n\n".join(f"**{h}**\n{b}" for h, b in member_guide.sections(lambda n: mentions[n], loc))
     return [
         ContainerComponent(
             SectionComponent(
                 components=[
-                    TextDisplayComponent(content=f"## {member_guide.TITLE}"),
-                    TextDisplayComponent(content=member_guide.intro(group_name)),
+                    TextDisplayComponent(content=f"## {tr(member_guide.TITLE, loc)}"),
+                    TextDisplayComponent(content=member_guide.intro(group_name, loc)),
                 ],
                 accessory=ThumbnailComponent(media=logo_media),
             ),
@@ -259,15 +268,15 @@ async def build_player_setup(bot=None, group_name=None):
             SeparatorComponent(divider=True),
             TextDisplayComponent(
                 content=(
-                    "-# **What do you store about me?** Your account's Jagex account hash (it stays the same "
-                    "through name changes), what you submit, and your Discord id once you link. "
-                    f"[Privacy policy]({WEBSITE_URL}/privacy)"
+                    "-# " + tr("**What do you store about me?** Your account's Jagex account hash (it stays the same "
+                               "through name changes), what you submit, and your Discord id once you link. "
+                               "[Privacy policy]({url})", loc, url=f"{WEBSITE_URL}/privacy")
                 )
             ),
             ActionRow(
-                Button(label="Get the plugin", style=ButtonStyle.LINK, url=member_guide.PLUGIN_URL),
-                Button(label="Link your account", style=ButtonStyle.LINK, url=member_guide.REGISTER_URL),
-                Button(label="Docs", style=ButtonStyle.LINK, url=member_guide.DOCS_URL),
+                Button(label=tr("Get the plugin", loc), style=ButtonStyle.LINK, url=member_guide.PLUGIN_URL),
+                Button(label=tr("Link your account", loc), style=ButtonStyle.LINK, url=member_guide.REGISTER_URL),
+                Button(label=tr("Docs", loc), style=ButtonStyle.LINK, url=member_guide.DOCS_URL),
             ),
         )
     ]
@@ -286,7 +295,7 @@ def _free_feature_lines() -> list:
         s.close()
 
 
-async def build_clan_setup(bot=None):
+async def build_clan_setup(bot=None, loc: str = "en"):
     """"What is DropTracker?": what a clan gets (free), and how to start.
 
     The feature list is the Free plan's own list (``subscription_tiers``,
@@ -306,41 +315,43 @@ async def build_clan_setup(bot=None):
         ContainerComponent(
             SectionComponent(
                 components=[
-                    TextDisplayComponent(content="## What is The DropTracker?"),
+                    TextDisplayComponent(content="## " + tr("What is The DropTracker?", loc)),
                     TextDisplayComponent(
-                        content=(
+                        content=tr(
                             "Loot and achievement tracking for Old School RuneScape clans. Members install "
                             "one RuneLite plugin, and their drops, personal bests, collection logs, pets "
-                            "and more show up here in Discord and on the website."
+                            "and more show up here in Discord and on the website.", loc
                         )
                     ),
                 ],
                 accessory=ThumbnailComponent(media=logo_media),
             ),
             SeparatorComponent(divider=True),
-            TextDisplayComponent(content=f"**Free for every clan**\n{free}"),
+            TextDisplayComponent(content="**" + tr("Free for every clan", loc) + f"**\n{free}"),
             SeparatorComponent(divider=True),
             TextDisplayComponent(
-                content=(
+                content=tr(
                     "**Get started in about two minutes**\n"
                     "You need a [Wise Old Man group](https://wiseoldman.net/groups) for your clan "
                     "(we sync members from it) and Manage Server in this server.\n"
-                    f"- Run {mentions['group-setup']} right here, or\n"
-                    f"- use the [setup wizard on the website]({WEBSITE_URL}/groups/new)."
+                    "- Run {cmd} right here, or\n"
+                    "- use the [setup wizard on the website]({url}).",
+                    loc, cmd=mentions['group-setup'], url=f"{WEBSITE_URL}/groups/new",
                 )
             ),
             SeparatorComponent(divider=True),
             TextDisplayComponent(
-                content=(
-                    f"-# Paid plans add a Hall of Fame, a clan website and faster lootboards. "
-                    f"[Compare plans]({PREMIUM_URL}). Every command: {mentions['help']}. "
-                    "Questions? [Join our Discord](https://discord.gg/droptracker)."
+                content="-# " + tr(
+                    "Paid plans add a Hall of Fame, a clan website and faster lootboards. "
+                    "[Compare plans]({url}). Every command: {cmd}. "
+                    "Questions? [Join our Discord](https://discord.gg/droptracker).",
+                    loc, url=PREMIUM_URL, cmd=mentions['help'],
                 )
             ),
             ActionRow(
-                Button(label="Set up on the website", style=ButtonStyle.LINK, url=f"{WEBSITE_URL}/groups/new"),
-                Button(label="Docs", style=ButtonStyle.LINK, url=f"{WEBSITE_URL}/docs/create-group"),
-                Button(label="Invite the bot", style=ButtonStyle.LINK, url=BOT_INVITE_URL),
+                Button(label=tr("Set up on the website", loc), style=ButtonStyle.LINK, url=f"{WEBSITE_URL}/groups/new"),
+                Button(label=tr("Docs", loc), style=ButtonStyle.LINK, url=f"{WEBSITE_URL}/docs/create-group"),
+                Button(label=tr("Invite the bot", loc), style=ButtonStyle.LINK, url=BOT_INVITE_URL),
             ),
         )
     ]
@@ -365,13 +376,13 @@ class Components(Extension):
 
 
     async def send_player_setup_info(self, ctx: ComponentContext):
-        components = await build_player_setup(self.bot)
+        components = await build_player_setup(self.bot, loc=ctx_locale(ctx))
         await ctx.send(components=components, ephemeral=True)
 
 
 
     async def send_clan_setup_info(self, ctx: ComponentContext):
-        components = await build_clan_setup(self.bot)
+        components = await build_clan_setup(self.bot, loc=ctx_locale(ctx))
         await ctx.send(components=components, ephemeral=True)
 
 

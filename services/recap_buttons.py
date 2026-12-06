@@ -52,6 +52,7 @@ from interactions import (
 from interactions.api.events import Component
 
 from db.app_logger import AppLogger
+from utils.i18n import ctx_locale, msg, tr
 
 app_logger = AppLogger()
 
@@ -76,10 +77,14 @@ CONFIG_KEY = "dm_monthly_recap"
 ACCOUNTS_KEY = "recap_accounts"
 
 SETTINGS_URL = "https://www.droptracker.io/settings"
-_UNLINKED = (
+_UNLINKED = msg(
     "Couldn't find a DropTracker account linked to this Discord user — "
-    f"sign in at {SETTINGS_URL} and you can set this there."
+    "sign in at {url} and you can set this there."
 )
+
+
+def _unlinked(loc: str = "en") -> str:
+    return tr(_UNLINKED, loc, url=SETTINGS_URL)
 
 
 # --------------------------------------------------------------------------- #
@@ -183,7 +188,7 @@ def _group_name(group_id: int) -> str:
         s.close()
 
 
-async def _leaderboard_embed(group_id: int, period: str) -> Optional[dict]:
+async def _leaderboard_embed(group_id: int, period: str, loc: str = "en") -> Optional[dict]:
     """That month's lootboard — the graphical board, not a rewritten list.
 
     It's the same image the clan already sees in its own channel, rendered for
@@ -207,11 +212,11 @@ async def _leaderboard_embed(group_id: int, period: str) -> Optional[dict]:
         return None
 
     return {
-        "title": f"{_group_name(group_id)} — {format_period(period)} loot",
+        "title": tr("{group} — {period} loot", loc, group=_group_name(group_id), period=format_period(period, loc)),
         "url": group_recap_url(group_id, period),
         "image": {"url": url},
         "color": 0xC8A24C,
-        "footer": {"text": "Only you can see this · full recap on the site"},
+        "footer": {"text": tr("Only you can see this · full recap on the site", loc)},
     }
 
 
@@ -225,6 +230,7 @@ def build_picker(
     *,
     note: str = "",
     card_player_id: Optional[int] = None,
+    loc: str = "en",
 ) -> tuple[str, list]:
     """The ephemeral picker: one multi-select with the current choice ticked.
 
@@ -242,25 +248,27 @@ def build_picker(
     )
 
     if opted_in:
-        current = f"Currently: {preference_phrase(preference, players)}."
+        current = tr("Currently: {choice}.", loc, choice=preference_phrase(preference, players, loc))
         mode, _ids = parse_account_preference(preference)
         if mode == MODE_BEST and card_player_id is not None:
             name = next((n for pid, n, _h in players if pid == card_player_id), None)
             if name:
-                current += f" This month that was **{name}**."
+                current += " " + tr("This month that was **{name}**.", loc, name=name)
     else:
-        current = (
+        current = tr(
             "Currently: off — this was your one free recap. Pick accounts below "
-            "and we'll keep them coming."
+            "and we'll keep them coming.", loc
         )
     content = (
-        f"{note}**Which accounts should get a monthly recap?**\n"
+        f"{note}**" + tr("Which accounts should get a monthly recap?", loc) + "**\n"
         f"{current}\n"
-        "Tick the accounts you want a card for, or one of the two automatic "
-        "options. Tick nothing to stop these DMs."
+        + tr(
+            "Tick the accounts you want a card for, or one of the two automatic "
+            "options. Tick nothing to stop these DMs.", loc
+        )
     )
     options = []
-    for option in account_picker_options(players, preference):
+    for option in account_picker_options(players, preference, loc):
         extra = {"description": option["description"]} if option.get("description") else {}
         options.append(
             StringSelectOption(
@@ -270,7 +278,7 @@ def build_picker(
         )
     select = StringSelectMenu(
         *options,
-        placeholder="Choose which accounts get a recap…",
+        placeholder=tr("Choose which accounts get a recap…", loc),
         min_values=0,
         max_values=len(options),
         custom_id=ACCOUNT_SET_ID,
@@ -319,7 +327,7 @@ class RecapButtons(Extension):
                 description="recap_buttons",
             )
             try:
-                await ctx.send("Something went wrong — try again in a moment.", ephemeral=True)
+                await ctx.send(tr("Something went wrong — try again in a moment.", ctx_locale(ctx)), ephemeral=True)
             except Exception:
                 pass
 
@@ -333,10 +341,11 @@ class RecapButtons(Extension):
         # fallback render takes a second or two — longer than Discord's 3s
         # window for a first response.
         await ctx.defer(ephemeral=True)
-        embed = await _leaderboard_embed(group_id, period)
+        loc = ctx_locale(ctx)
+        embed = await _leaderboard_embed(group_id, period, loc)
         if not embed:
             await ctx.send(
-                "That month's lootboard isn't available any more.", ephemeral=True
+                tr("That month's lootboard isn't available any more.", loc), ephemeral=True
             )
             return
         # Ephemeral: dozens of people pressing this shouldn't each add a message
@@ -346,28 +355,29 @@ class RecapButtons(Extension):
     async def _respond(self, ctx: ComponentContext, opted_in: bool):
         from services.recap_delivery import CHOOSE_ACCOUNTS_LABEL, preference_phrase
 
+        loc = ctx_locale(ctx)
         state = _account_state(str(ctx.author.id))
         if state is None or not _write_config(state[0], {CONFIG_KEY: "true" if opted_in else "false"}):
-            await ctx.send(_UNLINKED, ephemeral=True)
+            await ctx.send(_unlinked(loc), ephemeral=True)
             return
         _user_id, players, preference, _was_opted_in = state
         if opted_in:
-            message = "✅ You'll get your recap on the 1st of each month"
             if len(players) > 1:
                 # Say what the default means for them, and where to change it —
                 # opting in is the moment the account question first matters.
-                message += (
-                    f" — for {preference_phrase(preference, players)}. "
-                    f"**{CHOOSE_ACCOUNTS_LABEL}** below picks which."
+                message = tr(
+                    "✅ You'll get your recap on the 1st of each month — for {choice}. "
+                    "**{button}** below picks which.",
+                    loc, choice=preference_phrase(preference, players, loc), button=tr(CHOOSE_ACCOUNTS_LABEL, loc),
                 )
             else:
-                message += "."
-            message += f" Change it any time in your [settings]({SETTINGS_URL})."
+                message = tr("✅ You'll get your recap on the 1st of each month.", loc)
+            message += " " + tr("Change it any time in your [settings]({url}).", loc, url=SETTINGS_URL)
         else:
-            message = (
+            message = tr(
                 "🔕 No more monthly recaps. You can still read them any time on your "
                 "profile, and turn them back on in your "
-                f"[settings]({SETTINGS_URL})."
+                "[settings]({url}).", loc, url=SETTINGS_URL,
             )
         await ctx.send(message, ephemeral=True)
 
@@ -376,20 +386,21 @@ class RecapButtons(Extension):
             card_player_id: Optional[int] = int(custom_id[len(ACCOUNT_PICK_PREFIX):])
         except ValueError:
             card_player_id = None
+        loc = ctx_locale(ctx)
         state = _account_state(str(ctx.author.id))
         if state is None:
-            await ctx.send(_UNLINKED, ephemeral=True)
+            await ctx.send(_unlinked(loc), ephemeral=True)
             return
         _user_id, players, preference, opted_in = state
         if not players:
             await ctx.send(
-                "You don't have any accounts linked yet — claim one with "
-                "`/claim-rsn` and the next recap can cover it.",
+                tr("You don't have any accounts linked yet — claim one with "
+                   "`/claim-rsn` and the next recap can cover it.", loc),
                 ephemeral=True,
             )
             return
         content, components = build_picker(
-            players, preference, opted_in, card_player_id=card_player_id
+            players, preference, opted_in, card_player_id=card_player_id, loc=loc
         )
         # Ephemeral even in a DM: the picker is a control, not a message worth
         # keeping, and closing it on save leaves the record (below) alone.
@@ -409,9 +420,10 @@ class RecapButtons(Extension):
         # timed-out interaction shows "This interaction failed" over a save
         # that actually happened.
         await ctx.defer(edit_origin=True)
+        loc = ctx_locale(ctx)
         state = _account_state(str(ctx.author.id))
         if state is None:
-            await ctx.edit_origin(content=_UNLINKED, components=[])
+            await ctx.edit_origin(content=_unlinked(loc), components=[])
             return
         user_id, players, current, opted_in = state
 
@@ -422,7 +434,8 @@ class RecapButtons(Extension):
         except ValueError:
             content, components = build_picker(
                 players, current, opted_in,
-                note="⚠️ **That selection didn't name any of your accounts** — try again.\n",
+                note=tr("⚠️ **That selection didn't name any of your accounts** — try again.", loc) + "\n",
+                loc=loc,
             )
             await ctx.edit_origin(content=content, components=components)
             return
@@ -441,28 +454,29 @@ class RecapButtons(Extension):
             next_preference, next_opted_in = chosen, True
 
         if not changed:
-            note = "ℹ️ **No change** — " + (
-                f"recaps still cover {preference_phrase(current, players)}.\n"
+            note = (
+                tr("ℹ️ **No change** — recaps still cover {choice}.", loc,
+                   choice=preference_phrase(current, players, loc))
                 if opted_in
-                else "recap DMs are already off.\n"
-            )
-            content, components = build_picker(players, current, opted_in, note=note)
+                else tr("ℹ️ **No change** — recap DMs are already off.", loc)
+            ) + "\n"
+            content, components = build_picker(players, current, opted_in, note=note, loc=loc)
             await ctx.edit_origin(content=content, components=components)
             return
 
         if not _write_config(user_id, updates):
             await ctx.edit_origin(
-                content="Couldn't save that — try again in a moment.", components=[]
+                content=tr("Couldn't save that — try again in a moment.", loc), components=[]
             )
             return
 
-        summary = preference_summary(next_preference, players, opted_in=next_opted_in)
+        summary = preference_summary(next_preference, players, opted_in=next_opted_in, loc=loc)
         # The record goes into the DM proper, under the card the choice was
         # made from; the ephemeral picker just closes.
         delivered = await _send_dm(ctx, summary)
         await ctx.edit_origin(
             content=(
-                "✅ **Saved** — the details are in the message below."
+                tr("✅ **Saved** — the details are in the message below.", loc)
                 if delivered
                 else summary
             ),

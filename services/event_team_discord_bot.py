@@ -34,6 +34,8 @@ from datetime import datetime
 
 from sqlalchemy import and_, or_
 
+from utils.i18n import group_locale, tr
+
 TEARDOWN_REASON = "DropTracker event team cleanup"
 PROVISION_REASON = "DropTracker event team setup"
 
@@ -1274,6 +1276,8 @@ def _team_post_payload(session, event, row, team, channel, png):
         load_event_channels,
     )
 
+    # The team channel's server reads it: the row's clan, else the host's.
+    loc = group_locale(session, getattr(row, "group_id", None) or event.group_id)
     channels = load_event_channels(session, event.id, group_id=row.group_id) \
         if row.group_id is not None else load_event_channels(session, event.id)
     if row.group_id is not None and not channels:
@@ -1289,18 +1293,18 @@ def _team_post_payload(session, event, row, team, channel, png):
         "event_name": event.name,
         "event_url": event_url(event.id),
         "team_name": team.name,
-        "standings_line": (f"\U0001F4CA Live standings & announcements: "
-                           f"<#{standings_channel}>" if standings_channel else None),
+        "standings_line": (tr("\U0001F4CA Live standings & announcements: {channel}", loc,
+                              channel=f"<#{standings_channel}>") if standings_channel else None),
     }
     layout = {"blocks": [
         {"type": "text", "content": "## {team_name} — {event_name}"},
         {"type": "text",
-         "content": "-# Your team's live board — it updates automatically "
-                    "as progress lands."},
+         "content": tr("-# Your team's live board — it updates automatically "
+                        "as progress lands.", loc)},
         {"type": "text", "content": "{standings_line}"},
         {"type": "buttons", "buttons": [
-            {"label": "\U0001F4F2 Open interactive event", "launch": True},
-            {"label": "\U0001F310 View on the site", "url": "{event_url}"},
+            {"label": tr("\U0001F4F2 Open interactive event", loc), "launch": True},
+            {"label": tr("\U0001F310 View on the site", loc), "url": "{event_url}"},
         ]},
     ]}
     enabled, supported = deeplink_enabled(), channel_supports_launch(channel)
@@ -1310,7 +1314,8 @@ def _team_post_payload(session, event, row, team, channel, png):
         layout, context,
         deep_link=enabled and supported,
         launch_link=enabled and not supported,
-        footer=event_footer_line(event.name, starts, ends),
+        footer=event_footer_line(event.name, starts, ends, loc=loc),
+        loc=loc,
     )
     board_file, image_ref = None, None
     if png:
@@ -1588,7 +1593,7 @@ def _loot_post_is_below_board(row) -> bool:
         return True
 
 
-def _team_loot_payload(event, row, team, png):
+def _team_loot_payload(event, row, team, png, loc: str = "en"):
     """``(components, file)`` for one team's lootboard message.
 
     Deliberately minimal: a heading naming the team + event and the board
@@ -1603,13 +1608,13 @@ def _team_loot_payload(event, row, team, png):
     from services.event_message_layouts import build_components, render_message_spec
 
     layout = {"blocks": [
-        {"type": "text", "content": "## \U0001F4B0 {board_title} — team loot"},
+        {"type": "text", "content": tr("## \U0001F4B0 {board_title} — team loot", loc)},
         {"type": "text",
-         "content": "-# Every drop your team has banked during this event. "
-                    "This image is regenerated about once an hour."},
+         "content": tr("-# Every drop your team has banked during this event. "
+                        "This image is regenerated about once an hour.", loc)},
     ]}
     spec = render_message_spec(
-        layout, {"board_title": board_title(event, team)}, deep_link=False)
+        layout, {"board_title": board_title(event, team, loc)}, deep_link=False, loc=loc)
     filename = f"team-loot-{event.id}-{row.team_id}.png"
     loot_file = interactions.File(io.BytesIO(png), file_name=filename)
     return build_components(spec, image_ref=f"attachment://{filename}"), loot_file
@@ -1686,7 +1691,8 @@ async def _refresh_one_loot_post(bot, session, event, row):
         row.loot_updated_at = datetime.now()
         return True, True
 
-    components, loot_file = _team_loot_payload(event, row, team, png)
+    loot_loc = group_locale(session, getattr(row, "group_id", None) or event.group_id)
+    components, loot_file = _team_loot_payload(event, row, team, png, loot_loc)
 
     outcome = _EDIT_MISSING
     if row.loot_message_id and below:

@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import json
 
+from utils.i18n import msg, tr
+
 MANUAL_POLICY_KEY = "manual_submission_policy"
 
 # Policy values (mirror the registry select). 'allow' is the implicit default.
@@ -39,11 +41,11 @@ _SYSTEM_GROUP_MAX = 2
 # the party from the game; a manual drop carries nothing, so leaving the split
 # blank used to credit a team raid's loot as solo (Frontier PvM, 2026-11-01:
 # a 4-man Fractured Archive Horn of Bran scored as a solo drop).
-RAID_PARTY_REQUIRED = (
+RAID_PARTY_REQUIRED = msg(
     "This is raid loot, so tell us who was in the raid: list the players you "
     "split it with, or confirm you did the raid solo."
 )
-RAID_SOLO_CONFLICT = (
+RAID_SOLO_CONFLICT = msg(
     "You said you did this raid solo but also listed a split. Choose one."
 )
 
@@ -71,7 +73,7 @@ def is_raid_source(npc_name) -> bool:
 
 
 def raid_party_problem(npc_name, *, players_included=None, split_size=None,
-                       raid_solo=False):
+                       raid_solo=False, loc: str = "en"):
     """Why a manual drop's raid party is unusable, or None when it's fine.
 
     Non-raid sources are never affected. For a raid, the submitter must either
@@ -86,10 +88,10 @@ def raid_party_problem(npc_name, *, players_included=None, split_size=None,
         sized = False
     has_split = bool(players_included) or sized
     if raid_solo and has_split:
-        return RAID_SOLO_CONFLICT
+        return tr(RAID_SOLO_CONFLICT, loc)
     if raid_solo or has_split:
         return None
-    return RAID_PARTY_REQUIRED
+    return tr(RAID_PARTY_REQUIRED, loc)
 
 
 # A DT2 vestige drops only after two Gold ring rolls at its boss, and events
@@ -97,7 +99,7 @@ def raid_party_problem(npc_name, *, players_included=None, split_size=None,
 # vestige itself to get event credit, which put the vestige's full price on
 # their loot (bug #262, Frontier PvM 2026-11-22: seven stand-ins, ~517M). A
 # ring is submitted as a ring; a hand-submitted vestige has to say it is one.
-VESTIGE_NOT_RING = (
+VESTIGE_NOT_RING = msg(
     "A DT2 vestige only drops after two Gold ring rolls at its boss. If you "
     "got a Gold ring, submit the Gold ring instead: events count it as the "
     "vestige, and your loot gets the ring's real value. If this really was "
@@ -105,7 +107,7 @@ VESTIGE_NOT_RING = (
 )
 
 
-def vestige_confirm_problem(item_name, confirmed=False):
+def vestige_confirm_problem(item_name, confirmed=False, loc: str = "en"):
     """Why a manual vestige drop can't be taken yet, or None.
 
     Only the four DT2 vestiges are affected, and only until the submitter
@@ -115,7 +117,7 @@ def vestige_confirm_problem(item_name, confirmed=False):
 
     if confirmed or not is_vestige(item_name):
         return None
-    return VESTIGE_NOT_RING
+    return tr(VESTIGE_NOT_RING, loc)
 
 
 def is_truthy_flag(value) -> bool:

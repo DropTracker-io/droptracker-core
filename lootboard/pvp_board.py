@@ -22,6 +22,8 @@ from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageFont
 
+from utils.i18n import group_locale, tr
+
 GLOBAL_GROUP_ID = 2
 CLANS_DIR = "/store/droptracker/disc/static/assets/img/clans"
 RECENT_SLOTS = 12
@@ -103,11 +105,13 @@ def collect_board_data(session, group_id: int, partition: Optional[int] = None
 
 
 async def _draw_header(bg_img, draw, title: str, total_loot: int, *, dynamic_colors: bool):
-    from lootboard.generator import black, get_dynamic_color, get_value_color, main_font, yellow
+    from lootboard.generator import black, get_dynamic_color, get_value_color, header_font_for, yellow
     from utils.format import format_number
 
     value_text = format_number(total_loot)
     prefix = f"{title} - "
+    # Shrinks only when the line would not fit the image.
+    main_font = header_font_for(draw, prefix + value_text, bg_img.size[0] - 20)
     prefix_w = draw.textbbox((0, 0), prefix, font=main_font)[2]
     value_w = draw.textbbox((0, 0), value_text, font=main_font)[2]
     x = int((bg_img.size[0] - (prefix_w + value_w)) / 2)
@@ -120,7 +124,7 @@ async def _draw_header(bg_img, draw, title: str, total_loot: int, *, dynamic_col
 
 
 async def _draw_recent_kills(bg_img, draw, recent: List[dict], names: Dict[int, str], min_value: int,
-                             *, dynamic_colors: bool):
+                             *, dynamic_colors: bool, loc: str = "en"):
     """The recent strip: each kill's best item, its killer and how long ago."""
     from lootboard.generator import (
         black, center_image, get_coin_image_id, get_dynamic_color, load_image_from_id,
@@ -157,7 +161,7 @@ async def _draw_recent_kills(bg_img, draw, recent: List[dict], names: Dict[int, 
             ago = f"({hours}h {minutes}m)"
         else:
             ago = f"({minutes}m)"
-        name = names.get(int(kill["player_id"]), "Unknown")
+        name = names.get(int(kill["player_id"])) or tr("Unknown", loc)
         draw.text((x + 6, y - 10), name, font=small_font, fill=text_color,
                   stroke_width=1, stroke_fill=black)
         draw.text((x, y + 35), ago, font=small_font, fill=text_color,
@@ -169,8 +173,8 @@ async def generate_pvp_board(group_id: int, session, partition: Optional[int] = 
     """Draw and save one group's PvP board; returns the file path."""
     from db.models import Group, GroupConfiguration, LootboardStyle, Player
     from lootboard.generator import (
-        _ensure_public_dir, _save_public_image, config_int, config_truthy, draw_drops_on_image,
-        draw_leaderboard, load_background_image,
+        MONTH_NAMES, _ensure_public_dir, _save_public_image, config_int, config_truthy,
+        draw_drops_on_image, draw_leaderboard, load_background_image,
     )
 
     group = session.query(Group).filter(Group.group_id == int(group_id)).first()
@@ -204,20 +208,21 @@ async def generate_pvp_board(group_id: int, session, partition: Optional[int] = 
         )
     } if ids else {}
 
-    month = calendar.month_name[partition % 100]
+    loc = group_locale(session, group_id)  # the whole server reads the board
+    month = tr(MONTH_NAMES[partition % 100 - 1], loc)
     if int(group_id) == GLOBAL_GROUP_ID:
-        title = f"PvP Loot - All Players ({month})"
+        title = tr("PvP Loot - All Players ({month})", loc, month=month)
     else:
-        title = f"{group.group_name}'s PvP Loot for {month}"
+        title = tr("{group}'s PvP Loot for {month}", loc, group=group.group_name, month=month)
 
     bg_img, draw = load_background_image(background)
     bg_img = await draw_drops_on_image(bg_img, draw, group_items, group_id,
                                        dynamic_colors=dynamic_colors, use_gp=use_gp)
     bg_img = await _draw_header(bg_img, draw, title, total, dynamic_colors=dynamic_colors)
     bg_img = await _draw_recent_kills(bg_img, draw, recent, names, min_value,
-                                      dynamic_colors=dynamic_colors)
+                                      dynamic_colors=dynamic_colors, loc=loc)
     bg_img = await draw_leaderboard(bg_img, draw, player_totals, dynamic_colors=dynamic_colors,
-                                    use_gp=use_gp, session_to_use=session)
+                                    use_gp=use_gp, session_to_use=session, loc=loc)
 
     path = board_path(group_id)
     _ensure_public_dir(path.rsplit("/", 1)[0])

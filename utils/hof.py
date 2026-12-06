@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List
 
 from utils.app_emojis import emoji as app_emoji
+from utils.i18n import msg, tr
 from utils.npc_names import canonical_encounter_name
 
 # Logical message keys stored in group_personal_best_message.boss_name for the
@@ -144,23 +145,31 @@ def construction_emoji() -> str:
     return app_emoji("construction")
 
 
-def sync_note_text() -> str:
+def sync_note_text(loc: str = "en") -> str:
     """Footer appended to the LAST message of every Hall of Fame channel.
 
     (The bottom directory in individual-boss mode, otherwise the single
     directory message.) Players assume the Hall of Fame only tracks PBs set
     after they installed the plugin, so tell them how to backfill the ones they
     already have. Lives here, not in the service, so the exact wording is
-    covered by the unit tests.
+    covered by the unit tests. ``loc``: the group's language.
     """
     construction = construction_emoji()
-    return (
+    return tr(
         "-# **Note**: You can sync all of your existing Personal Bests here by doing the following:\n"
-        f"-# 1. Build an `Adventure Log`  (min. 83 {construction} )  inside of an "
-        f"`Achievement Gallery`  (80 {construction} )  in your Player-Owned House.\n"
+        "-# 1. Build an `Adventure Log`  (min. 83 {construction} )  inside of an "
+        "`Achievement Gallery`  (80 {construction} )  in your Player-Owned House.\n"
         "-# 2. Open the Adventure Log, and click on the `Counters` tab. This will immediately "
-        "send your stored times to the DropTracker."
+        "send your stored times to the DropTracker.",
+        loc, construction=construction,
     )
+
+
+#: Month names for the ``{month_name}`` Hall of Fame token (group language).
+MONTH_NAMES = (
+    msg("January"), msg("February"), msg("March"), msg("April"), msg("May"), msg("June"),
+    msg("July"), msg("August"), msg("September"), msg("October"), msg("November"), msg("December"),
+)
 
 
 def canonical_display_name(boss_name: str) -> str:

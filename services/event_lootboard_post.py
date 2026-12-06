@@ -24,6 +24,8 @@ import hashlib
 import os
 from typing import Optional
 
+from utils.i18n import group_locale, tr
+
 KEY = "events:lootpost:{row_id}"
 KEY_TTL = 30 * 24 * 3600
 # Discord round trips per sweep, across every event (a cold rollout converges
@@ -88,8 +90,9 @@ def _state_hash(png: bytes, title: str) -> str:
     return digest.hexdigest()
 
 
-def _payload(event, png: bytes):
-    """``(components, file)``: a short heading and the board as an attachment."""
+def _payload(event, png: bytes, loc: str = "en"):
+    """``(components, file)``: a short heading and the board as an attachment,
+    in ``loc`` (the language of the group whose channel it is posted in)."""
     import io
 
     import interactions
@@ -97,13 +100,13 @@ def _payload(event, png: bytes):
     from services.event_message_layouts import build_components, render_message_spec
 
     layout = {"blocks": [
-        {"type": "text", "content": "## \U0001F4B0 Event loot: {event_name}"},
+        {"type": "text", "content": tr("## \U0001F4B0 Event loot: {event_name}", loc)},
         {"type": "text",
-         "content": "-# Every player's loot, KC and EHE (Efficient Hours towards "
-                    "Event) for this event. Redrawn about once an hour."},
+         "content": tr("-# Every player's loot, KC and EHE (Efficient Hours towards "
+                        "Event) for this event. Redrawn about once an hour.", loc)},
     ]}
-    spec = render_message_spec(layout, {"event_name": (event.name or "Event").strip()},
-                               deep_link=False)
+    spec = render_message_spec(layout, {"event_name": (event.name or tr("Event", loc)).strip()},
+                               deep_link=False, loc=loc)
     filename = f"event-loot-{event.id}.png"
     file = interactions.File(io.BytesIO(png), file_name=filename)
     return build_components(spec, image_ref=f"attachment://{filename}"), file
@@ -128,7 +131,7 @@ async def _retire(bot, conn, row, state) -> bool:
     return True
 
 
-async def _refresh_row(bot, conn, event, row, path: str, title: str) -> bool:
+async def _refresh_row(bot, conn, event, row, path: str, title: str, loc: str = "en") -> bool:
     """Post/edit the lootboard in one leaderboard channel. Returns whether a
     Discord round trip was attempted (the caller's budget counts those)."""
     from services.event_team_discord_bot import (
@@ -166,7 +169,7 @@ async def _refresh_row(bot, conn, event, row, path: str, title: str) -> bool:
         _save_state(conn, row.id, mtime=png_mtime)  # rotate, don't hammer
         return True
 
-    components, file = _payload(event, png)
+    components, file = _payload(event, png, loc)
     outcome = _EDIT_MISSING
     if msg_id and below:
         _, outcome = await _edit_tracked_message(channel, msg_id, components, file)
@@ -178,7 +181,7 @@ async def _refresh_row(bot, conn, event, row, path: str, title: str) -> bool:
         msg_id = None
     if outcome == _EDIT_MISSING:
         # Build the file again: a failed edit may have consumed the buffer.
-        components, file = _payload(event, png)
+        components, file = _payload(event, png, loc)
         message = await _repost_tracked_message(channel, msg_id, components, file)
         msg_id = str(message.id)
     _save_state(conn, row.id, message_id=msg_id, state_hash=state_hash, mtime=png_mtime)
@@ -222,7 +225,10 @@ async def refresh_event_lootboards(bot, session, events) -> int:
                     continue
                 if not row.message_id:
                     continue  # "beneath the board" needs the board post first
-                if await _refresh_row(bot, conn, event, row, path, title):
+                # The group whose channel it is reads it (clan-vs-clan: each
+                # clan's own row); the shared row is the host's.
+                row_loc = group_locale(session, getattr(row, "group_id", None) or event.group_id)
+                if await _refresh_row(bot, conn, event, row, path, title, row_loc):
                     spent += 1
         except Exception as exc:  # noqa: BLE001 — isolate per event
             spent += 1

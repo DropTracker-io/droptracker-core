@@ -30,6 +30,8 @@ import time
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
+from utils.i18n import msg, tr
+
 # Task types a player may claim. Only fully manual ones: anything the engine
 # can match must come in through the normal submission path, or a claim would
 # side-step the item/NPC checks that path applies.
@@ -48,7 +50,16 @@ _CHOICE_SEP = ":"
 
 
 class ClaimError(Exception):
-    """A claim that can't be filed; ``str(e)`` is written for the player."""
+    """A claim that can't be filed; ``str(e)`` is written for the player (in
+    English); ``e.text(loc)`` is the same message in the player's language."""
+
+    def __init__(self, english: str, **vars):
+        self.english = english
+        self.vars = vars
+        super().__init__(tr(english, "en", **vars))
+
+    def text(self, loc: str = "en") -> str:
+        return tr(self.english, loc, **self.vars)
 
 
 @dataclass(frozen=True)
@@ -121,7 +132,7 @@ def _parse_config(raw) -> dict:
     return parse_task_config(raw)
 
 
-def eligible_tasks(s, player_ids: Iterable[int]) -> list[ClaimableTask]:
+def eligible_tasks(s, player_ids: Iterable[int], loc: str = "en") -> list[ClaimableTask]:
     """Every manual task these players can claim right now.
 
     A task qualifies when its event is active, one of the players is on a team
@@ -180,9 +191,10 @@ def eligible_tasks(s, player_ids: Iterable[int]) -> list[ClaimableTask]:
             if t.id in done:
                 continue
             out.append(ClaimableTask(
-                event_id=int(event_id), event_name=event_name or f"Event {event_id}",
-                task_id=int(t.id), task_label=t.label or f"Task {t.id}",
-                team_id=int(team_id), team_name=team_name or f"Team {team_id}",
+                event_id=int(event_id),
+                event_name=event_name or tr("Event {id}", loc, id=event_id),
+                task_id=int(t.id), task_label=t.label or tr("Task {id}", loc, id=t.id),
+                team_id=int(team_id), team_name=team_name or tr("Team {id}", loc, id=team_id),
                 player_id=int(player_id), player_name=pname or str(player_id),
             ))
     out.sort(key=lambda c: (c.event_name.lower(), c.task_label.lower(), c.player_name.lower()))
@@ -203,7 +215,7 @@ def file_claim(s, claim: ClaimableTask, *, proof_url: str,
     from services import event_engine
 
     if not proof_url:
-        raise ClaimError("A screenshot is required for a manual event task.")
+        raise ClaimError(msg("A screenshot is required for a manual event task."))
     quantity = max(1, min(int(quantity or 1), QUANTITY_MAX))
     note = (note or "").strip()[:NOTE_MAX] or None
 
@@ -213,10 +225,10 @@ def file_claim(s, claim: ClaimableTask, *, proof_url: str,
                     EventTask.event_id == claim.event_id)
             .first())
     if ev is None or task is None or ev.status != "active":
-        raise ClaimError("That event isn't running any more.")
+        raise ClaimError(msg("That event isn't running any more."))
     if task.type not in CLAIMABLE_TASK_TYPES:
-        raise ClaimError("That task tracks itself — submit the drop, kill or "
-                         "level-up instead and it will count automatically.")
+        raise ClaimError(msg("That task tracks itself — submit the drop, kill or "
+                             "level-up instead and it will count automatically."))
 
     progress = (s.query(EventProgress)
                 .filter(EventProgress.task_id == task.id,
@@ -224,8 +236,8 @@ def file_claim(s, claim: ClaimableTask, *, proof_url: str,
                 .with_for_update()
                 .first())
     if progress is not None and progress.completed:
-        raise ClaimError(f"**{claim.team_name}** has already completed "
-                         f"**{claim.task_label}**.")
+        raise ClaimError(msg("**{team}** has already completed **{task}**."),
+                         team=claim.team_name, task=claim.task_label)
     waiting = (s.query(EventCompletion.id)
                .filter(EventCompletion.task_id == task.id,
                        EventCompletion.team_id == claim.team_id,
@@ -234,8 +246,9 @@ def file_claim(s, claim: ClaimableTask, *, proof_url: str,
                .first())
     if waiting is not None:
         raise ClaimError(
-            f"You already have a submission for **{claim.task_label}** waiting "
-            "for an organizer to review — ask them to take a look.")
+            msg("You already have a submission for **{task}** waiting "
+                "for an organizer to review — ask them to take a look."),
+            task=claim.task_label)
 
     comp = EventCompletion(
         event_id=ev.id,
@@ -259,8 +272,8 @@ def file_claim(s, claim: ClaimableTask, *, proof_url: str,
         from sqlalchemy.exc import IntegrityError
 
         if isinstance(e, IntegrityError):
-            raise ClaimError("That was just submitted — it's waiting for an "
-                             "organizer to review it.") from e
+            raise ClaimError(msg("That was just submitted — it's waiting for an "
+                                 "organizer to review it.")) from e
         raise
 
     event_dict = event_engine._event_to_dict(ev)

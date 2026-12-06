@@ -29,6 +29,7 @@ import io
 from typing import Optional
 
 from db.app_logger import AppLogger
+from utils.i18n import group_locale, msg, tr
 from utils.discord_threads import PROBLEM_STATES as THREAD_PROBLEM_STATES, ensure_thread_open
 
 app_logger = AppLogger()
@@ -47,18 +48,24 @@ def board_url(group_id: int, period: str = "all") -> str:
     return url if period == "all" else f"{url}?period={period}"
 
 
-def period_label(period: str) -> str:
+#: Month names for the period line (same English keys as the lootboard's).
+MONTH_NAMES = (
+    msg("January"), msg("February"), msg("March"), msg("April"), msg("May"), msg("June"),
+    msg("July"), msg("August"), msg("September"), msg("October"), msg("November"), msg("December"),
+)
+
+
+def period_label(period: str, loc: str = "en") -> str:
     """'all time', '2026' or 'October 2026' for the line under the card."""
     if period == "all":
-        return "all time"
+        return tr("all time", loc)
     if len(period) == 7:
-        import calendar
-
-        return f"{calendar.month_name[int(period[5:])]} {period[:4]}"
+        return tr("{month} {year}", loc, month=tr(MONTH_NAMES[int(period[5:]) - 1], loc),
+                  year=period[:4])
     return period
 
 
-def build_message_text(payload: dict) -> str:
+def build_message_text(payload: dict, loc: str = "en") -> str:
     """The one-line body under the card.
 
     Kept short on purpose: everything worth reading is in the image, and a wall
@@ -68,17 +75,23 @@ def build_message_text(payload: dict) -> str:
     obtained = summary.get("obtained", 0)
     total = summary.get("total", 0)
     pct = summary.get("pct", 0)
-    name = payload.get("group_name") or "The clan"
-    window = period_label(payload.get("period", "all"))
-    return (
-        f"**{name} — Clan Log** ({window})\n"
-        f"{obtained} of {total} tracked uniques obtained ({pct}%). "
-        f"Full board: {board_url(payload.get('group_id') or 0, payload.get('period', 'all'))}"
+    name = payload.get("group_name") or tr("The clan", loc)
+    window = period_label(payload.get("period", "all"), loc)
+    return tr(
+        "**{name} — Clan Log** ({window})\n"
+        "{obtained} of {total} tracked uniques obtained ({pct}%). "
+        "Full board: {url}",
+        loc, name=name, window=window, obtained=obtained, total=total, pct=pct,
+        url=board_url(payload.get('group_id') or 0, payload.get('period', 'all')),
     )
 
 
-async def build_card_payload(session, group_id: int, period: str = "all"):
+async def build_card_payload(session, group_id: int, period: str = "all",
+                             loc: Optional[str] = None):
     """``(text, file, state_hash)`` for a Clan Log post, or ``(None, None, None)``.
+
+    The text is in the group's language (``loc`` overrides it): both the
+    standing message and ``/clan-log`` are read by the whole server.
 
     The file is ``None`` when rendering is unconfigured or failed — callers
     still post the text, which carries the numbers and the link.
@@ -100,7 +113,9 @@ async def build_card_payload(session, group_id: int, period: str = "all"):
         file = interactions.File(
             io.BytesIO(png), file_name=f"clan-log-{group_id}-{period}.png"
         )
-    return build_message_text(payload), file, state_hash
+    if loc is None:
+        loc = group_locale(session, group_id)
+    return build_message_text(payload, loc), file, state_hash
 
 
 def _has_message(config, group_id: int) -> bool:

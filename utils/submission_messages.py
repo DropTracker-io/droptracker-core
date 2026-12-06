@@ -25,14 +25,16 @@ from __future__ import annotations
 
 import re
 
+from utils.i18n import msg, tr
+
 # Shown when the intake gave us nothing usable to explain itself with.
-GENERIC_REJECTION = (
+GENERIC_REJECTION = msg(
     "We couldn't record that submission. Double-check the details and try again."
 )
 
 # Shown when the intake itself is unhealthy or misconfigured — not the
 # player's fault, and nothing they can fix by editing the form.
-SERVICE_UNAVAILABLE = (
+SERVICE_UNAVAILABLE = msg(
     "Manual submissions are temporarily unavailable. Please try again in a few "
     "minutes."
 )
@@ -45,24 +47,24 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = (
     # data/submissions/drop.py — the >1M wiki drop-source check.
     (
         re.compile(r"^item\s+(?P<item>.+?)\s+is not from npc\s+(?P<npc>.+?)\.?$", re.I),
-        "We couldn't verify that {item} is a drop from {npc}, so it wasn't "
+        msg("We couldn't verify that {item} is a drop from {npc}, so it wasn't "
         "recorded. Double-check the source you picked — if it is correct, let a "
-        "DropTracker admin know so we can look into it.",
+        "DropTracker admin know so we can look into it."),
     ),
     (
         re.compile(r"^item was not found in the database\.?$", re.I),
-        "We don't recognise that item, so it couldn't be recorded. Check the "
-        "spelling and use its full in-game name.",
+        msg("We don't recognise that item, so it couldn't be recorded. Check the "
+        "spelling and use its full in-game name."),
     ),
     (
         re.compile(r"^item\s+(?P<item>.+?)\s+not found in the database\.?$", re.I),
-        "{item} isn't in our item list yet, so it couldn't be recorded. Check the "
-        "spelling and use its full in-game name.",
+        msg("{item} isn't in our item list yet, so it couldn't be recorded. Check the "
+        "spelling and use its full in-game name."),
     ),
     (
         re.compile(r"^npc id could not be resolved for\s+(?P<npc>.+?),?\s*aborting\.?$", re.I),
-        "We don't recognise “{npc}” as a boss or NPC. Check the spelling and use "
-        "its full in-game name.",
+        msg("We don't recognise “{npc}” as a boss or NPC. Check the spelling and use "
+        "its full in-game name."),
     ),
     (
         re.compile(
@@ -70,41 +72,41 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = (
             r"player not found or could not be created)\.?$",
             re.I,
         ),
-        "That account isn't registered with DropTracker yet — it needs to submit "
-        "once through the RuneLite plugin before you can add drops for it.",
+        msg("That account isn't registered with DropTracker yet — it needs to submit "
+        "once through the RuneLite plugin before you can add drops for it."),
     ),
     (
         re.compile(
             r"^(player\s+.+?\s+failed auth check|player authentication failed)\.?$",
             re.I,
         ),
-        "We couldn't verify that account belongs to you. Re-link it from your "
-        "settings and try again.",
+        msg("We couldn't verify that account belongs to you. Re-link it from your "
+        "settings and try again."),
     ),
     (
         re.compile(r"^missing required player identification fields\.?$", re.I),
-        "We couldn't tell which account this submission is for. Reload the page "
-        "and try again.",
+        msg("We couldn't tell which account this submission is for. Reload the page "
+        "and try again."),
     ),
     (
         re.compile(r"^drop value exceeds the plausible maximum.*$", re.I),
-        "That total value is higher than a single drop can be. Check the quantity "
-        "and value you entered.",
+        msg("That total value is higher than a single drop can be. Check the quantity "
+        "and value you entered."),
     ),
     (
         re.compile(r"^invalid drop quantity\.?$", re.I),
-        "Enter a whole number of at least 1 for the quantity.",
+        msg("Enter a whole number of at least 1 for the quantity."),
     ),
     (
         re.compile(r"^failed to create drop\.?$", re.I),
-        "Something went wrong while saving that drop. Try again in a moment.",
+        msg("Something went wrong while saving that drop. Try again in a moment."),
     ),
     # webhook.py wraps an unhandled processor exception as
     # "Error processing submission: <repr>" — never show a player a traceback.
     (
         re.compile(r"^error processing submission:", re.I),
-        "Something went wrong while processing that submission. Try again in a "
-        "moment — if it keeps happening, let a DropTracker admin know.",
+        msg("Something went wrong while processing that submission. Try again in a "
+        "moment — if it keeps happening, let a DropTracker admin know."),
     ),
     # The /manual-submit shared-secret gate (401/503). A player can't act on
     # either, so both read as a service problem rather than a rejection.
@@ -131,7 +133,7 @@ def rejection_reason(data) -> str | None:
     return None
 
 
-def friendly_rejection(data, fallback: str = GENERIC_REJECTION) -> str:
+def friendly_rejection(data, fallback: str = GENERIC_REJECTION, loc: str = "en") -> str:
     """A player-facing sentence for a rejected ``/manual-submit`` response.
 
     Falls back to the pipeline's own wording when the reason is real but
@@ -140,9 +142,9 @@ def friendly_rejection(data, fallback: str = GENERIC_REJECTION) -> str:
     """
     reason = rejection_reason(data)
     if not reason:
-        return fallback
+        return tr(fallback, loc) if fallback == GENERIC_REJECTION else fallback
     for pattern, replacement in _RULES:
         match = pattern.match(reason)
         if match:
-            return replacement.format(**match.groupdict())
+            return tr(replacement, loc, **match.groupdict())
     return reason

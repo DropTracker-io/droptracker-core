@@ -34,6 +34,8 @@ import os
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+from utils.i18n import group_locale, msg, tr
+
 from lootboard.team_boards import (
     FEATURE_FLAG_ENV as TEAM_FLAG_ENV,
     GRANULARITY_DAILY,
@@ -61,7 +63,8 @@ _FALLBACK_COLOURS = [
     (190, 110, 240), (60, 210, 200), (250, 140, 60), (240, 110, 180),
 ]
 
-EFFORT_NOTE = "KC and EHE count the bosses this event tracks. EHE = Efficient Hours towards Event."
+EFFORT_NOTE = msg("KC and EHE count the bosses this event tracks. EHE = Efficient Hours towards Event.")
+EFFORT_PENDING_NOTE = msg("EHE is unavailable right now and will fill in shortly.")
 
 
 def feature_enabled() -> bool:
@@ -242,11 +245,12 @@ async def render_event_board(session, event, *, force: bool = False,
     if not partitions:
         return None
 
+    board_loc = group_locale(session, group_id)  # the whole server reads the board
     team_of: dict = {}
     team_info: dict = {}
     for i, team in enumerate(teams):
         colour = _hex_rgb(getattr(team, "color", None)) or _FALLBACK_COLOURS[i % len(_FALLBACK_COLOURS)]
-        team_info[team.id] = ((team.name or f"Team {team.id}").strip(), colour)
+        team_info[team.id] = ((team.name or tr("Team {id}", board_loc, id=team.id)).strip(), colour)
         for pid in resolve_team_player_ids(session, team):
             team_of.setdefault(pid, team.id)
     player_ids = sorted(team_of)
@@ -283,7 +287,7 @@ async def render_event_board(session, event, *, force: bool = False,
         bg_img, draw, board_data.group_items, group_id,
         dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
     bg_img = _draw_team_header(
-        bg_img, draw, (event.name or "Event").strip(), board_data.total_loot,
+        bg_img, draw, (event.name or tr("Event", board_loc)).strip(), board_data.total_loot,
         dynamic_colors=use_dynamic_colors)
     bg_img = await draw_recent_drops(
         bg_img, draw, board_data.recent_drops, min_value=minimum_value,
@@ -291,7 +295,7 @@ async def render_event_board(session, event, *, force: bool = False,
     bg_img = await draw_leaderboard(
         bg_img, draw, board_data.player_totals,
         dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors,
-        session_to_use=session)
+        session_to_use=session, loc=board_loc)
 
     kind = getattr(event, "kind", None) or "standard"
     show_effort = (kind not in COMPETITION_EVENT_KINDS
@@ -314,10 +318,10 @@ async def render_event_board(session, event, *, force: bool = False,
 
     note = None
     if show_effort:
-        note = EFFORT_NOTE if rates_known else "EHE is unavailable right now and will fill in shortly."
+        note = tr(EFFORT_NOTE if rates_known else EFFORT_PENDING_NOTE, board_loc)
     text_color = get_dynamic_color(bg_img) if use_dynamic_colors else (255, 255, 0)
     spec = PanelSpec(
-        title="Players This Event",
+        title=tr("Players This Event", board_loc),
         rows=rows[:MAX_ROWS],
         more=max(0, len(rows) - MAX_ROWS),
         show_team=len(teams) > 1,

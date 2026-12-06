@@ -35,6 +35,7 @@ from interactions import (
 from interactions.api.events import Component, RawGatewayEvent
 
 from services import submit_panel_core as core
+from utils.i18n import ctx_locale, group_locale, msg, tr, tr_default
 
 log = logging.getLogger("submit_panel")
 
@@ -71,21 +72,57 @@ def _stash_pet_pick(discord_id, sub_type, values, attachments, candidates) -> st
 #: ``build_manual_payload`` name field -> the modal value it came from.
 _VALUE_KEYS = {"item_name": "item", "npc_name": "npc"}
 
-_LINK_HINT = (
+_LINK_HINT = msg(
     "Link your RuneScape account first: sign in at https://www.droptracker.io and "
     "claim it, or use `/claim-rsn`. Submissions only count for accounts you own."
 )
 
+#: The type picker's and the button's wording lives in services/submit_panel_core
+#: (core.TYPE_CHOICES, core.SUBMIT_BUTTON_LABEL) and is translated where it is
+#: shown here; marked again so the translation checker knows these strings.
+_CORE_TEXTS = (
+    msg("Submit"),
+    msg("Drop"), msg("An item you received"),
+    msg("Collection log slot"), msg("A new collection log unlock"),
+    msg("Personal best"), msg("A new best kill time"),
+    msg("Combat achievement"), msg("A task you completed"),
+    msg("Pet"), msg("A pet you received"),
+)
+
+#: Reply title per type once a submission went through.
+_SUBMITTED_TITLES = {
+    "drop": msg("Drop submitted"),
+    "clog": msg("Collection log slot submitted"),
+    "pb": msg("Personal best submitted"),
+    "ca": msg("Combat achievement submitted"),
+    "pet": msg("Pet submitted"),
+}
+
+
+def _raw_locale(data: dict, discord_id) -> str:
+    """The member's language for a raw interaction payload (no ctx object):
+    their stored choice, else their Discord client's ``locale``."""
+    from types import SimpleNamespace
+
+    return ctx_locale(SimpleNamespace(author=SimpleNamespace(id=discord_id),
+                                      locale=data.get("locale")))
+
 
 # ── cards ────────────────────────────────────────────────────────────────────
 
-def submit_button() -> Button:
-    return Button(style=ButtonStyle.GREEN, label=core.SUBMIT_BUTTON_LABEL,
+def submit_button(loc: str = "en") -> Button:
+    return Button(style=ButtonStyle.GREEN, label=tr(core.SUBMIT_BUTTON_LABEL, loc),
                   custom_id=core.SUBMIT_BUTTON_ID)
 
 
-def build_panel_card(message):
-    """The standalone Submit card (Components V2)."""
+def _panel_text(message, loc: str = "en") -> str:
+    """The group's own card text as written, or the default in ``loc``."""
+    custom = (message or "").strip()
+    return custom if custom else tr_default(core.DEFAULT_PANEL_MESSAGE, loc)
+
+
+def build_panel_card(message, loc: str = "en"):
+    """The standalone Submit card (Components V2), in the group's language."""
     from interactions.models import (
         ContainerComponent,
         SeparatorComponent,
@@ -94,28 +131,28 @@ def build_panel_card(message):
 
     return [
         ContainerComponent(
-            TextDisplayComponent(content="## Submit an entry"),
-            TextDisplayComponent(content=core.panel_text(message)),
+            TextDisplayComponent(content=tr("## Submit an entry", loc)),
+            TextDisplayComponent(content=_panel_text(message, loc)),
             SeparatorComponent(divider=True),
-            ActionRow(submit_button()),
+            ActionRow(submit_button(loc)),
             TextDisplayComponent(
-                content="-# Powered by the [DropTracker](https://www.droptracker.io)"),
+                content=tr("-# Powered by the [DropTracker](https://www.droptracker.io)", loc)),
         )
     ]
 
 
-async def _post_panel(bot, message, channel_id, variant=None):
+async def _post_panel(bot, message, channel_id, variant=None, loc: str = "en"):
     try:
         channel = await bot.fetch_channel(channel_id=channel_id)
         if channel is None:
             return None
-        return await channel.send(components=build_panel_card(message))
+        return await channel.send(components=build_panel_card(message, loc))
     except Exception:
         log.warning("[SubmitPanel] couldn't post card to channel %s", channel_id, exc_info=True)
         return None
 
 
-async def _edit_panel(bot, message, channel_id, message_id, variant) -> bool:
+async def _edit_panel(bot, message, channel_id, message_id, variant, loc: str = "en") -> bool:
     try:
         channel = await bot.fetch_channel(channel_id=channel_id)
         if channel is None:
@@ -123,7 +160,7 @@ async def _edit_panel(bot, message, channel_id, message_id, variant) -> bool:
         posted = await channel.fetch_message(message_id=message_id)
         if posted is None:
             return False
-        await posted.edit(components=build_panel_card(message))
+        await posted.edit(components=build_panel_card(message, loc))
         return True
     except Exception:
         log.warning("[SubmitPanel] couldn't edit card %s/%s", channel_id, message_id, exc_info=True)
@@ -171,13 +208,20 @@ async def reconcile_all(bot, session_factory) -> None:
         for group_id in set(channels) | set(refs):
             message = messages.get(group_id)
             try:
+                # The card is read by the whole server: the group's language.
+                # A non-English language is part of the variant, so switching
+                # it edits the card like a changed message does.
+                loc = group_locale(session, group_id)
+                variant = core.panel_variant(message)
+                if loc != "en":
+                    variant = f"{variant}-{loc}"
                 await reconcile_group(
                     session, group_id, channels.get(group_id), refs.get(group_id),
-                    post_card=functools.partial(_post_panel, bot, message),
+                    post_card=functools.partial(_post_panel, bot, message, loc=loc),
                     delete_message=functools.partial(_delete_message, bot),
-                    variant=core.panel_variant(message),
+                    variant=variant,
                     variant_row=variants.get(group_id),
-                    edit_card=functools.partial(_edit_panel, bot, message),
+                    edit_card=functools.partial(_edit_panel, bot, message, loc=loc),
                     ref_key=core.PANEL_REF_KEY,
                     variant_key=core.PANEL_VARIANT_KEY,
                 )
@@ -223,25 +267,25 @@ def _embed(title: str, description: str, color: int) -> dict:
     return {"title": title, "description": description[:4000], "color": color}
 
 
-async def _fetch_attachment(attachment: dict):
+async def _fetch_attachment(attachment: dict, loc: str = "en"):
     """``(filename, bytes, content_type)`` for an uploaded screenshot, or a
     string explaining why it can't be used."""
     from data.submissions.manual_proof import PROOF_CONTENT_TYPES, PROOF_MAX_BYTES
 
     content_type = str(attachment.get("content_type") or "").split(";")[0].strip().lower()
     if content_type not in PROOF_CONTENT_TYPES:
-        return "The screenshot must be a PNG, JPEG, WebP or GIF image."
+        return tr("The screenshot must be a PNG, JPEG, WebP or GIF image.", loc)
     if int(attachment.get("size") or 0) > PROOF_MAX_BYTES:
-        return "Screenshots are capped at 10 MB."
+        return tr("Screenshots are capped at 10 MB.", loc)
     url = attachment.get("url") or attachment.get("proxy_url")
     if not url:
-        return "Couldn't read the screenshot from Discord."
+        return tr("Couldn't read the screenshot from Discord.", loc)
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.get(url)
             resp.raise_for_status()
     except Exception:
-        return "Couldn't download the screenshot from Discord."
+        return tr("Couldn't download the screenshot from Discord.", loc)
     return (attachment.get("filename") or "proof.png", resp.content, content_type)
 
 
@@ -264,7 +308,8 @@ class SubmitPanel(Extension):
         except Exception:
             log.exception("[SubmitPanel] component failed: %s", custom_id)
             try:
-                await ctx.send("Something went wrong. Please try again.", ephemeral=True)
+                await ctx.send(tr("Something went wrong. Please try again.", ctx_locale(ctx)),
+                               ephemeral=True)
             except Exception:
                 pass
 
@@ -272,18 +317,20 @@ class SubmitPanel(Extension):
         from commands.submissions import claimed_players
         from db.models import session
 
+        loc = ctx_locale(ctx)
         session.expire_all()
-        players, err = claimed_players(ctx.author.id)
+        players, err = claimed_players(ctx.author.id, loc)
         if err:
-            await ctx.send(f"{err}\n\n{_LINK_HINT}", ephemeral=True)
+            await ctx.send(f"{err}\n\n{tr(_LINK_HINT, loc)}", ephemeral=True)
             return
         menu = StringSelectMenu(
-            *[StringSelectOption(label=label, value=key, description=desc)
+            *[StringSelectOption(label=tr(label, loc), value=key, description=tr(desc, loc))
               for key, label, desc in core.TYPE_CHOICES],
             custom_id=core.TYPE_SELECT_ID,
-            placeholder="What are you submitting?",
+            placeholder=tr("What are you submitting?", loc),
         )
-        await ctx.send("What are you submitting?", components=[ActionRow(menu)], ephemeral=True)
+        await ctx.send(tr("What are you submitting?", loc), components=[ActionRow(menu)],
+                       ephemeral=True)
 
     async def _open_modal(self, ctx):
         """Answer the type pick with the modal. Must be the initial response."""
@@ -291,15 +338,16 @@ class SubmitPanel(Extension):
         from commands.submissions import claimed_players
         from db.models import session
 
+        loc = ctx_locale(ctx)
         values = list(getattr(ctx, "values", None) or [])
         sub_type = values[0] if values else None
         if sub_type not in core.TYPE_LABELS:
-            await ctx.send("Pick what you are submitting.", ephemeral=True)
+            await ctx.send(tr("Pick what you are submitting.", loc), ephemeral=True)
             return
         session.expire_all()
-        players, err = claimed_players(ctx.author.id)
+        players, err = claimed_players(ctx.author.id, loc)
         if err:
-            await ctx.send(f"{err}\n\n{_LINK_HINT}", ephemeral=True)
+            await ctx.send(f"{err}\n\n{tr(_LINK_HINT, loc)}", ephemeral=True)
             return
         accounts = [p.player_name for p in players]
         attempts = [True, False] if _upload_supported else [False]
@@ -307,7 +355,8 @@ class SubmitPanel(Extension):
             try:
                 await self.bot.http.post_initial_response(
                     {"type": _CALLBACK_MODAL,
-                     "data": core.build_modal(sub_type, accounts, with_upload=with_upload)},
+                     "data": core.build_modal(sub_type, accounts, with_upload=with_upload,
+                                             loc=loc)},
                     ctx.id, ctx.token)
                 ctx.responded = True
                 return
@@ -353,15 +402,17 @@ class SubmitPanel(Extension):
         discord_id = core.interaction_user_id(data)
         if not discord_id:
             log.warning("[SubmitPanel] modal submit %s carried no user id", interaction_id)
-            await reply("Couldn't submit that", "Something went wrong. Please try again.",
-                        _COLOR_ERROR)
+            loc = _raw_locale(data, None)
+            await reply(tr("Couldn't submit that", loc),
+                        tr("Something went wrong. Please try again.", loc), _COLOR_ERROR)
             return
+        loc = _raw_locale(data, discord_id)
         try:
-            result = await self._process(sub_type, data.get("data") or {}, discord_id)
+            result = await self._process(sub_type, data.get("data") or {}, discord_id, loc)
         except Exception:
             log.exception("[SubmitPanel] modal submit failed")
-            result = ("Couldn't submit that", "Something went wrong. Please try again.",
-                      _COLOR_ERROR)
+            result = (tr("Couldn't submit that", loc),
+                      tr("Something went wrong. Please try again.", loc), _COLOR_ERROR)
         await reply(*result)
 
     async def _pet_picked(self, ctx, custom_id: str) -> None:
@@ -369,19 +420,20 @@ class SubmitPanel(Extension):
         with the chosen pet, in place of the question."""
         from interactions import Embed
 
+        loc = ctx_locale(ctx)
         parsed = core.parse_pet_pick(custom_id)
         pending = _PENDING_PET_PICKS.get(parsed[0]) if parsed else None
         if pending is None or pending[0] < time.monotonic():
             await ctx.edit_origin(
-                embeds=[Embed(title="That expired",
-                              description="Tap Submit again to send your pet.",
+                embeds=[Embed(title=tr("That expired", loc),
+                              description=tr("Tap Submit again to send your pet.", loc),
                               color=_COLOR_ERROR)],
                 components=[])
             return
         token, index = parsed
         _expires, discord_id, sub_type, values, attachments, candidates = pending
         if str(ctx.author.id) != discord_id or index >= len(candidates):
-            await ctx.send("That button isn't for you.", ephemeral=True)
+            await ctx.send(tr("That button isn't for you.", loc), ephemeral=True)
             return
         # One submission per question, however many times it's tapped.
         _PENDING_PET_PICKS.pop(token, None)
@@ -389,22 +441,22 @@ class SubmitPanel(Extension):
         values = {**values, "item": candidates[index]}
         try:
             result = await self._process_values(sub_type, values, attachments, discord_id,
-                                                pet_confirmed=True)
+                                                pet_confirmed=True, loc=loc)
         except Exception:
             log.exception("[SubmitPanel] pet pick submit failed")
-            result = ("Couldn't submit that", "Something went wrong. Please try again.",
-                      _COLOR_ERROR)
+            result = (tr("Couldn't submit that", loc),
+                      tr("Something went wrong. Please try again.", loc), _COLOR_ERROR)
         title, text, color = result[:3]
         await ctx.edit_origin(embeds=[Embed(title=title, description=text[:4000], color=color)],
                               components=[])
 
-    async def _process(self, sub_type: str, modal_data: dict, discord_id):
+    async def _process(self, sub_type: str, modal_data: dict, discord_id, loc: str = "en"):
         values, attachments = core.parse_modal_submit(modal_data)
-        return await self._process_values(sub_type, values, attachments, discord_id)
+        return await self._process_values(sub_type, values, attachments, discord_id, loc=loc)
 
     async def _process_values(self, sub_type: str, values: dict, attachments: list,
                               discord_id, *, pet_confirmed: bool = False,
-                              confirmed: frozenset = frozenset()):
+                              confirmed: frozenset = frozenset(), loc: str = "en"):
         """``(title, text, color[, components])`` for the member's reply.
 
         ``confirmed`` are the name fields the member already answered a "did
@@ -433,32 +485,35 @@ class SubmitPanel(Extension):
         from db.models import session
         from utils.format import pick_player_by_rsn
 
-        failed = "Couldn't submit that"
+        failed = tr("Couldn't submit that", loc)
         session.expire_all()
-        players, err = claimed_players(discord_id)
+        players, err = claimed_players(discord_id, loc)
         if err:
-            return failed, f"{err}\n\n{_LINK_HINT}", _COLOR_ERROR
+            return failed, f"{err}\n\n{tr(_LINK_HINT, loc)}", _COLOR_ERROR
         account = (values.get(core.ACCOUNT_FIELD) or "").strip()
         if account:
             player = pick_player_by_rsn(players, account)
             if player is None:
-                return failed, f"`{account}` isn't one of your claimed accounts.", _COLOR_ERROR
+                return (failed, tr("`{account}` isn't one of your claimed accounts.", loc,
+                                   account=account), _COLOR_ERROR)
         elif len(players) == 1:
             player = players[0]
         else:
-            return failed, "Pick which of your accounts this is for.", _COLOR_ERROR
+            return failed, tr("Pick which of your accounts this is for.", loc), _COLOR_ERROR
         if rate_limited(player.user_id):
-            return failed, "You're submitting too fast. Wait a minute and try again.", _COLOR_ERROR
+            return (failed, tr("You're submitting too fast. Wait a minute and try again.", loc),
+                    _COLOR_ERROR)
         try:
-            fields = core.payload_fields(sub_type, values, parse_kill_time_ms)
+            fields = core.payload_fields(sub_type, values, parse_kill_time_ms, loc)
             if sub_type == "pet" and fields.get("item_name") and not pet_confirmed:
                 pet_name, pet_err, candidates = resolve_pet_field(
-                    fields["item_name"], fields.get("npc_name"))
+                    fields["item_name"], fields.get("npc_name"), loc)
                 if pet_err:
                     if 0 < len(candidates) <= core.PET_PICK_MAX:
                         token = _stash_pet_pick(discord_id, sub_type, values,
                                                 attachments, candidates)
-                        return ("Which pet?", f"{pet_err} Pick it below.", _COLOR_QUESTION,
+                        return (tr("Which pet?", loc),
+                                tr("{error} Pick it below.", loc, error=pet_err), _COLOR_QUESTION,
                                 core.pet_pick_components(token, candidates))
                     return failed, pet_err, _COLOR_ERROR
                 fields["item_name"] = pet_name
@@ -475,7 +530,7 @@ class SubmitPanel(Extension):
                         again[_VALUE_KEYS[field]] = chosen
                     result = await self._process_values(
                         sub_type, again, attachments, discord_id,
-                        pet_confirmed=pet_confirmed, confirmed=confirmed | {field})
+                        pet_confirmed=pet_confirmed, confirmed=confirmed | {field}, loc=loc)
                     title, text, color = result[:3]
                     components = result[3] if len(result) > 3 else []
                     return (Embed(title=title, description=text[:4000], color=color),
@@ -483,27 +538,27 @@ class SubmitPanel(Extension):
 
                 token = stash_name_pick(discord_id, "panel", field, question["raw"],
                                         question["candidates"], finish)
-                return ("Did you mean…?", question_text(question), _COLOR_QUESTION,
-                        pick_components(token, question["candidates"]))
-            payload = build_manual_payload(sub_type, player.player_name, **fields)
+                return (tr("Did you mean…?", loc), question_text(question, loc), _COLOR_QUESTION,
+                        pick_components(token, question["candidates"], loc=loc))
+            payload = build_manual_payload(sub_type, player.player_name, **fields, loc=loc)
         except ValueError as e:
             return failed, str(e), _COLOR_ERROR
 
         image = None
         if attachments:
-            fetched = await _fetch_attachment(attachments[0])
+            fetched = await _fetch_attachment(attachments[0], loc)
             if isinstance(fetched, str):
                 return failed, fetched, _COLOR_ERROR
             image = fetched
 
-        notices = policy_notices(player)
-        ok, result = await forward_to_intake(payload, image)
+        notices = policy_notices(player, loc)
+        ok, result = await forward_to_intake(payload, image, loc)
         if not ok:
-            return "Submission not accepted", result, _COLOR_ERROR
+            return tr("Submission not accepted", loc), result, _COLOR_ERROR
 
-        summary = summarize_submission(sub_type, payload)
-        lines = [f"{summary} for `{player.player_name}`."]
-        lines.extend(correction_lines(corrections))
+        summary = summarize_submission(sub_type, payload, loc)
+        lines = [tr("{summary} for `{player}`.", loc, summary=summary, player=player.player_name)]
+        lines.extend(correction_lines(corrections, loc))
         message = (result.get("message") or "").strip()
         if message:
             lines.append(message)
@@ -511,11 +566,11 @@ class SubmitPanel(Extension):
         if notice:
             lines.append(f"⚠️ {notice}")
         if image is None:
-            lines.append("-# No screenshot attached. If staff ask for one, add it "
-                         "with `/submit proof`.")
+            lines.append(tr("-# No screenshot attached. If staff ask for one, add it "
+                            "with `/submit proof`.", loc))
         if notices:
-            lines += ["", "**Heads up about your groups:**", *notices]
-        return f"{core.TYPE_LABELS[sub_type]} submitted", "\n".join(lines), _COLOR_SUCCESS
+            lines += ["", tr("**Heads up about your groups:**", loc), *notices]
+        return tr(_SUBMITTED_TITLES[sub_type], loc), "\n".join(lines), _COLOR_SUCCESS
 
 
 def setup(bot) -> None:

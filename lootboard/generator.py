@@ -22,6 +22,7 @@ from utils.wiseoldman import fetch_group_members
 from db.ops import DatabaseOperations, associate_player_ids
 
 from utils.format import format_number
+from utils.i18n import group_locale, msg, tr
 from utils.dynamic_handling import get_value_color, get_dynamic_color, get_coin_image_id, get_stacked_display_id
 
 redis_client = RedisClient()
@@ -33,6 +34,39 @@ font_size = 26
 rs_font_path = "static/assets/fonts/runescape_uf.ttf"
 tracker_fontpath = 'static/assets/fonts/droptrackerfont.ttf'
 main_font = ImageFont.truetype(rs_font_path, font_size)
+
+#: Month names drawn into board headers (translated per group language).
+MONTH_NAMES = [
+    msg("January"), msg("February"), msg("March"), msg("April"), msg("May"), msg("June"),
+    msg("July"), msg("August"), msg("September"), msg("October"), msg("November"), msg("December"),
+]
+
+
+def header_date_display(partition, loc: str = "en") -> str:
+    """The date shown in a board header: "March 04, 2025" for a daily
+    partition, the current month's name otherwise, in the board's language."""
+    is_daily = partition and '-' in str(partition)
+    if is_daily:
+        try:
+            date_obj = datetime.strptime(partition, '%Y-%m-%d')
+            return tr("{month} {day}, {year}", loc, month=tr(MONTH_NAMES[date_obj.month - 1], loc),
+                      day=date_obj.strftime('%d'), year=date_obj.year)
+        except Exception:
+            return partition
+    return tr(MONTH_NAMES[datetime.now().month - 1], loc)
+
+
+def header_font_for(draw, text: str, max_width: int, font=None, size: int = None):
+    """The header font, shrunk only when the line would run off the image
+    (a long group name, or a translation longer than the English)."""
+    font = font or main_font
+    size = size or font_size
+    bbox = draw.textbbox((0, 0), text, font=font)
+    while size > 12 and (bbox[2] - bbox[0]) > max_width:
+        size -= 1
+        font = ImageFont.truetype(rs_font_path, size)
+        bbox = draw.textbbox((0, 0), text, font=font)
+    return font
 
 def config_truthy(value, default=False):
     """Coerce a group_configurations text value to bool.
@@ -542,9 +576,10 @@ async def generate_server_board(group_id: int = 0, wom_group_id: int = 0, partit
         json.dump(recent_drops, f, indent=4)
     # Draw elements on the background image (added dynamic_coloring - added BY Smoke [https://github.com/Varietyz/])
     bg_img = await draw_drops_on_image(bg_img, draw, group_items, group_id, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Pass `group_items` here
-    bg_img = await draw_headers(group_id, total_loot, bg_img, draw, partition, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Draw headers
+    board_loc = group_locale(session, group_id)  # the whole server reads the board
+    bg_img = await draw_headers(group_id, total_loot, bg_img, draw, partition, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)  # Draw headers
     bg_img = await draw_recent_drops(bg_img, draw, recent_drops, min_value=minimum_value, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Draw recent drops, with a minimum value
-    bg_img = await draw_leaderboard(bg_img, draw, player_totals, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Draw leaderboard
+    bg_img = await draw_leaderboard(bg_img, draw, player_totals, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)  # Draw leaderboard
     save_image(bg_img, group_id, partition)  # Save the generated image
     #print("Saved the new image.")
     
@@ -683,9 +718,10 @@ async def generate_server_board_temporary(group_id: int = 0, wom_group_id: int =
         json.dump(recent_drops, f, indent=4)
     # Draw elements on the background image (added dynamic_coloring - added BY Smoke [https://github.com/Varietyz/])
     bg_img = await draw_drops_on_image(bg_img, draw, group_items, group_id, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Pass `group_items` here
-    bg_img = await draw_headers(group_id, total_loot, bg_img, draw, partition, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Draw headers
+    board_loc = group_locale(session, group_id)  # the whole server reads the board
+    bg_img = await draw_headers(group_id, total_loot, bg_img, draw, partition, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)  # Draw headers
     bg_img = await draw_recent_drops(bg_img, draw, recent_drops, min_value=minimum_value, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Draw recent drops, with a minimum value
-    bg_img = await draw_leaderboard(bg_img, draw, player_totals, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)  # Draw leaderboard
+    bg_img = await draw_leaderboard(bg_img, draw, player_totals, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)  # Draw leaderboard
     save_path = save_image(bg_img, group_id, partition)  # Save the generated image
     #print("Saved the new image.")
     
@@ -707,22 +743,20 @@ def get_year_month_string():
     return datetime.now().strftime('%Y-%m')
 
 
-async def draw_headers(group_id, total_loot, bg_img, draw, partition=None, *, dynamic_colors, use_gp):
+async def draw_headers(group_id, total_loot, bg_img, draw, partition=None, *, dynamic_colors, use_gp, loc=None):
     """
     Draw headers on the image, including the title and total loot value.
     The total loot value is displayed using a dynamic color based on its numeric value.
+
+    The header is in the group's language (``loc``; looked up from the group
+    when not given), since the whole server reads the board.
     """
-    # Determine if we're using a daily partition.
-    is_daily = partition and '-' in str(partition)
-    if is_daily:
+    if loc is None:
         try:
-            date_obj = datetime.strptime(partition, '%Y-%m-%d')
-            date_display = date_obj.strftime('%B %d, %Y')
+            loc = group_locale(session, int(group_id))
         except Exception:
-            date_display = partition
-    else:
-        current_month = datetime.now().month
-        date_display = calendar.month_name[current_month].capitalize()
+            loc = "en"
+    date_display = header_date_display(partition, loc)
     
     # Format total loot for display and compute dynamic color using the numeric value.
     this_month_str = format_number(total_loot)
@@ -730,20 +764,23 @@ async def draw_headers(group_id, total_loot, bg_img, draw, partition=None, *, dy
     
     # Build the header prefix.
     if int(group_id) == 2:
-        prefix = f"Tracked Drops - All Players ({date_display}) - "
+        prefix = tr("Tracked Drops - All Players ({date}) - ", loc, date=date_display)
     else:
         group = session.query(Group).filter(Group.group_id == group_id).first()
         server_name = group.group_name
-        prefix = f"{server_name}'s Tracked Drops for {date_display} - "
+        prefix = tr("{server}'s Tracked Drops for {date} - ", loc, server=server_name, date=date_display)
     
+    bg_img_w, _ = bg_img.size
+    # Shrinks only when the line would not fit the image.
+    header_font = header_font_for(draw, prefix + this_month_str, bg_img_w - 20)
+
     # Calculate widths for centering the entire header.
-    prefix_bbox = draw.textbbox((0, 0), prefix, font=main_font)
+    prefix_bbox = draw.textbbox((0, 0), prefix, font=header_font)
     prefix_width = prefix_bbox[2] - prefix_bbox[0]
-    value_bbox = draw.textbbox((0, 0), this_month_str, font=main_font)
+    value_bbox = draw.textbbox((0, 0), this_month_str, font=header_font)
     value_width = value_bbox[2] - value_bbox[0]
     total_width = prefix_width + value_width
 
-    bg_img_w, _ = bg_img.size
     head_loc_x = int((bg_img_w - total_width) / 2)
     head_loc_y = 20  # Adjust this if needed.
     if dynamic_colors:
@@ -751,10 +788,10 @@ async def draw_headers(group_id, total_loot, bg_img, draw, partition=None, *, dy
     else:
         text_color = yellow
     # Draw the prefix with a fixed text color (e.g. yellow) and a thicker stroke. (color adjustments - added BY Smoke [https://github.com/Varietyz/])
-    draw.text((head_loc_x, head_loc_y), prefix, font=main_font,
+    draw.text((head_loc_x, head_loc_y), prefix, font=header_font,
               fill=text_color, stroke_width=2, stroke_fill=black)
     # Draw the total loot value using the dynamic value_text_color.
-    draw.text((head_loc_x + prefix_width, head_loc_y), this_month_str, font=main_font,
+    draw.text((head_loc_x + prefix_width, head_loc_y), this_month_str, font=header_font,
               fill=value_text_color, stroke_width=1, stroke_fill=black)
     return bg_img
 
@@ -766,7 +803,7 @@ def load_background_image(filepath):
     return bg_img, draw
 
 
-async def draw_leaderboard(bg_img, draw, player_totals, *, dynamic_colors, use_gp, session_to_use = None):
+async def draw_leaderboard(bg_img, draw, player_totals, *, dynamic_colors, use_gp, session_to_use = None, loc: str = "en"):
     """
     Draws the leaderboard for players with their total loot values.
     
@@ -798,7 +835,7 @@ async def draw_leaderboard(bg_img, draw, player_totals, *, dynamic_colors, use_g
         player_obj = session.query(Player.player_name).filter(Player.player_id == player).first()
         if not player_obj:
             #print("Player with ID", player, " not found.")
-            player_rsn = f"Name not found...."
+            player_rsn = tr("Name not found....", loc)
         else:
             player_rsn = player_obj.player_name
         rsn_text = f'{player_rsn}'
@@ -1590,22 +1627,32 @@ async def generate_timeframe_board(group_id: int = 0, wom_group_id: int = 0,
     # Draw elements on the background image
     bg_img = await draw_drops_on_image(bg_img, draw, group_items, group_id, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
     
-    # Create a timeframe string for the header
+    # Create a timeframe string for the header (the group's language: the
+    # whole server reads the board).
+    try:
+        board_loc = group_locale(session, int(group_id))
+    except Exception:
+        board_loc = "en"
     if npc_id:
         npc = session.query(NpcList).filter(NpcList.npc_id == npc_id).first()
         npc_name = npc.npc_name if npc else f"Unknown NPC ({npc_id})"
-        timeframe_str = f"{start_time.strftime('%Y-%m-%d %H:%M')} to {end_time.strftime('%Y-%m-%d %H:%M')} - {npc_name}"
+        timeframe_str = tr("{start} to {end} - {npc}", board_loc,
+                           start=start_time.strftime('%Y-%m-%d %H:%M'),
+                           end=end_time.strftime('%Y-%m-%d %H:%M'), npc=npc_name)
     else:
-        timeframe_str = f"{start_time.strftime('%Y-%m-%d %H:%M')} to {end_time.strftime('%Y-%m-%d %H:%M')}"
+        timeframe_str = tr("{start} to {end}", board_loc,
+                           start=start_time.strftime('%Y-%m-%d %H:%M'),
+                           end=end_time.strftime('%Y-%m-%d %H:%M'))
     
     # Draw headers with custom timeframe string
     bg_img = await draw_headers(group_id, total_loot, bg_img, draw, timeframe_str, 
-                               dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
+                               dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)
     
     # Draw recent drops and leaderboard
     bg_img = await draw_recent_drops(bg_img, draw, recent_drops, min_value=minimum_value, 
                                     dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
-    bg_img = await draw_leaderboard(bg_img, draw, player_totals, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
+    bg_img = await draw_leaderboard(bg_img, draw, player_totals, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors,
+                                    loc=board_loc)
     
     # Save the image with a custom filename
     timeframe_id = f"{start_time.strftime('%Y%m%d%H%M')}-{end_time.strftime('%Y%m%d%H%M')}"

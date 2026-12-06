@@ -16,6 +16,8 @@ import json
 import time
 from typing import Dict, Optional
 
+from utils.i18n import tr
+
 HUB_KEY = "vc_join_to_create"
 NAME_KEY = "vc_join_to_create_name"
 DEFAULT_NAME = "{name}'s Channel"
@@ -186,10 +188,16 @@ def missing_room_permissions(perms: int, category_overwrites) -> list:
     return missing
 
 
-def permissions_notice(missing: list, category_name: Optional[str]) -> str:
-    where = f"the **{category_name}** category" if category_name else "this server"
-    return (
-        "I couldn't open a voice room. In " + where + " I'm missing: **"
-        + ", ".join(missing) + "**. Allow these for the DropTracker bot's role on "
-        "the category (Edit Category > Permissions), then try again."
+def permissions_notice(missing: list, category_name: Optional[str], loc: str = "en") -> str:
+    """Posted in the hub's text chat (group language). Permission names stay
+    as Discord's English labels."""
+    if category_name:
+        where = tr("the **{category}** category", loc, category=category_name)
+    else:
+        where = tr("this server", loc)
+    return tr(
+        "I couldn't open a voice room. In {where} I'm missing: **{missing}**. "
+        "Allow these for the DropTracker bot's role on the category "
+        "(Edit Category > Permissions), then try again.",
+        loc, where=where, missing=", ".join(missing),
     )

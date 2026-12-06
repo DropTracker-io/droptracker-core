@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from utils.i18n import msg, tr, tr_plural
+
 EVENT_BASE_URL = "https://www.droptracker.io/events"
 
 # Which channel kind each queue type posts to (19-event-discord.md spec table).
@@ -355,7 +357,7 @@ def format_gp(value) -> str:
     return f"{sign}{abs_value / 1_000:.2f}K"
 
 
-def _received_item_text(data: dict) -> Optional[str]:
+def _received_item_text(data: dict, loc: str = "en") -> Optional[str]:
     """The verbose "what finished the task" line for an ``event_completion``
     message: ``**3× Dragon bones** (+3 of 100)`` — the item that completed the
     task, its drop quantity, and how much of the requirement that drop filled
@@ -379,13 +381,19 @@ def _received_item_text(data: dict) -> Optional[str]:
     qty = int(data.get("received_qty") or 0)
     label = (f"**{qty}× {item}**" if qty and qty != 1 and not points_based
              else f"**{item}**")
-    unit = " pts" if points_based else ""
     contributed = data.get("contributed")
     target = data.get("target")
     if contributed and target:
-        return f"{label} (+{format_gp(contributed)} of {format_gp(target)}{unit})"
+        if points_based:
+            return tr("{label} (+{amount} of {target} pts)", loc, label=label,
+                      amount=format_gp(contributed), target=format_gp(target))
+        return tr("{label} (+{amount} of {target})", loc, label=label,
+                  amount=format_gp(contributed), target=format_gp(target))
     if contributed:
-        return f"{label} (+{format_gp(contributed)}{unit})"
+        if points_based:
+            return tr("{label} (+{amount} pts)", loc, label=label,
+                      amount=format_gp(contributed))
+        return f"{label} (+{format_gp(contributed)})"
     return label
 
 
@@ -395,7 +403,7 @@ _REMAINING_MAX_NAMES = 8
 _REMAINING_MAX_SEGMENTS = 4
 
 
-def _remaining_text(data: dict) -> Optional[str]:
+def _remaining_text(data: dict, loc: str = "en") -> Optional[str]:
     """What a tile still needs (suggestion #267), from the ``remaining``
     segments the engine attaches to progress posts — e.g. ``Bandos tassets,
     Bandos boots`` when every listed item is still needed, ``2 more of
@@ -415,7 +423,8 @@ def _remaining_text(data: dict) -> Optional[str]:
         shown = items[:_REMAINING_MAX_NAMES]
         names = ", ".join(shown)
         if len(items) > len(shown):
-            names += f" +{len(items) - len(shown)} more"
+            names = tr("{names} +{count} more", loc, names=names,
+                       count=len(items) - len(shown))
         try:
             need = int(seg.get("need") or 0)
         except (TypeError, ValueError):
@@ -425,9 +434,11 @@ def _remaining_text(data: dict) -> Optional[str]:
         elif len(items) == 1:
             parts.append(names if need == 1 else f"{format_gp(need)}× {names}")
         else:
-            parts.append(f"{format_gp(need)} more of {names}")
+            parts.append(tr("{count} more of {names}", loc,
+                            count=format_gp(need), names=names))
     if len(segments) > _REMAINING_MAX_SEGMENTS and parts:
-        parts.append(f"+{len(segments) - _REMAINING_MAX_SEGMENTS} more groups")
+        parts.append(tr("+{count} more groups", loc,
+                        count=len(segments) - _REMAINING_MAX_SEGMENTS))
     return " · ".join(parts) or None
 
 
@@ -440,7 +451,7 @@ def fmt_pts(value) -> str:
         return str(value)
 
 
-def sweep_contributor_lines(contributors, limit: int = 5) -> Optional[str]:
+def sweep_contributor_lines(contributors, limit: int = 5, loc: str = "en") -> Optional[str]:
     """Ranked contributor list for a Loot Sweep group/set completion (points-
     based ledger). Medals for the top three; a compact comma list past five.
     None when there is nobody to show."""
@@ -449,7 +460,9 @@ def sweep_contributor_lines(contributors, limit: int = 5) -> Optional[str]:
         return None
 
     def one(c):
-        return f"`{c.get('player_name') or 'Unknown'}` ({fmt_pts(c.get('quantity') or 0)} pts)"
+        name = c.get('player_name') or tr("Unknown", loc)
+        pts = tr("{points} pts", loc, points=fmt_pts(c.get('quantity') or 0))
+        return f"`{name}` ({pts})"
 
     if len(contributors) <= limit:
         rows = [f"{_MEDALS[i] if i < len(_MEDALS) else '•'} {one(c)}"
@@ -458,70 +471,79 @@ def sweep_contributor_lines(contributors, limit: int = 5) -> Optional[str]:
     return ", ".join(one(c) for c in contributors)
 
 
-def _sweep_embed(notification_type, spec, field, data, team, player) -> None:
+def _sweep_embed(notification_type, spec, field, data, team, player, loc: str = "en") -> None:
     """Fill a loot_sweep receipt / subset / whole-set completion embed spec.
     Shared by the legacy embed path (here) — the V2 layout renders the same
     detail from :func:`services.event_message_layouts.notification_context`."""
     task_label = data.get("task_label")
-    who = f"**{team}**" if team else "A team"
+    team_or = team or tr("A team", loc)
+    who = f"**{team}**" if team else tr("A team", loc)
     item = data.get("received_item")
     qty = int(data.get("received_qty") or 0)
     item_label = f"**{qty}× {item}**" if item and qty and qty != 1 else f"**{item}**"
 
     if notification_type == "event_sweep_item":
-        spec["title"] = f"\U0001F4E5 {team or 'A team'} received {item or 'a drop'}"
+        spec["title"] = "\U0001F4E5 " + tr("{team} received {item}", loc, team=team_or,
+                                            item=item or tr("a drop", loc))
         npc = data.get("npc")
-        at = f" from **{npc}**" if npc else ""
-        spec["description"] = (f"{who} received {item_label}{at} "
-                               f"— `+{fmt_pts(data.get('received_points'))} pts`")
+        points = fmt_pts(data.get('received_points'))
+        if npc:
+            spec["description"] = tr("{who} received {item} from **{npc}** — `+{points} pts`",
+                                     loc, who=who, item=item_label, npc=npc, points=points)
+        else:
+            spec["description"] = tr("{who} received {item} — `+{points} pts`",
+                                     loc, who=who, item=item_label, points=points)
         scored, mx = data.get("item_scored"), data.get("item_max")
         if scored is not None and mx:
             nxt = data.get("next_receipt_points")
-            tail = (f" • next `+{fmt_pts(nxt)}`"
-                    if nxt not in (None, 0, 0.0) else " • fully farmed")
-            field("Copies scored", f"`{int(scored)}/{int(mx)}`{tail}", inline=False)
+            tail = (tr(" • next `+{points}`", loc, points=fmt_pts(nxt))
+                    if nxt not in (None, 0, 0.0) else tr(" • fully farmed", loc))
+            field(tr("Copies scored", loc), f"`{int(scored)}/{int(mx)}`{tail}", inline=False)
         gl, gh, gn = data.get("group_label"), data.get("group_have"), data.get("group_need")
         if gl and gh is not None and gn:
-            field(gl, f"`{int(gh)}/{int(gn)} items` collected")
+            field(gl, tr("`{have}/{need} items` collected", loc, have=int(gh), need=int(gn)))
         if data.get("player_name"):
-            field("From", f"`{data['player_name']}`")
+            field(tr("From", loc), f"`{data['player_name']}`")
         if data.get("progress") is not None:
-            field("Set total", f"`{fmt_pts(data['progress'])} pts`")
+            field(tr("Set total", loc), tr("`{points} pts`", loc, points=fmt_pts(data['progress'])))
 
     elif notification_type == "event_sweep_group":
-        spec["title"] = f"✅ {team or 'A team'} completed {data.get('group_label') or 'a boss set'}!"
+        spec["title"] = "✅ " + tr("{team} completed {group}!", loc, team=team_or,
+                                   group=data.get('group_label') or tr("a boss set", loc))
         n = int(data.get("group_completion_n") or 1)
         again = f" (×{n})" if n > 1 else ""
-        spec["description"] = (f"{who} collected every item in "
-                               f"**{data.get('group_label') or task_label or 'the set'}**{again}")
+        spec["description"] = tr("{who} collected every item in **{group}**{again}", loc,
+                                 who=who, again=again,
+                                 group=data.get('group_label') or task_label or tr("the set", loc))
         if data.get("bonus_points"):
-            field("Set bonus", f"`+{fmt_pts(data['bonus_points'])} pts`")
+            field(tr("Set bonus", loc), tr("`+{points} pts`", loc, points=fmt_pts(data['bonus_points'])))
 
     else:  # event_sweep_set
-        spec["title"] = f"\U0001F3C6 {team or 'A team'} swept {task_label or 'the set'}!"
+        set_label = task_label or tr("the set", loc)
+        spec["title"] = "\U0001F3C6 " + tr("{team} swept {task}!", loc, team=team_or, task=set_label)
         n = int(data.get("set_completion_n") or 1)
         again = f" (×{n})" if n > 1 else ""
-        spec["description"] = (f"{who} completed **every** boss in "
-                               f"**{task_label or 'the set'}**{again} — full sweep!")
+        spec["description"] = tr("{who} completed **every** boss in **{task}**{again} — full sweep!",
+                                 loc, who=who, task=set_label, again=again)
         if data.get("bonus_points"):
-            field("Full-set bonus", f"`+{fmt_pts(data['bonus_points'])} pts`")
+            field(tr("Full-set bonus", loc), tr("`+{points} pts`", loc, points=fmt_pts(data['bonus_points'])))
 
     # Shared tail: contributors (group/set), running team total, standing, icon.
     if notification_type in ("event_sweep_group", "event_sweep_set"):
-        contribs = sweep_contributor_lines(data.get("contributors"))
+        contribs = sweep_contributor_lines(data.get("contributors"), loc=loc)
         if contribs:
-            field("Contributors", contribs, inline=False)
+            field(tr("Contributors", loc), contribs, inline=False)
     if data.get("team_score") is not None:
-        field("Team total", f"`{fmt_pts(data['team_score'])} pts`")
+        field(tr("Team total", loc), tr("`{points} pts`", loc, points=fmt_pts(data['team_score'])))
     rank, tcount = data.get("team_rank"), data.get("team_count")
     if rank and tcount:
-        field("Team position", f"`#{int(rank)}/{int(tcount)} teams`")
+        field(tr("Team position", loc), tr("`#{rank}/{count} teams`", loc, rank=int(rank), count=int(tcount)))
     thumb = data.get("completion_icon") or data.get("proof_url")
     if thumb:
         spec["thumbnail"] = thumb
 
 
-def line_label(note) -> str:
+def line_label(note, loc: str = "en") -> str:
     """Human label for one bonus-line note (``line:r0`` → ``Row 1``,
     ``line:c2`` → ``Column 3``, ``line:d0``/``line:d1`` → the diagonals,
     ``blackout`` → ``Blackout``). Falls back to the raw note so an unknown
@@ -530,14 +552,15 @@ def line_label(note) -> str:
     if key.startswith("line:"):
         key = key[5:]
     if len(key) >= 2 and key[0] in ("r", "c") and key[1:].isdigit():
-        kind = "Row" if key[0] == "r" else "Column"
-        return f"{kind} {int(key[1:]) + 1}"
+        if key[0] == "r":
+            return tr("Row {n}", loc, n=int(key[1:]) + 1)
+        return tr("Column {n}", loc, n=int(key[1:]) + 1)
     if key == "d0":
-        return "Diagonal ↘"
+        return tr("Diagonal ↘", loc)
     if key == "d1":
-        return "Diagonal ↙"
+        return tr("Diagonal ↙", loc)
     if key == "blackout":
-        return "Blackout"
+        return tr("Blackout", loc)
     return str(note or "").strip()
 
 
@@ -552,18 +575,19 @@ def line_bonus_lines(data: dict) -> list:
     return [str(single)] if single else []
 
 
-def line_bonus_summary(data: dict) -> str:
+def line_bonus_summary(data: dict, loc: str = "en") -> str:
     """The "completed …" clause of a line-bonus message, naming the line(s):
     ``completed a full line — **Row 2**`` or ``completed **3** full lines at
     once — **Row 1**, **Column 4**, **Diagonal ↘**``. Payloads without line
     identity keep the old wording so nothing renders blank."""
-    labels = [line_label(n) for n in line_bonus_lines(data)]
+    labels = [line_label(n, loc) for n in line_bonus_lines(data)]
     if not labels:
-        return "completed a full line"
+        return tr("completed a full line", loc)
     if len(labels) == 1:
-        return f"completed a full line — **{labels[0]}**"
+        return tr("completed a full line — **{line}**", loc, line=labels[0])
     joined = ", ".join(f"**{label}**" for label in labels)
-    return f"completed **{len(labels)}** full lines at once — {joined}"
+    return tr("completed **{count}** full lines at once — {lines}", loc,
+              count=len(labels), lines=joined)
 
 
 def _completion_item_redundant(data: dict) -> bool:
@@ -593,7 +617,8 @@ def event_url(event_id) -> str:
     return f"{EVENT_BASE_URL}/{event_id}"
 
 
-def event_footer_line(event_name, starts_at=None, ends_at=None) -> Optional[str]:
+def event_footer_line(event_name, starts_at=None, ends_at=None,
+                      loc: str = "en") -> Optional[str]:
     """The universal ``-# {name} - Starts: <t:R> - Ends: <t:R>`` footer line
     appended to every event Discord message so a reader can tie the message
     back to its event at a glance.
@@ -607,10 +632,10 @@ def event_footer_line(event_name, starts_at=None, ends_at=None) -> Optional[str]
     if not event_name:
         return None
     parts = [str(event_name)]
-    for label, ts in (("Starts", starts_at), ("Ends", ends_at)):
+    for label, ts in ((msg("Starts: {time}"), starts_at), (msg("Ends: {time}"), ends_at)):
         try:
             if ts:
-                parts.append(f"{label}: <t:{int(ts)}:R>")
+                parts.append(tr(label, loc, time=f"<t:{int(ts)}:R>"))
         except (TypeError, ValueError):
             continue
     return "-# " + " - ".join(parts)
@@ -744,15 +769,16 @@ def load_group_destinations(session, event) -> list:
 # --------------------------------------------------------------------------- #
 # Embed content specs
 # --------------------------------------------------------------------------- #
-def _standings_lines(standings, limit: int) -> str:
+def _standings_lines(standings, limit: int, loc: str = "en") -> str:
     lines = []
     for i, team in enumerate((standings or [])[:limit]):
         medal = _MEDALS[i] if i < len(_MEDALS) else "•"
         # ``score_text`` (competition standings: "2.48M XP" / "312 KC" /
         # "270 pts") wins over the bare-number "pts" rendering.
-        score = team.get("score_text") or f"{int(team.get('score') or 0)} pts"
+        score = team.get("score_text") or tr("{points} pts", loc,
+                                             points=int(team.get('score') or 0))
         lines.append(f"{medal} **{team.get('name')}** — `{score}`")
-    return "\n".join(lines) if lines else "No teams yet."
+    return "\n".join(lines) if lines else tr("No teams yet.", loc)
 
 
 def _fmt_ts(unix) -> Optional[str]:
@@ -762,13 +788,15 @@ def _fmt_ts(unix) -> Optional[str]:
         return None
 
 
-def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict:
+def event_embed_spec(notification_type: str, data: dict, standings=None,
+                     loc: str = "en") -> dict:
     """Plain-dict embed description for one event notification.
 
     Returns {title, url, description, color, fields: [{name, value, inline}],
     thumbnail?, author_name?}. ``data`` is the (enriched) notification_queue
     JSON payload; ``standings`` is [{name, score}] best-first when the type
-    needs them (lead change, event end).
+    needs them (lead change, event end). ``loc`` is the reader's language
+    (the group's for a channel post, the recipient's for a DM).
     """
     data = data or {}
     event_id = data.get("event_id")
@@ -778,6 +806,7 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
     player = data.get("player_name")
     task_label = data.get("task_label")
     points = int(data.get("points") or 0)
+    a_team = tr("A team", loc)
 
     spec = {
         "title": event_name,
@@ -793,82 +822,89 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
         if value:
             spec["fields"].append({"name": name, "value": value, "inline": inline})
 
+    def pts(value):
+        return tr("`{points} pts`", loc, points=value)
+
     if notification_type == "event_started":
-        spec["title"] = f"\U0001F3C1 {event_name} has started!"
-        desc = data.get("description") or "The event is live — good luck!"
-        spec["description"] = f"{desc}\n\n[Follow the event live]({url})" if url else desc
+        spec["title"] = "\U0001F3C1 " + tr("{event} has started!", loc, event=event_name)
+        desc = data.get("description") or tr("The event is live — good luck!", loc)
+        spec["description"] = (
+            f"{desc}\n\n[{tr('Follow the event live', loc)}]({url})" if url else desc)
         starts, ends = _fmt_ts(data.get("starts_at")), _fmt_ts(data.get("ends_at"))
         if starts:
-            field("Started", starts)
+            field(tr("Started", loc), starts)
         if ends:
-            field("Ends", ends)
+            field(tr("Ends", loc), ends)
         if data.get("team_count"):
-            field("Teams", f"`{data['team_count']}`")
+            field(tr("Teams", loc), f"`{data['team_count']}`")
 
     elif notification_type == "event_ended":
-        spec["title"] = f"\U0001F3C6 {event_name} has ended!"
-        spec["description"] = f"[Full results]({url})" if url else None
-        field("Final standings", _standings_lines(standings, 5), inline=False)
+        spec["title"] = "\U0001F3C6 " + tr("{event} has ended!", loc, event=event_name)
+        spec["description"] = f"[{tr('Full results', loc)}]({url})" if url else None
+        field(tr("Final standings", loc), _standings_lines(standings, 5, loc), inline=False)
         # Clan points paid at the end (web114a); the field name already says
         # what the line's own "🪙 Clan points:" lead-in does.
         if data.get("clan_points_line"):
             paid = (str(data["clan_points_line"])
                     .replace("\U0001FA99 Clan points: ", "")
                     .replace("\U0001FA99 ", ""))
-            field("\U0001FA99 Clan points", paid, inline=False)
+            field("\U0001FA99 " + tr("Clan points", loc), paid, inline=False)
 
     elif notification_type == "event_window_opened":
-        spec["title"] = f"\U0001F7E2 {event_name} — scoring is live!"
-        desc = "A scoring window just opened — drops count again."
-        spec["description"] = f"{desc}\n\n[Follow the event live]({url})" if url else desc
+        spec["title"] = "\U0001F7E2 " + tr("{event} — scoring is live!", loc, event=event_name)
+        desc = tr("A scoring window just opened — drops count again.", loc)
+        spec["description"] = (
+            f"{desc}\n\n[{tr('Follow the event live', loc)}]({url})" if url else desc)
         closes = _fmt_ts(data.get("window_ends_at"))
         if closes:
-            field("Window closes", closes)
+            field(tr("Window closes", loc), closes)
         nxt = _fmt_ts(data.get("next_window_starts_at"))
         if nxt:
-            field("Next window", nxt)
+            field(tr("Next window", loc), nxt)
 
     elif notification_type == "event_window_closed":
-        spec["title"] = f"⏸️ {event_name} — scoring is paused"
+        spec["title"] = "⏸️ " + tr("{event} — scoring is paused", loc, event=event_name)
         nxt = _fmt_ts(data.get("next_window_starts_at"))
         spec["description"] = (
-            f"This scoring window has closed. Next window opens {nxt}."
-            if nxt else "This scoring window has closed."
+            tr("This scoring window has closed. Next window opens {time}.", loc, time=nxt)
+            if nxt else tr("This scoring window has closed.", loc)
         )
-        field("Standings so far", _standings_lines(standings, 5), inline=False)
+        field(tr("Standings so far", loc), _standings_lines(standings, 5, loc), inline=False)
 
     elif notification_type == "event_completion":
-        spec["title"] = f"✅ Task complete: {task_label or 'Task'}"
-        who = f"**{team}**" if team else "A team"
-        spec["description"] = f"{who} completed **{task_label or 'a task'}**"
+        spec["title"] = "✅ " + tr("Task complete: {task}", loc, task=task_label or tr("Task", loc))
+        who = f"**{team}**" if team else a_team
+        spec["description"] = tr("{who} completed **{task}**", loc, who=who,
+                                 task=task_label or tr("a task", loc))
         if points:
-            field("Points", f"`+{points}`")
+            field(tr("Points", loc), f"`+{points}`")
         # The item that finished the task + how much of the requirement it
         # filled (item_details config, on by default). Skipped when the task is
         # named after that one item (title already says it), for non-item
         # completions, and when the toggle is off.
         if not _completion_item_redundant(data):
-            received = _received_item_text(data)
+            received = _received_item_text(data, loc)
             if received:
-                field("Received", received, inline=False)
+                field(tr("Received", loc), received, inline=False)
         # Manual awards: the organizer's reason for granting credit (payload
         # only carries it when one was written).
         if data.get("note"):
-            field("Note", str(data["note"]), inline=False)
+            field(tr("Note", loc), str(data["note"]), inline=False)
         # Who did it: a single person collapses to "Completed by"; several get
         # the full "Contributors" breakdown. Falls back to the completer when
         # the ledger lookup came up empty (e.g. a manually-awarded row).
         contributors = data.get("contributors") or []
         if len(contributors) > 1:
             # point_collection ledgers count points, not items — label them.
-            unit = " pts" if data.get("points_based") else ""
+            points_based = bool(data.get("points_based"))
 
             def _contrib(c):
-                line = (f"`{c.get('player_name') or 'Unknown'}` "
-                        f"({format_gp(c.get('quantity') or 0)}{unit})")
+                qty = format_gp(c.get('quantity') or 0)
+                amount = tr("{points} pts", loc, points=qty) if points_based else qty
+                line = f"`{c.get('player_name') or tr('Unknown', loc)}` ({amount})"
                 share = c.get("points_share")  # task points × net share
                 if share:
-                    line += f" +{share:g} pts"
+                    line += " " + tr("+{points} pts", loc, points=f"{share:g}")
                 return line
             if len(contributors) <= 5:
                 # One contributor per line, ranked by contribution (medals for
@@ -876,29 +912,30 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
                 medals = ("\U0001F947", "\U0001F948", "\U0001F949")  # 🥇 🥈 🥉
                 rows = [f"{medals[i] if i < len(medals) else '•'} {_contrib(c)}"
                         for i, c in enumerate(contributors)]
-                field("Contributors", "\n".join(rows), inline=False)
+                field(tr("Contributors", loc), "\n".join(rows), inline=False)
             else:
                 # A big pile of contributors reads better as a compact list
                 # than a six-plus-row table.
-                field("Contributors", ", ".join(_contrib(c) for c in contributors),
+                field(tr("Contributors", loc), ", ".join(_contrib(c) for c in contributors),
                       inline=False)
         else:
             solo = (contributors[0].get("player_name") if contributors else None) or player
             if solo:
-                field("Completed by", f"`{solo}`")
+                field(tr("Completed by", loc), f"`{solo}`")
         # Team standing. Bingo events summarize the board (tiles done / total
         # points / position); every other kind shows the running team total.
         tiles = data.get("tiles_completed")
         rank, tcount = data.get("team_rank"), data.get("team_count")
         if tiles is not None or rank is not None:
             if tiles is not None:
-                field("Total tiles completed", f"`{int(tiles)}`")
+                field(tr("Total tiles completed", loc), f"`{int(tiles)}`")
             if data.get("team_score") is not None:
-                field("Total points earned", f"`{int(data['team_score'])} pts`")
+                field(tr("Total points earned", loc), pts(int(data['team_score'])))
             if rank and tcount:
-                field("Team position", f"`#{int(rank)}/{int(tcount)} teams`")
+                field(tr("Team position", loc),
+                      tr("`#{rank}/{count} teams`", loc, rank=int(rank), count=int(tcount)))
         elif data.get("team_score") is not None:
-            field("Team total", f"`{int(data['team_score'])} pts`")
+            field(tr("Team total", loc), pts(int(data['team_score'])))
         # Item icon (resolved by the sender), else the proof screenshot.
         thumb = data.get("completion_icon") or data.get("proof_url")
         if thumb:
@@ -906,33 +943,35 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
 
     elif notification_type in ("event_sweep_item", "event_sweep_group",
                                "event_sweep_set"):
-        _sweep_embed(notification_type, spec, field, data, team, player)
+        _sweep_embed(notification_type, spec, field, data, team, player, loc)
 
     elif notification_type == "event_task_progress":
-        spec["title"] = f"\U0001F4C8 Progress: {task_label or 'Task'}"
-        who = f"**{team}**" if team else "A team"
+        spec["title"] = "\U0001F4C8 " + tr("Progress: {task}", loc, task=task_label or tr("Task", loc))
+        who = f"**{team}**" if team else a_team
         by = f" (`{player}`)" if player else ""
+        task = task_label or tr("a task", loc)
         current = int(data.get("progress") or 0)
         target = int(data.get("target") or 0)
         milestone = data.get("milestone_pct")
         if milestone:
-            spec["description"] = (
-                f"{who} passed **{int(milestone)}%** of **{task_label or 'a task'}**{by}"
-            )
+            spec["description"] = tr("{who} passed **{pct}%** of **{task}**{by}", loc,
+                                     who=who, pct=int(milestone), task=task, by=by)
         else:
-            spec["description"] = f"{who} progressed **{task_label or 'a task'}**{by}"
+            spec["description"] = tr("{who} progressed **{task}**{by}", loc,
+                                     who=who, task=task, by=by)
         if target:
             spec["fields"].append(
-                {"name": "Progress", "value": f"`{format_gp(current)} / {format_gp(target)}`", "inline": True}
+                {"name": tr("Progress", loc),
+                 "value": f"`{format_gp(current)} / {format_gp(target)}`", "inline": True}
             )
         # The item behind this step and what the tile still needs
         # (suggestion #267; enriched at enqueue when item_details is on).
-        received = _received_item_text(data)
+        received = _received_item_text(data, loc)
         if received:
-            field("Received", received, inline=True)
-        remaining = _remaining_text(data)
+            field(tr("Received", loc), received, inline=True)
+        remaining = _remaining_text(data, loc)
         if remaining:
-            field("Still needed", remaining, inline=False)
+            field(tr("Still needed", loc), remaining, inline=False)
         thumb = data.get("completion_icon") or data.get("task_icon")
         if thumb:
             spec["thumbnail"] = thumb
@@ -942,52 +981,60 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
         dice_str = " + ".join(str(d) for d in dice) if dice else "?"
         total = sum(int(d) for d in dice) if dice else 0
         jump = data.get("jump") if isinstance(data.get("jump"), dict) else {}
+        team_or = team or a_team
+        tile_from, tile_to = data.get('tile_from'), data.get('tile_to')
         # The chute/ladder, required-stop, overshoot and finish-task lines
         # (2026-09) are pre-composed at enqueue — same text as the V2 layout.
         extra = "\n".join(
             str(data[k]) for k in BOARD_TURN_LINE_KEYS if data.get(k))
         if data.get("won"):
-            spec["title"] = f"\U0001F3C6 {team or 'A team'} reached the finish!"
+            spec["title"] = "\U0001F3C6 " + tr("{team} reached the finish!", loc, team=team_or)
             if data.get("won_by_ladder"):
-                how = "took a ladder straight onto the finish!"
+                how = tr("**{team}** took a ladder straight onto the finish!", loc, team=team_or)
             elif dice:
-                how = f"rolled `{dice_str}` and crossed the finish line!"
+                how = tr("**{team}** rolled `{dice}` and crossed the finish line!", loc,
+                         team=team_or, dice=dice_str)
             else:
-                how = "completed the final tile's task and crossed the finish line!"
-            spec["description"] = f"**{team or 'A team'}** {how}"
+                how = tr("**{team}** completed the final tile's task and crossed the finish line!",
+                         loc, team=team_or)
+            spec["description"] = how
         else:
             if dice:
-                spec["title"] = f"\U0001F3B2 {team or 'A team'} rolled the dice"
-                spec["description"] = (
-                    f"**{team or 'A team'}** rolled `{dice_str}`"
-                    + (f" (**{total}**)" if len(dice) > 1 else "")
-                    + f" — tile `{data.get('tile_from')}` → `{data.get('tile_to')}`"
-                )
+                spec["title"] = "\U0001F3B2 " + tr("{team} rolled the dice", loc, team=team_or)
+                if len(dice) > 1:
+                    spec["description"] = tr(
+                        "**{team}** rolled `{dice}` (**{total}**) — tile `{tile_from}` → `{tile_to}`",
+                        loc, team=team_or, dice=dice_str, total=total,
+                        tile_from=tile_from, tile_to=tile_to)
+                else:
+                    spec["description"] = tr(
+                        "**{team}** rolled `{dice}` — tile `{tile_from}` → `{tile_to}`",
+                        loc, team=team_or, dice=dice_str,
+                        tile_from=tile_from, tile_to=tile_to)
             elif data.get("stalled"):
-                spec["title"] = f"\U0001F6A7 {team or 'A team'} lost a turn"
-                spec["description"] = (
-                    f"**{team or 'A team'}** is held on tile `{data.get('tile_to')}`.")
+                spec["title"] = "\U0001F6A7 " + tr("{team} lost a turn", loc, team=team_or)
+                spec["description"] = tr("**{team}** is held on tile `{tile}`.", loc,
+                                         team=team_or, tile=tile_to)
             elif jump.get("kind") == "ladder":
-                spec["title"] = f"\U0001FA9C {team or 'A team'} climbed a ladder"
-                spec["description"] = (
-                    f"**{team or 'A team'}** earned the climb — tile "
-                    f"`{data.get('tile_from')}` → `{data.get('tile_to')}`")
+                spec["title"] = "\U0001FA9C " + tr("{team} climbed a ladder", loc, team=team_or)
+                spec["description"] = tr(
+                    "**{team}** earned the climb — tile `{tile_from}` → `{tile_to}`",
+                    loc, team=team_or, tile_from=tile_from, tile_to=tile_to)
             else:
-                spec["title"] = f"\U0001F3B2 {team or 'A team'} moved"
-                spec["description"] = (
-                    f"**{team or 'A team'}** — tile `{data.get('tile_from')}` → "
-                    f"`{data.get('tile_to')}`")
+                spec["title"] = "\U0001F3B2 " + tr("{team} moved", loc, team=team_or)
+                spec["description"] = tr("**{team}** — tile `{tile_from}` → `{tile_to}`",
+                                         loc, team=team_or, tile_from=tile_from, tile_to=tile_to)
             if extra:
                 spec["description"] += "\n" + extra
             nxt = data.get("next_task_label")
             if nxt:
-                field("Next task", f"**{nxt}**", inline=False)
+                field(tr("Next task", loc), f"**{nxt}**", inline=False)
         if data.get("coins_awarded"):
-            field("Coins", f"`+{int(data['coins_awarded'])}`")
+            field(tr("Coins", loc), f"`+{int(data['coins_awarded'])}`")
         if data.get("coin_balance") is not None:
-            field("Wallet", f"`{int(data['coin_balance'])} coins`")
+            field(tr("Wallet", loc), tr("`{count} coins`", loc, count=int(data['coin_balance'])))
         if data.get("turn") is not None:
-            field("Turn", f"`#{int(data['turn'])}`")
+            field(tr("Turn", loc), f"`#{int(data['turn'])}`")
 
     elif notification_type == "event_board_action":
         # Pre-composed at enqueue (services/boardgame_announce) so the embed and
@@ -996,178 +1043,190 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
         if data.get("action_title"):
             spec["title"] = str(data["action_title"])
         elif data.get("absorbed"):
-            spec["title"] = "\U0001F6E1️ Attack blocked!"
+            spec["title"] = "\U0001F6E1️ " + tr("Attack blocked!", loc)
         else:
-            spec["title"] = "⚔️ Board skirmish"
+            spec["title"] = "⚔️ " + tr("Board skirmish", loc)
         spec["description"] = (
             data.get("action_line")
-            or f"**{team or 'A team'}** used **{data.get('item_name') or 'an item'}**.")
+            or tr("**{team}** used **{item}**.", loc, team=team or a_team,
+                  item=data.get('item_name') or tr("an item", loc)))
         if data.get("action_detail_line"):
             spec["description"] += "\n" + str(data["action_detail_line"])
 
     elif notification_type == "event_board_roll_prompt":
-        spec["title"] = f"\U0001F3B2 {team or 'Your team'} can roll!"
-        spec["description"] = (
-            f"**{team or 'Your team'}** finished **{task_label or 'its task'}**"
-            f"{f' (thanks {player})' if player else ''} — time to roll the dice "
-            f"and move on."
-        )
+        your_team = team or tr("Your team", loc)
+        spec["title"] = "\U0001F3B2 " + tr("{team} can roll!", loc, team=your_team)
+        task = task_label or tr("its task", loc)
+        if player:
+            spec["description"] = tr(
+                "**{team}** finished **{task}** (thanks {player}) — time to roll the dice and move on.",
+                loc, team=your_team, task=task, player=player)
+        else:
+            spec["description"] = tr(
+                "**{team}** finished **{task}** — time to roll the dice and move on.",
+                loc, team=your_team, task=task)
         if data.get("coins_awarded"):
-            field("Coins", f"`+{int(data['coins_awarded'])}`")
+            field(tr("Coins", loc), f"`+{int(data['coins_awarded'])}`")
         if data.get("coin_balance") is not None:
-            field("Wallet", f"`{int(data['coin_balance'])} coins`")
+            field(tr("Wallet", loc), tr("`{count} coins`", loc, count=int(data['coin_balance'])))
 
     elif notification_type == "event_line":
-        spec["title"] = "\U0001F4CF Line bonus!"
-        spec["description"] = f"**{team or 'A team'}** {line_bonus_summary(data)}"
+        spec["title"] = "\U0001F4CF " + tr("Line bonus!", loc)
+        spec["description"] = f"**{team or a_team}** {line_bonus_summary(data, loc)}"
         bonus = int(data.get("bonus_points") or points or 0)
         if bonus:
-            field("Bonus", f"`+{bonus} pts`")
+            field(tr("Bonus", loc), tr("`+{points} pts`", loc, points=bonus))
 
     elif notification_type == "event_blackout":
-        spec["title"] = "\U0001F311 BLACKOUT!"
-        spec["description"] = f"**{team or 'A team'}** completed the entire board"
+        spec["title"] = "\U0001F311 " + tr("BLACKOUT!", loc)
+        spec["description"] = tr("**{team}** completed the entire board", loc, team=team or a_team)
         bonus = int(data.get("bonus_points") or points or 0)
         if bonus:
-            field("Bonus", f"`+{bonus} pts`")
+            field(tr("Bonus", loc), tr("`+{points} pts`", loc, points=bonus))
 
     elif notification_type == "event_lead_change":
-        spec["title"] = f"\U0001F451 New leader: {team or 'a new team'}"
-        via = f" after **{task_label}**" if task_label else ""
-        spec["description"] = f"**{team or 'A team'}** takes first place{via}!"
+        spec["title"] = "\U0001F451 " + tr("New leader: {team}", loc, team=team or tr("a new team", loc))
+        if task_label:
+            spec["description"] = tr("**{team}** takes first place after **{task}**!", loc,
+                                     team=team or a_team, task=task_label)
+        else:
+            spec["description"] = tr("**{team}** takes first place!", loc, team=team or a_team)
         # Loot Sweep names the drop (+ points) that took the lead.
         item = data.get("received_item")
         if item:
-            pts = data.get("points")
-            spec["description"] += (f"\n-# with **{item}**"
-                                    + (f" (+{fmt_pts(pts)} pts)" if pts else ""))
-        field("Standings", _standings_lines(standings, 3), inline=False)
+            pts_ = data.get("points")
+            if pts_:
+                spec["description"] += "\n" + tr("-# with **{item}** (+{points} pts)", loc,
+                                                 item=item, points=fmt_pts(pts_))
+            else:
+                spec["description"] += "\n" + tr("-# with **{item}**", loc, item=item)
+        field(tr("Standings", loc), _standings_lines(standings, 3, loc), inline=False)
 
     elif notification_type == "event_pending":
-        spec["title"] = "\U0001F50D Completion awaiting review"
-        spec["description"] = f"**{task_label or 'A task'}** needs an admin's confirmation."
+        spec["title"] = "\U0001F50D " + tr("Completion awaiting review", loc)
+        spec["description"] = tr("**{task}** needs an admin's confirmation.", loc,
+                                 task=task_label or tr("A task", loc))
         if data.get("matched_target"):
-            field("Counted", f"**{data['matched_target']}**")
+            field(tr("Counted", loc), f"**{data['matched_target']}**")
         if player:
-            field("Player", f"`{player}`")
+            field(tr("Player", loc), f"`{player}`")
         if team:
-            field("Team", f"**{team}**")
+            field(tr("Team", loc), f"**{team}**")
         if data.get("note"):
             # A player's own words on a manual-task claim (ticket #551).
-            field("Note", str(data["note"])[:200], inline=False)
+            field(tr("Note", loc), str(data["note"])[:200], inline=False)
         review_url = data.get("review_url") or url
         if review_url:
-            field("Review", f"[Open the review queue]({review_url})", inline=False)
+            field(tr("Review", loc), f"[{tr('Open the review queue', loc)}]({review_url})",
+                  inline=False)
         if data.get("proof_url"):
             spec["thumbnail"] = data["proof_url"]
 
     elif notification_type == "event_signup_prompt":
-        spec["title"] = f"\U0001F4E3 Sign up for {event_name}"
-        how = {
-            "self_join": "Pick your account, then choose your team.",
-            "auto_assign": "Pick your account — you'll be placed on a team automatically.",
-            "signup_pool": "Pick your account to join the sign-up pool; "
-                           "admins will sort teams later.",
-            "solo": "Pick your account — it's a free-for-all, everyone "
-                    "competes on their own.",
-        }.get(data.get("formation_mode"), "Pick your account to enter.")
+        spec["title"] = "\U0001F4E3 " + tr("Sign up for {event}", loc, event=event_name)
+        how = tr(SIGNUP_INSTRUCTIONS.get(data.get("formation_mode"), SIGNUP_INSTRUCTIONS_DEFAULT), loc)
+        desc = data.get('description') or tr("This event is open for sign-ups!", loc)
         spec["description"] = (
-            f"{data.get('description') or 'This event is open for sign-ups!'}\n\n"
-            f"{how}\n-# One account per person. "
-            f"Not linked yet? Sign in at droptracker.io first."
+            f"{desc}\n\n"
+            f"{how}\n"
+            + tr("-# One account per person. Not linked yet? Sign in at droptracker.io first.", loc)
         )
         # When the button stops working (web70a): the event's start unless
         # late sign-ups are on. ends_at only for payloads queued before then.
         closes = _fmt_ts(data.get("signup_close_at") or data.get("ends_at"))
         if closes:
-            field("Sign-ups close", closes)
+            field(tr("Sign-ups close", loc), closes)
 
     elif notification_type == "event_activation_failed":
-        spec["title"] = f"⚠️ {event_name} could not start"
-        reason = data.get("reason") or "It failed the activation checks."
-        spec["description"] = (
-            f"The scheduled start passed, but the event could not be "
-            f"activated: {reason}"
-        )
+        spec["title"] = "⚠️ " + tr("{event} could not start", loc, event=event_name)
+        reason = data.get("reason") or tr("It failed the activation checks.", loc)
+        spec["description"] = tr(
+            "The scheduled start passed, but the event could not be activated: {reason}",
+            loc, reason=reason)
         starts = _fmt_ts(data.get("starts_at"))
         if starts:
-            field("Scheduled start", starts)
+            field(tr("Scheduled start", loc), starts)
         if url:
-            field("Fix it", f"[Open the event manager]({url})", inline=False)
+            field(tr("Fix it", loc), f"[{tr('Open the event manager', loc)}]({url})", inline=False)
 
     elif notification_type == "event_end_failed":
-        spec["title"] = f"⚠️ {event_name} needs attention at the finish"
-        reason = data.get("reason") or "The end-of-event wrap-up did not complete."
-        spec["description"] = (
-            f"Something went wrong while ending the event: {reason}\n"
-            f"Check the final standings and announcements — some may need "
-            f"to be posted by hand."
-        )
+        spec["title"] = "⚠️ " + tr("{event} needs attention at the finish", loc, event=event_name)
+        reason = data.get("reason") or tr("The end-of-event wrap-up did not complete.", loc)
+        spec["description"] = tr(
+            "Something went wrong while ending the event: {reason}\n"
+            "Check the final standings and announcements — some may need to be posted by hand.",
+            loc, reason=reason)
         ends = _fmt_ts(data.get("ends_at"))
         if ends:
-            field("Scheduled end", ends)
+            field(tr("Scheduled end", loc), ends)
         if url:
-            field("Review it", f"[Open the event manager]({url})", inline=False)
+            field(tr("Review it", loc), f"[{tr('Open the event manager', loc)}]({url})", inline=False)
 
     elif notification_type == "event_recovery_notice":
-        spec["title"] = data.get("notice_title") or f"{event_name}: processing notice"
+        spec["title"] = data.get("notice_title") or tr("{event}: processing notice", loc,
+                                                       event=event_name)
         spec["description"] = data.get("notice_body") or ""
         if url:
-            field("Review it", f"[Open the event manager]({url})", inline=False)
+            field(tr("Review it", loc), f"[{tr('Open the event manager', loc)}]({url})", inline=False)
 
     elif notification_type == "event_multi_clan_skipped":
         count = data.get("skipped_count") or 0
-        who = data.get("skipped_players") or f"{count} player(s)"
-        spec["title"] = f"⚠️ {count} player(s) need a team"
-        spec["description"] = (
-            f"These players are in more than one clan competing in "
-            f"**{event_name}**, so they weren't auto-added to a whole-clan "
-            f"team. Add each to a specific team to include them:\n{who}"
-        )
+        who = data.get("skipped_players") or tr("{count} player(s)", loc, count=count)
+        spec["title"] = "⚠️ " + tr("{count} player(s) need a team", loc, count=count)
+        spec["description"] = tr(
+            "These players are in more than one clan competing in **{event}**, so they "
+            "weren't auto-added to a whole-clan team. Add each to a specific team to "
+            "include them:\n{players}", loc, event=event_name, players=who)
         if url:
-            field("Manage teams", f"[Open the event manager]({url})", inline=False)
+            field(tr("Manage teams", loc), f"[{tr('Open the event manager', loc)}]({url})",
+                  inline=False)
 
     elif notification_type == "event_starting_soon":
         minutes = int(data.get("minutes_left") or 0)
-        when = _fmt_minutes_left(minutes)
-        spec["title"] = f"⏳ {event_name} starts in {when}"
+        when = _fmt_minutes_left(minutes, loc)
+        spec["title"] = "⏳ " + tr("{event} starts in {time}", loc, event=event_name, time=when)
         desc = data.get("description") or None
-        line = f"[View the event]({url})" if url else None
+        line = f"[{tr('View the event', loc)}]({url})" if url else None
         spec["description"] = "\n\n".join(p for p in (desc, line) if p)
         starts, ends = _fmt_ts(data.get("starts_at")), _fmt_ts(data.get("ends_at"))
         if starts:
-            field("Starts", starts)
+            field(tr("Starts", loc), starts)
         if ends:
-            field("Ends", ends)
+            field(tr("Ends", loc), ends)
         if data.get("competition_metric_line"):
-            field("Race", data["competition_metric_line"], inline=False)
+            field(tr("Race", loc), data["competition_metric_line"], inline=False)
 
     elif notification_type == "event_ending_soon":
         minutes = int(data.get("minutes_left") or 0)
-        when = _fmt_minutes_left(minutes)
-        spec["title"] = f"⌛ {event_name} ends in {when}"
-        spec["description"] = (f"Last push — [follow it live]({url})"
-                               if url else "Last push!")
-        field("Top 3 so far", _standings_lines(standings, 3), inline=False)
+        when = _fmt_minutes_left(minutes, loc)
+        spec["title"] = "⌛ " + tr("{event} ends in {time}", loc, event=event_name, time=when)
+        spec["description"] = (tr("Last push — [follow it live]({url})", loc, url=url)
+                               if url else tr("Last push!", loc))
+        field(tr("Top 3 so far", loc), _standings_lines(standings, 3, loc), inline=False)
         ends = _fmt_ts(data.get("ends_at"))
         if ends:
-            field("Ends", ends)
+            field(tr("Ends", loc), ends)
 
     elif notification_type == "event_competition_bonus":
         bonus = data.get("bonus") or {}
-        pts = int(data.get("points") or bonus.get("points") or 0)
-        spec["title"] = f"🎉 {player or 'A player'} earned +{pts} pts"
-        reason = bonus.get("reason") or bonus.get("label") or "Bonus award"
+        pts_ = int(data.get("points") or bonus.get("points") or 0)
+        spec["title"] = "🎉 " + tr("{player} earned +{points} pts", loc,
+                                   player=player or tr("A player", loc), points=pts_)
+        reason = bonus.get("reason") or bonus.get("label") or tr("Bonus award", loc)
         lines = [f"**{reason}**"]
         if bonus.get("cap_line"):
             lines.append(f"-# {bonus['cap_line']}")
         rank = data.get("rank")
         if rank:
             total = data.get("total_points")
-            entry = (f"Now **#{rank}**" + (f" · {total:,} pts" if total else ""))
+            if total:
+                entry = tr("Now **#{rank}** · {points} pts", loc, rank=rank,
+                           points=f"{total:,}")
+            else:
+                entry = tr("Now **#{rank}**", loc, rank=rank)
             lines.append(entry)
         if url:
-            lines.append(f"[View the leaderboard]({url})")
+            lines.append(f"[{tr('View the leaderboard', loc)}]({url})")
         spec["description"] = "\n".join(lines)
 
     elif notification_type in ("event_conquest_capture", "event_conquest_battle",
@@ -1177,11 +1236,12 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
         # (services/conquest_engine) so the embed and the V2 layout read the
         # same text.
         spec["title"] = {
-            "event_conquest_capture": "\U0001F6A9 Territory taken",
-            "event_conquest_battle": "\U0001F3B2 Battle",
-            "event_conquest_region": "\U0001F451 Region control",
-            "event_conquest_summary": f"\U0001F5FA️ {event_name}: map update",
-            "event_conquest_alert": "\U0001F6A8 Under attack",
+            "event_conquest_capture": "\U0001F6A9 " + tr("Territory taken", loc),
+            "event_conquest_battle": "\U0001F3B2 " + tr("Battle", loc),
+            "event_conquest_region": "\U0001F451 " + tr("Region control", loc),
+            "event_conquest_summary": "\U0001F5FA️ " + tr("{event}: map update", loc,
+                                                          event=event_name),
+            "event_conquest_alert": "\U0001F6A8 " + tr("Under attack", loc),
             "event_conquest_news": f"\U0001F4E3 {event_name}",
         }[notification_type]
         lines = [data.get(k) for k in ("conquest_headline", "conquest_dice_line",
@@ -1193,17 +1253,30 @@ def event_embed_spec(notification_type: str, data: dict, standings=None) -> dict
 
     else:
         # Unknown event type — generic card so nothing crashes.
-        spec["description"] = f"[View the event]({url})" if url else None
+        spec["description"] = f"[{tr('View the event', loc)}]({url})" if url else None
 
     return spec
 
 
-def _fmt_minutes_left(minutes: int) -> str:
+#: How to sign up, per formation mode — shared by the legacy embed and the V2
+#: layout's {signup_instructions} token. English keys, translated where shown.
+SIGNUP_INSTRUCTIONS = {
+    "self_join": msg("Pick your account, then choose your team."),
+    "auto_assign": msg("Pick your account — you'll be placed on a team automatically."),
+    "signup_pool": msg("Pick your account to join the sign-up pool; "
+                       "admins will sort teams later."),
+    "solo": msg("Pick your account — it's a free-for-all, everyone "
+                "competes on their own."),
+}
+SIGNUP_INSTRUCTIONS_DEFAULT = msg("Pick your account to enter.")
+
+
+def _fmt_minutes_left(minutes: int, loc: str = "en") -> str:
     """``90`` -> "1h 30m", ``60`` -> "1 hour", ``5`` -> "5 minutes"."""
     minutes = max(int(minutes or 0), 1)
     hours, mins = divmod(minutes, 60)
     if hours and mins:
-        return f"{hours}h {mins}m"
+        return tr("{hours}h {minutes}m", loc, hours=hours, minutes=mins)
     if hours:
-        return f"{hours} {'hour' if hours == 1 else 'hours'}"
-    return f"{mins} {'minute' if mins == 1 else 'minutes'}"
+        return tr_plural(hours, "{count} hour", "{count} hours", loc)
+    return tr_plural(mins, "{count} minute", "{count} minutes", loc)

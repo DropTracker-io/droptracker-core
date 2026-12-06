@@ -50,6 +50,8 @@ import os
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, Mapping, Optional, Set, Tuple
 
+from utils.i18n import tr
+
 from db.entitlements import NITRO_PROVIDER
 
 # --------------------------------------------------------------------------- #
@@ -858,30 +860,36 @@ def _credit_text(context: Dict[str, Any], per_boost_cents: Optional[int] = None)
     return format_cents(slots * per)
 
 
-def nitro_boost_dm_text(context: Dict[str, Any], per_boost_cents: Optional[int] = None) -> str:
-    """Confirmation DM body, varying by linkage and group count."""
+def nitro_boost_dm_text(context: Dict[str, Any], per_boost_cents: Optional[int] = None,
+                        loc: str = "en") -> str:
+    """Confirmation DM body, varying by linkage and group count (``loc``: the
+    booster's language)."""
     amt = _credit_text(context, per_boost_cents)
     if not context.get("linked"):
-        return (
-            f"🎉 Thanks for boosting **DropTracker**!\n"
-            f"Link your Discord at {_SITE} and your {amt}/mo of boost credit will go toward your clan's premium."
+        return tr(
+            "🎉 Thanks for boosting **DropTracker**!\n"
+            "Link your Discord at {site} and your {amount}/mo of boost credit will go toward your clan's premium.",
+            loc, site=_SITE, amount=amt,
         )
     groups = context.get("groups") or []
     if not groups:
-        return (
-            f"🎉 Thanks for boosting **DropTracker**!\n"
-            f"Once you join a clan on DropTracker, your {amt}/mo of boost credit will support it automatically."
+        return tr(
+            "🎉 Thanks for boosting **DropTracker**!\n"
+            "Once you join a clan on DropTracker, your {amount}/mo of boost credit will support it automatically.",
+            loc, amount=amt,
         )
     if len(groups) == 1:
-        return (
-            f"🎉 Thanks for boosting **DropTracker**!\n"
-            f"Your {amt}/mo of premium credit now supports **{groups[0]['name']}**. Manage it at {_SITE}/settings."
+        return tr(
+            "🎉 Thanks for boosting **DropTracker**!\n"
+            "Your {amount}/mo of premium credit now supports **{group}**. Manage it at {site}/settings.",
+            loc, amount=amt, group=groups[0]['name'], site=_SITE,
         )
     picked = context.get("picked_group_name") or groups[0]["name"]
-    return (
-        f"🎉 Thanks for boosting **DropTracker**!\n"
-        f"Your {amt}/mo of premium credit is set to support **{picked}**. "
-        f"Pick a different clan below, or manage it any time at {_SITE}/settings."
+    return tr(
+        "🎉 Thanks for boosting **DropTracker**!\n"
+        "Your {amount}/mo of premium credit is set to support **{group}**. "
+        "Pick a different clan below, or manage it any time at {site}/settings.",
+        loc, amount=amt, group=picked, site=_SITE,
     )
 
 

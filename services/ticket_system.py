@@ -27,7 +27,22 @@ from services.ticket_transcripts import (
     upsert_message,
 )
 from utils.format import format_number
+from utils.i18n import ctx_locale, ldesc, msg, tr, user_locale
 from utils.redis import redis_client
+
+def _opener_locale(*, discord_id=None, user_id=None) -> str:
+    """Language of the ticket opener, for bot messages in the ticket channel
+    that are written to them. Staff-only text stays English."""
+    if discord_id is None and user_id is None:
+        return "en"
+    s = Session()
+    try:
+        return user_locale(s, discord_id=discord_id, user_id=user_id)
+    except Exception:
+        return "en"
+    finally:
+        s.close()
+
 
 # Inactivity lifecycle: warn once a ticket has been idle this long, then
 # auto-archive it this much later unless a human reply resets the clock.
@@ -196,29 +211,33 @@ def _ping_target(muted: bool, author, opener_discord_id):
     return "role", SUPPORT_ROLE_ID
 
 
-def _pings_status_text(muted: bool) -> str:
+def _pings_status_text(muted: bool, loc: str = "en") -> str:
     if muted:
-        return (
+        return tr(
             "🔕 Pings are **off** for this ticket. New messages don't ping the opener or staff.\n"
-            "-# Run `/pings` and pick On to turn them back on."
+            "-# Run `/pings` and pick On to turn them back on.",
+            loc,
         )
-    return (
+    return tr(
         "🔔 Pings are **on** for this ticket. Staff replies ping the opener, and the "
         "opener's messages ping staff.\n"
-        "-# Run `/pings` and pick Off to stop them."
+        "-# Run `/pings` and pick Off to stop them.",
+        loc,
     )
 
 
-def _pings_changed_text(muted: bool, changed_by: str) -> str:
+def _pings_changed_text(muted: bool, changed_by: str, loc: str = "en") -> str:
     if muted:
-        return (
+        return tr(
             "🔕 **Pings are off for this ticket.** New messages won't ping the opener or staff.\n"
-            f"-# Turned off by {changed_by}. Press the button again or run `/pings` to turn them back on."
+            "-# Turned off by {name}. Press the button again or run `/pings` to turn them back on.",
+            loc, name=changed_by,
         )
-    return (
+    return tr(
         "🔔 **Pings are back on for this ticket.** Staff replies ping the opener, and the "
         "opener's messages ping staff.\n"
-        f"-# Turned on by {changed_by}"
+        "-# Turned on by {name}",
+        loc, name=changed_by,
     )
 
 
@@ -329,22 +348,33 @@ def _apply_keep_open(channel_id, token: str, author_discord_id, author_is_staff:
         s.close()
 
 
-def _scheduled_close_notice(close_at, scheduled_by: str, opener_discord_id, rescheduled: bool):
-    """(content, components, allowed_mentions) for the public close notice."""
+def _scheduled_close_notice(close_at, scheduled_by: str, opener_discord_id, rescheduled: bool,
+                            loc: str = "en"):
+    """(content, components, allowed_mentions) for the public close notice.
+
+    Written to the opener, so it's in their language (``loc``)."""
     ts_ = _close_token(close_at)
     opener_ping = f"<@{opener_discord_id}> " if opener_discord_id else ""
-    head = "This ticket's close time has changed" if rescheduled else "This ticket is scheduled to close"
+    if rescheduled:
+        head = tr("🔒 **This ticket's close time has changed: {time} ({relative}).**", loc,
+                  time=f"<t:{ts_}:F>", relative=f"<t:{ts_}:R>")
+    else:
+        head = tr("🔒 **This ticket is scheduled to close: {time} ({relative}).**", loc,
+                  time=f"<t:{ts_}:F>", relative=f"<t:{ts_}:R>")
     content = (
-        f"🔒 **{head}: <t:{ts_}:F> (<t:{ts_}:R>).**\n\n"
-        f"{opener_ping}If you still need help, press **Keep open** below. "
-        "Otherwise the ticket will be archived and closed automatically. "
-        "You can always open a new one.\n"
-        f"-# Scheduled by {scheduled_by}. Replying alone doesn't cancel it. "
-        "Staff can run `/close` to close it right away."
+        f"{head}\n\n{opener_ping}"
+        + tr(
+            "If you still need help, press **Keep open** below. "
+            "Otherwise the ticket will be archived and closed automatically. "
+            "You can always open a new one.\n"
+            "-# Scheduled by {name}. Replying alone doesn't cancel it. "
+            "Staff can run `/close` to close it right away.",
+            loc, name=scheduled_by,
+        )
     )
     components = [
         ActionRow(
-            Button(label="Keep open", emoji="📌", style=ButtonStyle.SUCCESS,
+            Button(label=tr("Keep open", loc), emoji="📌", style=ButtonStyle.SUCCESS,
                    custom_id=f"{KEEP_OPEN_CUSTOM_ID_PREFIX}{ts_}"),
         )
     ]
@@ -357,60 +387,60 @@ _LOGO_MEDIA = UnfurledMediaItem(url="https://www.droptracker.io/img/droptracker-
 # Per-type copy for the welcome card. Unknown types fall back to _DEFAULT_TYPE_META.
 TICKET_TYPE_META = {
     "players": {
-        "label": "Player Support",
+        "label": msg("Player Support"),
         "emoji": "🧍",
         "accent": 0x3498DB,
-        "intro": "Something not tracking right on one of your accounts? Let's get it sorted.",
+        "intro": msg("Something not tracking right on one of your accounts? Let's get it sorted."),
         "checklist": [
-            "**Which account** is affected — your claimed accounts are loaded below; only include the exact RSN if it isn't listed",
-            "What you expected to happen vs. what actually happened",
-            "Roughly **when** the issue occurred, so we can check the logs",
-            "A screenshot of your **RuneLite DropTracker plugin settings**, if submissions aren't arriving",
+            msg("**Which account** is affected — your claimed accounts are loaded below; only include the exact RSN if it isn't listed"),
+            msg("What you expected to happen vs. what actually happened"),
+            msg("Roughly **when** the issue occurred, so we can check the logs"),
+            msg("A screenshot of your **RuneLite DropTracker plugin settings**, if submissions aren't arriving"),
         ],
     },
     "clans": {
-        "label": "Clan / Group Support",
+        "label": msg("Clan / Group Support"),
         "emoji": "🏰",
         "accent": 0x2ECC71,
-        "intro": "Questions about your group's setup, configuration, or tracking? We can help.",
+        "intro": msg("Questions about your group's setup, configuration, or tracking? We can help."),
         "checklist": [
-            "**Which group** it's about, if it isn't one of the groups loaded below",
-            "Which feature or setting the question is about (notifications, lootboard, events, ...)",
-            "Screenshots of any settings or messages involved",
-            "Whether your **WiseOldMan group** is up to date, if it's a membership issue",
+            msg("**Which group** it's about, if it isn't one of the groups loaded below"),
+            msg("Which feature or setting the question is about (notifications, lootboard, events, ...)"),
+            msg("Screenshots of any settings or messages involved"),
+            msg("Whether your **WiseOldMan group** is up to date, if it's a membership issue"),
         ],
     },
     "support": {
-        "label": "Technical Support",
+        "label": msg("Technical Support"),
         "emoji": "🛠️",
         "accent": 0xE67E22,
-        "intro": "Hit a bug or something behaving strangely? Tell us about it.",
+        "intro": msg("Hit a bug or something behaving strangely? Tell us about it."),
         "checklist": [
-            "A description of the problem and **where it happens** (plugin, Discord bot, or website)",
-            "What you expected to happen vs. what actually happened",
-            "Screenshots or error messages, if you have any",
+            msg("A description of the problem and **where it happens** (plugin, Discord bot, or website)"),
+            msg("What you expected to happen vs. what actually happened"),
+            msg("Screenshots or error messages, if you have any"),
         ],
     },
     "api_token": {
-        "label": "API Token Request",
+        "label": msg("API Token Request"),
         "emoji": "🔑",
         "accent": 0x1ABC9C,
-        "intro": "Want to pull DropTracker data into your own app or site? Tell us what you're building.",
+        "intro": msg("Want to pull DropTracker data into your own app or site? Tell us what you're building."),
         "checklist": [
-            "**What you're building** and where the data will be displayed",
-            "Whether you need one **group's** data or **every** group (a global key)",
-            "Which data you need — loot, collection log, personal bests, ranks…",
-            "Roughly **how often** you'll call the API, so we can size your limits",
+            msg("**What you're building** and where the data will be displayed"),
+            msg("Whether you need one **group's** data or **every** group (a global key)"),
+            msg("Which data you need — loot, collection log, personal bests, ranks…"),
+            msg("Roughly **how often** you'll call the API, so we can size your limits"),
         ],
     },
     "other": {
-        "label": "General Inquiry",
+        "label": msg("General Inquiry"),
         "emoji": "📩",
         "accent": 0x9B59B6,
-        "intro": "Whatever it is, we're listening.",
+        "intro": msg("Whatever it is, we're listening."),
         "checklist": [
-            "A description of what you need help with",
-            "Any relevant screenshots or links",
+            msg("A description of what you need help with"),
+            msg("Any relevant screenshots or links"),
         ],
     },
 }
@@ -439,87 +469,98 @@ def ticket_panel_buttons():
     return [ActionRow(*buttons[i:i + 5]) for i in range(0, len(buttons), 5)]
 
 
-def _docs_footer_blocks():
+def _docs_footer_blocks(loc: str = "en"):
     """Trailing docs pointer for the account-snapshot card variants."""
     return [
         SeparatorComponent(divider=True),
         TextDisplayComponent(
-            content="-# If we take a little while to reply, the docs cover most common setup and tracking questions."
+            content=tr("-# If we take a little while to reply, the docs cover most common setup and tracking questions.", loc)
         ),
         ActionRow(
-            Button(label="Browse the Docs", style=ButtonStyle.URL, url="https://www.droptracker.io/docs"),
+            Button(label=tr("Browse the Docs", loc), style=ButtonStyle.URL, url="https://www.droptracker.io/docs"),
         ),
     ]
 
 
 _DEFAULT_TYPE_META = {
-    "label": "Support",
+    "label": msg("Support"),
     "emoji": "🎫",
     "accent": 0x95A5A6,
-    "intro": "Tell us what you need help with.",
+    "intro": msg("Tell us what you need help with."),
     "checklist": [
-        "A description of what you need help with",
-        "Any relevant screenshots or links",
+        msg("A description of what you need help with"),
+        msg("Any relevant screenshots or links"),
     ],
 }
 
 
-def build_ticket_welcome(ticket_type: str, ticket_id: int, author_mention: str, opened_ts: int):
-    """Components-V2 welcome card posted as the first message in a new ticket."""
+def build_ticket_welcome(ticket_type: str, ticket_id: int, author_mention: str, opened_ts: int,
+                         loc: str = "en"):
+    """Components-V2 welcome card posted as the first message in a new ticket.
+
+    Written to the opener, so it's in their language (``loc``)."""
     meta = TICKET_TYPE_META.get(ticket_type, _DEFAULT_TYPE_META)
-    checklist = "\n".join(f"> {i + 1}. {item}" for i, item in enumerate(meta["checklist"]))
+    checklist = "\n".join(f"> {i + 1}. {tr(item, loc)}" for i, item in enumerate(meta["checklist"]))
     return [
         ContainerComponent(
             SectionComponent(
                 components=[
-                    TextDisplayComponent(content=f"## {meta['emoji']} {meta['label']} — Ticket #{ticket_id}"),
-                    TextDisplayComponent(content=f"-# Opened by {author_mention} • <t:{opened_ts}:f>"),
+                    TextDisplayComponent(content=f"## {meta['emoji']} " + tr(
+                        "{type} — Ticket #{ticket_id}", loc,
+                        type=tr(meta["label"], loc), ticket_id=ticket_id)),
+                    TextDisplayComponent(content=tr("-# Opened by {mention} • {time}", loc,
+                                                    mention=author_mention, time=f"<t:{opened_ts}:f>")),
                 ],
                 accessory=ThumbnailComponent(media=_LOGO_MEDIA),
             ),
             SeparatorComponent(divider=True),
             TextDisplayComponent(
-                content=(
-                    f"Hey {author_mention} — thanks for reaching out! "
-                    f"The <@&{SUPPORT_ROLE_ID}> team has been notified and will be with you shortly.\n\n"
-                    f"{meta['intro']}"
-                )
+                content=tr(
+                    "Hey {mention} — thanks for reaching out! "
+                    "The {support} team has been notified and will be with you shortly.",
+                    loc, mention=author_mention, support=f"<@&{SUPPORT_ROLE_ID}>",
+                ) + "\n\n" + tr(meta["intro"], loc)
             ),
-            TextDisplayComponent(content=f"**While you wait, it helps a lot if you post:**\n{checklist}"),
+            TextDisplayComponent(content=tr("**While you wait, it helps a lot if you post:**", loc) + f"\n{checklist}"),
             SeparatorComponent(divider=True),
             TextDisplayComponent(
-                content=(
+                content=tr(
                     "-# Your account details are being pulled up below so staff can assist faster. "
-                    "This conversation is archived to your [ticket history](https://www.droptracker.io/tickets) on the website."
+                    "This conversation is archived to your [ticket history](https://www.droptracker.io/tickets) on the website.",
+                    loc,
                 )
             ),
             ActionRow(
-                Button(label="Close Ticket", style=ButtonStyle.DANGER, custom_id="close_ticket"),
-                Button(label=f"Close in {SCHEDULED_CLOSE_DEFAULT_HOURS}h", emoji="⏳",
+                Button(label=tr("Close Ticket", loc), style=ButtonStyle.DANGER, custom_id="close_ticket"),
+                Button(label=tr("Close in {hours}h", loc, hours=SCHEDULED_CLOSE_DEFAULT_HOURS), emoji="⏳",
                        style=ButtonStyle.SECONDARY, custom_id=SCHEDULE_CLOSE_CUSTOM_ID),
-                Button(label="Mute/Unmute Pings", emoji="🔕", style=ButtonStyle.SECONDARY,
+                Button(label=tr("Mute/Unmute Pings", loc), emoji="🔕", style=ButtonStyle.SECONDARY,
                        custom_id=PINGS_TOGGLE_CUSTOM_ID),
-                Button(label="Docs", style=ButtonStyle.URL, url="https://www.droptracker.io/docs"),
-                Button(label="My Tickets", style=ButtonStyle.URL, url="https://www.droptracker.io/tickets"),
+                Button(label=tr("Docs", loc), style=ButtonStyle.URL, url="https://www.droptracker.io/docs"),
+                Button(label=tr("My Tickets", loc), style=ButtonStyle.URL, url="https://www.droptracker.io/tickets"),
             ),
             accent_color=meta["accent"],
         )
     ]
 
 
-def build_ticket_loading():
+def build_ticket_loading(loc: str = "en"):
     """Placeholder card shown while the account snapshot loads."""
     return [
         ContainerComponent(
-            TextDisplayComponent(content="### ⏳ Pulling up your account details..."),
-            TextDisplayComponent(content="-# Checking claimed accounts, groups, and recent activity — one moment."),
+            TextDisplayComponent(content=tr("### ⏳ Pulling up your account details...", loc)),
+            TextDisplayComponent(content=tr("-# Checking claimed accounts, groups, and recent activity — one moment.", loc)),
             accent_color=0x3498DB,
         )
     ]
 
 
-def build_ticket_snapshot(data: dict | None):
+def build_ticket_snapshot(data: dict | None, loc: str = "en"):
     """Components-V2 account snapshot for staff: user/player/group names with IDs.
+
+    The account details are staff lookup data and stay English; the parts
+    addressed to the opener (no account, nothing claimed, docs pointer) use
+    ``loc``.
 
     ``data`` is the dict produced by :func:`_get_data_for_ticket_sync`
     (plain values only — safe to use after the DB session is closed), or
@@ -528,15 +569,16 @@ def build_ticket_snapshot(data: dict | None):
     if not data:
         return [
             ContainerComponent(
-                TextDisplayComponent(content="### ❌ No DropTracker account found"),
+                TextDisplayComponent(content=tr("### ❌ No DropTracker account found", loc)),
                 TextDisplayComponent(
-                    content=(
+                    content=tr(
                         "-# This Discord account isn't registered with the DropTracker yet.\n"
                         "-# If your issue is about tracking, install the **DropTracker plugin** from the RuneLite "
-                        "plugin hub, then use `/claim-rsn` to link your in-game account(s) to Discord."
+                        "plugin hub, then use `/claim-rsn` to link your in-game account(s) to Discord.",
+                        loc,
                     )
                 ),
-                *_docs_footer_blocks(),
+                *_docs_footer_blocks(loc),
                 accent_color=0xE74C3C,
             )
         ]
@@ -568,9 +610,10 @@ def build_ticket_snapshot(data: dict | None):
         blocks.append(SeparatorComponent(divider=True))
         blocks.append(
             TextDisplayComponent(
-                content=(
+                content=tr(
                     "-# No in-game accounts are claimed by this Discord account yet. "
-                    "Use `/claim-rsn` to link one — it makes player-related issues much faster to investigate."
+                    "Use `/claim-rsn` to link one — it makes player-related issues much faster to investigate.",
+                    loc,
                 )
             )
         )
@@ -599,21 +642,22 @@ def build_ticket_snapshot(data: dict | None):
         blocks.append(SeparatorComponent(divider=True))
         blocks.append(TextDisplayComponent(content="\n".join(detail_lines)))
 
-    blocks.extend(_docs_footer_blocks())
+    blocks.extend(_docs_footer_blocks(loc))
     return [ContainerComponent(*blocks, accent_color=0x2ECC71)]
 
 
-def build_ticket_snapshot_error():
+def build_ticket_snapshot_error(loc: str = "en"):
     return [
         ContainerComponent(
-            TextDisplayComponent(content="### ⚠️ Couldn't load account details"),
+            TextDisplayComponent(content=tr("### ⚠️ Couldn't load account details", loc)),
             TextDisplayComponent(
-                content=(
+                content=tr(
                     "-# There was an issue loading your player information, but your ticket is ready.\n"
-                    "-# Please describe your issue and our team will help you shortly."
+                    "-# Please describe your issue and our team will help you shortly.",
+                    loc,
                 )
             ),
-            *_docs_footer_blocks(),
+            *_docs_footer_blocks(loc),
             accent_color=0xF39C12,
         )
     ]
@@ -907,12 +951,14 @@ class Tickets(Extension):
             s.close()
         self.ticket_channel_cache[str(channel.id)] = ticket_id
 
+        opener_loc = await asyncio.to_thread(_opener_locale, discord_id=discord_id) if discord_id else "en"
         try:
             welcome = build_ticket_welcome(
                 ticket_type=ticket_type,
                 ticket_id=ticket_id,
                 author_mention=(f"<@{discord_id}>" if discord_id else author_name),
                 opened_ts=int(time.time()),
+                loc=opener_loc,
             )
             await channel.send(components=welcome)
             if member is None:
@@ -938,10 +984,10 @@ class Tickets(Extension):
                 await post_request_card(self.bot, ticket_id, channel)
             except Exception as e:
                 print(f"[tickets] key-request card failed for ticket {ticket_id}: {e}")
-            loading_message = await channel.send(components=build_ticket_loading())
+            loading_message = await channel.send(components=build_ticket_loading(opener_loc))
             if discord_id:
                 asyncio.create_task(
-                    load_and_update_player_data(discord_id, channel, loading_message)
+                    load_and_update_player_data(discord_id, channel, loading_message, loc=opener_loc)
                 )
         except Exception as e:
             print(f"[tickets] intro cards failed for ticket {ticket_id}: {e}")
@@ -1158,13 +1204,18 @@ class Tickets(Extension):
         opener_discord_id = self._opener_discord_id(created_by)
         opener_ping = f"<@{opener_discord_id}> " if opener_discord_id else ""
         close_ts = int(time.time() + INACTIVITY_CLOSE_AFTER.total_seconds())
-        content = (
+        loc = _opener_locale(discord_id=opener_discord_id)
+        content = tr(
             "⏰ **This ticket has been inactive for 5 days.**\n\n"
-            f"{opener_ping}<@&{SUPPORT_ROLE_ID}> — if this still needs attention, "
-            f"please reply here before <t:{close_ts}:F> (<t:{close_ts}:R>). "
+            "{pings} — if this still needs attention, "
+            "please reply here before {time} ({relative}). "
             "Otherwise it will be **automatically archived and closed** to keep the "
             "queue tidy.\n\n-# A single reply keeps it open and resets the timer for another 5 days.\n"
-            "-# Staff: `/autoclose` keeps a long-running ticket open with no more reminders."
+            "-# Staff: `/autoclose` keeps a long-running ticket open with no more reminders.",
+            loc,
+            pings=f"{opener_ping}<@&{SUPPORT_ROLE_ID}>",
+            time=f"<t:{close_ts}:F>",
+            relative=f"<t:{close_ts}:R>",
         )
         allowed = AllowedMentions(
             roles=[str(SUPPORT_ROLE_ID)],
@@ -1254,17 +1305,20 @@ class Tickets(Extension):
             )
         if outcome == "not_open":
             return await ctx.send("This ticket is already being closed.", ephemeral=True)
+        opener_loc = await asyncio.to_thread(_opener_locale, discord_id=opener_id) if opener_id else "en"
         content, components, allowed = _scheduled_close_notice(
             close_at,
             ctx.author.display_name or ctx.author.username,
             opener_id,
             rescheduled=(outcome == "rescheduled"),
+            loc=opener_loc,
         )
         # Public, so the opener sees it and the mirror records it.
         await ctx.send(content, components=components, allowed_mentions=allowed)
 
     async def _keep_open(self, ctx, token: str):
         """The close notice's Keep open button: the opener or ticket staff."""
+        loc = ctx_locale(ctx)
         try:
             outcome = await asyncio.to_thread(
                 _apply_keep_open, ctx.channel_id, token, ctx.author.id,
@@ -1272,21 +1326,21 @@ class Tickets(Extension):
             )
         except Exception as e:
             print(f"[tickets] keep-open failed (channel {ctx.channel_id}): {e}")
-            return await ctx.send(":warning: Couldn't update this ticket. Please try again.", ephemeral=True)
+            return await ctx.send(tr(":warning: Couldn't update this ticket. Please try again.", loc), ephemeral=True)
         if outcome == "not_ticket":
             return await ctx.send(
-                ":warning: This is not a ticket channel owned by the DropTracker ticket system.",
+                tr(":warning: This is not a ticket channel owned by the DropTracker ticket system.", loc),
                 ephemeral=True,
             )
         if outcome == "not_open":
-            return await ctx.send("This ticket is already being closed.", ephemeral=True)
+            return await ctx.send(tr("This ticket is already being closed.", loc), ephemeral=True)
         if outcome == "stale":
             return await ctx.send(
-                "That scheduled close was already cancelled or replaced by a newer one.", ephemeral=True
+                tr("That scheduled close was already cancelled or replaced by a newer one.", loc), ephemeral=True
             )
         if outcome == "forbidden":
             return await ctx.send(
-                "Only the person who opened this ticket or staff can keep it open.", ephemeral=True
+                tr("Only the person who opened this ticket or staff can keep it open.", loc), ephemeral=True
             )
         name = ctx.author.display_name or ctx.author.username
         try:
@@ -1295,7 +1349,7 @@ class Tickets(Extension):
         except Exception as e:
             print(f"[tickets] keep-open notice edit failed (channel {ctx.channel_id}): {e}")
         await ctx.channel.send(
-            f"📌 **{name} kept this ticket open.** The scheduled close is cancelled.",
+            tr("📌 **{name} kept this ticket open.** The scheduled close is cancelled.", loc, name=name),
             allowed_mentions=AllowedMentions.none(),
         )
 
@@ -1376,8 +1430,9 @@ class Tickets(Extension):
             # cleared the flag + reset the clock) — confirm it, and leave the
             # note in place so it's readable.
             try:
+                loc = await asyncio.to_thread(_opener_locale, user_id=ticket.created_by)
                 await message.channel.send(
-                    "✅ Reply received — this ticket will stay open. The inactivity timer has been reset."
+                    tr("✅ Reply received — this ticket will stay open. The inactivity timer has been reset.", loc)
                 )
             except Exception as e:
                 print(f"[tickets] keep-open confirmation failed (ticket {ticket_id}): {e}")
@@ -1391,10 +1446,11 @@ class Tickets(Extension):
         if not redis_client.set(f"ticket:close_nudge:{ticket.ticket_id}:{token}", "1",
                                 nx=True, ex=SCHEDULED_CLOSE_MAX_HOURS * 3600):
             return
+        loc = await asyncio.to_thread(_opener_locale, discord_id=message.author.id)
         await message.channel.send(
-            f"⏳ This ticket is still scheduled to close <t:{token}:R>. "
-            "If you still need help, press **Keep open**.",
-            components=[ActionRow(Button(label="Keep open", emoji="📌", style=ButtonStyle.SUCCESS,
+            tr("⏳ This ticket is still scheduled to close {relative}. "
+               "If you still need help, press **Keep open**.", loc, relative=f"<t:{token}:R>"),
+            components=[ActionRow(Button(label=tr("Keep open", loc), emoji="📌", style=ButtonStyle.SUCCESS,
                                          custom_id=f"{KEEP_OPEN_CUSTOM_ID_PREFIX}{token}"))],
             allowed_mentions=AllowedMentions.none(),
         )
@@ -1531,12 +1587,12 @@ class Tickets(Extension):
 
     @slash_command(
         name="pings",
-        description="Turn this ticket's message pings off or on",
+        description=ldesc("Turn this ticket's message pings off or on"),
         dm_permission=False,
     )
     @slash_option(
         name="setting",
-        description="Off stops pinging the opener and staff on new messages. Leave empty to see the current setting.",
+        description=ldesc("Off stops pinging the opener and staff on new messages. Leave empty to see the current setting."),
         required=False,
         opt_type=OptionType.STRING,
         choices=[
@@ -1550,27 +1606,31 @@ class Tickets(Extension):
     async def _change_pings(self, ctx, setting):
         """Shared by /pings and the welcome card's toggle button. Anyone who can
         see the ticket channel may use either: the channel overwrites already
-        limit that to the opener and staff."""
+        limit that to the opener and staff.
+
+        Replies are in the presser's language; the public change notice too
+        (it's usually the opener, and staff read either)."""
+        loc = ctx_locale(ctx)
         try:
             outcome, muted = await asyncio.to_thread(
                 _apply_pings_setting, ctx.channel_id, setting
             )
         except Exception as e:
             print(f"[tickets] pings change failed (channel {ctx.channel_id}): {e}")
-            return await ctx.send(":warning: Couldn't update this ticket. Please try again.", ephemeral=True)
+            return await ctx.send(tr(":warning: Couldn't update this ticket. Please try again.", loc), ephemeral=True)
         if outcome == "not_ticket":
             return await ctx.send(
-                ":warning: This is not a ticket channel owned by the DropTracker ticket system.",
+                tr(":warning: This is not a ticket channel owned by the DropTracker ticket system.", loc),
                 ephemeral=True,
             )
         if outcome == "not_open":
-            return await ctx.send("This ticket is already being closed.", ephemeral=True)
+            return await ctx.send(tr("This ticket is already being closed.", loc), ephemeral=True)
         if outcome != "changed":
-            return await ctx.send(_pings_status_text(muted), ephemeral=True)
+            return await ctx.send(_pings_status_text(muted, loc), ephemeral=True)
         # Public, like /autoclose: everyone in the ticket sees it and the
         # mirror records who changed it.
         await ctx.send(
-            _pings_changed_text(muted, ctx.author.display_name or ctx.author.username)
+            _pings_changed_text(muted, ctx.author.display_name or ctx.author.username, loc)
         )
 
     @listen(Component)
@@ -1611,6 +1671,7 @@ class Tickets(Extension):
 
             if "close_ticket" in custom_id:
                 author = event.ctx.author
+                loc = ctx_locale(event.ctx)
                 author_roles = author.roles
                 can_close = False
                 if 1342871954885050379 in [role.id for role in author_roles]:
@@ -1631,11 +1692,11 @@ class Tickets(Extension):
                         if str(discord_id) == str(author.id):
                             can_close = True
                     if not can_close:
-                        embed = Embed(description=":warning: You do not have permission to use this command.")
+                        embed = Embed(description=tr(":warning: You do not have permission to use this command.", loc))
                         await event.ctx.send(embeds=[embed])
                         return
                     if not ticket:
-                        embed = Embed(description=":warning: This is not a ticket channel owned by the DropTracker ticket system.")
+                        embed = Embed(description=tr(":warning: This is not a ticket channel owned by the DropTracker ticket system.", loc))
                         await event.ctx.send(embeds=[embed])
                         return
                     ticket_id = ticket.ticket_id
@@ -1647,7 +1708,7 @@ class Tickets(Extension):
                     raise
                 finally:
                     local_session.close()
-                await event.ctx.send(f"Ticket #{ticket_id} is being archived and closed...")
+                await event.ctx.send(tr("Ticket #{ticket_id} is being archived and closed...", loc, ticket_id=ticket_id))
                 ok = await close_and_archive(
                     self.bot,
                     ticket_id,
@@ -1656,19 +1717,22 @@ class Tickets(Extension):
                 )
                 if not ok:
                     await event.ctx.channel.send(
-                        ":warning: Archiving the conversation failed, so the ticket was **not** closed. Please try again."
+                        tr(":warning: Archiving the conversation failed, so the ticket was **not** closed. Please try again.", loc)
                     )
                 
         except Exception as e:
             print(f"Error in ticket component handler: {e}")
             try:
-                await event.ctx.send("An error occurred processing your request. Please try again.", ephemeral=True)
+                await event.ctx.send(tr("An error occurred processing your request. Please try again.", ctx_locale(event.ctx)), ephemeral=True)
             except:
                 pass  # Interaction might have already been responded to
 
     async def create_ticket(self, ctx: ComponentContext, ticket_type: str):
         # Defer the interaction IMMEDIATELY to prevent timeout
         await ctx.defer(ephemeral=True)
+        # The clicker's language: the replies here are theirs alone, and the
+        # welcome card and account card in the new channel are written to them.
+        loc = ctx_locale(ctx)
         
         # Use local session for ticket creation
         local_session = Session()
@@ -1690,11 +1754,11 @@ class Tickets(Extension):
                 where = (
                     f"<#{existing_ticket.channel_id}>"
                     if existing_ticket.channel_id
-                    else "<https://www.droptracker.io/tickets> (its Discord channel is still being set up)"
+                    else tr("<https://www.droptracker.io/tickets> (its Discord channel is still being set up)", loc)
                 )
                 return await ctx.send(
-                    f"You already have an open ticket: {where}\n"
-                    f"Please use your existing ticket or close it before creating a new one.",
+                    tr("You already have an open ticket: {where}\n"
+                       "Please use your existing ticket or close it before creating a new one.", loc, where=where),
                     ephemeral=True
                 )
 
@@ -1707,7 +1771,7 @@ class Tickets(Extension):
                 )
             except Exception as e:
                 print(f"Error creating ticket channel: {e}")
-                return await ctx.send("Failed to create ticket channel. Please try again later.", ephemeral=True)
+                return await ctx.send(tr("Failed to create ticket channel. Please try again later.", loc), ephemeral=True)
 
             # Create and save the ticket to database immediately
             ticket = Ticket(
@@ -1725,15 +1789,16 @@ class Tickets(Extension):
             
             # Respond to the interaction immediately to prevent timeout
             await ctx.send(
-                f"✅ Your `{ticket_type}` ticket has been created: {ticket_channel.mention}\n"
-                f"Please wait while we set up your ticket details...", 
+                tr("✅ Your `{type}` ticket has been created: {channel}\n"
+                   "Please wait while we set up your ticket details...", loc,
+                   type=ticket_type, channel=ticket_channel.mention),
                 ephemeral=True
             )
             
         except Exception as e:
             local_session.rollback()
             print(f"Error creating ticket: {e}")
-            await ctx.send("Failed to create ticket. Please try again later.", ephemeral=True)
+            await ctx.send(tr("Failed to create ticket. Please try again later.", loc), ephemeral=True)
             return
         finally:
             local_session.close()
@@ -1748,21 +1813,22 @@ class Tickets(Extension):
                 ticket_id=ticket.ticket_id,
                 author_mention=ctx.author.mention,
                 opened_ts=int(time.time()),
+                loc=loc,
             )
             await ticket_channel.send(components=welcome)
 
             # Account snapshot: placeholder card first, filled in by a
             # background task so channel setup never blocks on the DB.
-            loading_message = await ticket_channel.send(components=build_ticket_loading())
-            asyncio.create_task(load_and_update_player_data(ctx.author.id, ticket_channel, loading_message))
+            loading_message = await ticket_channel.send(components=build_ticket_loading(loc))
+            asyncio.create_task(load_and_update_player_data(ctx.author.id, ticket_channel, loading_message, loc=loc))
             if ticket_type == "api_token":
                 # Keys are requested on the site, where the request carries
                 # the group and comes back here with staff's buttons.
                 await ticket_channel.send(
-                    "-# Tip: group admins can request a key from their group's **API access** "
-                    "page on the site, and anyone can request a personal one at "
-                    "<https://www.droptracker.io/api-keys>. The reference, with example "
-                    "responses, is at <https://www.droptracker.io/docs/api>.",
+                    tr("-# Tip: group admins can request a key from their group's **API access** "
+                       "page on the site, and anyone can request a personal one at "
+                       "<https://www.droptracker.io/api-keys>. The reference, with example "
+                       "responses, is at <https://www.droptracker.io/docs/api>.", loc),
                     allowed_mentions=AllowedMentions.none(),
                 )
 
@@ -1770,19 +1836,22 @@ class Tickets(Extension):
             print(f"Error setting up ticket details: {e}")
             # Even if this fails, the ticket channel was created successfully
             await ticket_channel.send(
-                "⚠️ There was an issue loading your player information, but your ticket is ready!\n"
-                "Please describe your issue and our team will help you shortly."
+                tr("⚠️ There was an issue loading your player information, but your ticket is ready!\n"
+                   "Please describe your issue and our team will help you shortly.", loc)
             )
 
-async def load_and_update_player_data(discord_id: str, ticket_channel, loading_message):
-    """Background task to load account data and swap the placeholder card."""
+async def load_and_update_player_data(discord_id: str, ticket_channel, loading_message,
+                                      loc: str = "en"):
+    """Background task to load account data and swap the placeholder card.
+
+    ``loc`` is the opener's language (see build_ticket_snapshot)."""
     try:
         data = await get_data_for_ticket(discord_id)
-        await loading_message.edit(components=build_ticket_snapshot(data))
+        await loading_message.edit(components=build_ticket_snapshot(data, loc))
     except Exception as e:
         print(f"Error loading player data in background: {e}")
         try:
-            await loading_message.edit(components=build_ticket_snapshot_error())
+            await loading_message.edit(components=build_ticket_snapshot_error(loc))
         except Exception as edit_error:
             print(f"Failed to update loading message: {edit_error}")
 

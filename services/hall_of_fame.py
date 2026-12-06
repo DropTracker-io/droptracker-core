@@ -98,15 +98,23 @@ from services import hof_layout
 from services.component_layout import to_interactions_components
 from services.hof_data import HofDataCollector, common_tokens, resolve_emoji_refs
 from utils.discord_threads import PROBLEM_STATES as THREAD_PROBLEM_STATES, ensure_thread_open
+from utils.i18n import ctx_locale, group_locale, msg, tr
 from utils.redis import redis_client
 from utils.site_urls import WEBSITE_URL
 
 log = logging.getLogger(__name__)
 
-_FOOTER_TEXT = (
-    f"-# Powered by the [DropTracker]({WEBSITE_URL}) • "
-    f"[View all Personal Bests]({WEBSITE_URL}/personal-bests)"
+# Same English as the default layout's footer (services/hof_layout.py), so
+# one translation covers both.
+_FOOTER_TEMPLATE = msg(
+    "-# Powered by the [DropTracker]({site_url}) • "
+    "[View all Personal Bests]({pbs_url})"
 )
+
+
+def _footer_text(loc: str = "en") -> str:
+    return tr(_FOOTER_TEMPLATE, loc, site_url=WEBSITE_URL, pbs_url=f"{WEBSITE_URL}/personal-bests")
+
 
 # The periodic sweep is now a slow self-heal (deleted-message recovery + loot
 # refresh); near-real-time PB freshness comes from the Redis refresh queue (see
@@ -1000,7 +1008,9 @@ class HallOfFame(Extension):
         directory_url = self._directory_jump_url(group) if cfg.show_directory else None
         entry, npcs = match
         await self._prime_wom_kill_counts(group_id)
-        components = self._render_boss_entry(group, entry, npcs, directory_url, cfg)
+        # Posted in the group's channel: the group's language.
+        loc = group_locale(self._db, group_id)
+        components = self._render_boss_entry(group, entry, npcs, directory_url, cfg, loc=loc)
         if not components:
             return
         new_hash = self._components_hash(components)
@@ -1185,6 +1195,8 @@ class HallOfFame(Extension):
             [entry.display_name for entry, _ in resolved], cfg.individual_messages, cfg.show_directory,
         )
         has_directory = DIRECTORY_KEY in plan
+        # Everything below is posted in the group's channel: the group's language.
+        loc = group_locale(self._db, group_id)
 
         scan = await self._scan_channel(channel)
         slots = await self._load_verified_slots(group, channel, scan, stats)
@@ -1195,7 +1207,7 @@ class HallOfFame(Extension):
         if has_directory:
             if not slots:
                 slots.append(await self._send_new_message(
-                    group, channel, DIRECTORY_KEY, self._render_placeholder(), stats,
+                    group, channel, DIRECTORY_KEY, self._render_placeholder(loc), stats,
                 ))
             directory_url = self._jump_url(group, slots[0])
 
@@ -1206,7 +1218,7 @@ class HallOfFame(Extension):
                 continue
             entry, npcs = entry_by_key[key]
             try:
-                components = self._render_boss_entry(group, entry, npcs, directory_url, cfg)
+                components = self._render_boss_entry(group, entry, npcs, directory_url, cfg, loc=loc)
             except Exception:
                 stats.failures += 1
                 log.exception("HOF: group %d failed to render '%s'", group_id, key)
@@ -1232,7 +1244,7 @@ class HallOfFame(Extension):
         if DIRECTORY_BOTTOM_KEY in plan:
             components = self._render_directory(
                 group, resolved, row_by_key, cfg, top_directory_url=directory_url,
-                include_sync_note=last_key == DIRECTORY_BOTTOM_KEY,
+                include_sync_note=last_key == DIRECTORY_BOTTOM_KEY, loc=loc,
             )
             await self._apply_slot(
                 group, channel, scan, slots,
@@ -1240,7 +1252,7 @@ class HallOfFame(Extension):
             )
         components = self._render_directory(
             group, resolved, row_by_key, cfg, top_directory_url=None,
-            include_sync_note=last_key == DIRECTORY_KEY,
+            include_sync_note=last_key == DIRECTORY_KEY, loc=loc,
         )
         await self._apply_slot(group, channel, scan, slots, 0, DIRECTORY_KEY, components, stats)
 
@@ -1484,10 +1496,12 @@ class HallOfFame(Extension):
     # Rendering
     # ------------------------------------------------------------------ #
 
-    def _render_placeholder(self) -> List[BaseComponent]:
+    def _render_placeholder(self, loc: str = "en") -> List[BaseComponent]:
         return [ContainerComponent(
             SeparatorComponent(divider=True),
-            TextDisplayComponent(content="## 🏆 Hall of Fame Directory\n-# Setting up… this message updates automatically."),
+            TextDisplayComponent(content=tr(
+                "## 🏆 Hall of Fame Directory\n-# Setting up… this message updates automatically.", loc,
+            )),
             SeparatorComponent(divider=True),
         )]
 
@@ -1498,6 +1512,7 @@ class HallOfFame(Extension):
         cfg: GroupHOFConfig,
         top_directory_url: Optional[str],
         include_sync_note: bool = False,
+        loc: str = "en",
     ) -> List[BaseComponent]:
         display_names = [entry.display_name for entry, _ in resolved]
         linked_lines: List[str] = []
@@ -1513,16 +1528,16 @@ class HallOfFame(Extension):
         # _render_directory has no shrink-and-retry loop, so the boss list must
         # give back exactly the room the sync note takes or a long directory
         # would silently blow Discord's 4000-char message cap.
-        note = sync_note_text()
+        note = sync_note_text(loc)
         limit = 3300 - (len(note) + 1 if include_sync_note else 0)
         lines = fit_directory_lines(linked_lines, plain_lines, limit=limit)
         if not lines:
-            lines = ["-# No Hall of Fame bosses are configured yet."]
+            lines = [tr("-# No Hall of Fame bosses are configured yet.", loc)]
 
         menu_rows: List[BaseComponent] = []
         for chunk_index, chunk in enumerate(chunk_select_options(display_names)[:8]):
             if len(display_names) <= 25:
-                placeholder = "View a boss leaderboard…"
+                placeholder = tr("View a boss leaderboard…", loc)
             else:
                 placeholder = f"{chunk[0]} → {chunk[-1]}"[:150]
             menu_rows.append(ActionRow(StringSelectMenu(
@@ -1531,11 +1546,11 @@ class HallOfFame(Extension):
                 custom_id=select_menu_custom_id(group.group_id, chunk_index),
             )))
 
-        body = "## 🏆 Hall of Fame Directory\n" + "\n".join(lines)
+        body = tr("## 🏆 Hall of Fame Directory", loc) + "\n" + "\n".join(lines)
         if menu_rows:
-            body += "\n\n-# Pick a boss below to view its leaderboard."
+            body += "\n\n" + tr("-# Pick a boss below to view its leaderboard.", loc)
         if top_directory_url:
-            body += f"\n-# 📋 [Jump to the top of the Hall of Fame]({top_directory_url})"
+            body += "\n" + tr("-# 📋 [Jump to the top of the Hall of Fame]({url})", loc, url=top_directory_url)
 
         note_components: List[BaseComponent] = []
         if include_sync_note:
@@ -1550,13 +1565,13 @@ class HallOfFame(Extension):
             SeparatorComponent(divider=True),
             *menu_rows,
             SeparatorComponent(divider=True),
-            TextDisplayComponent(content=_FOOTER_TEXT),
+            TextDisplayComponent(content=_footer_text(loc)),
             *note_components,
         )]
 
     def _render_boss_entry(
         self, group: Group, entry: BossPlanEntry, npcs: List[NpcList],
-        directory_url: Optional[str], cfg: GroupHOFConfig,
+        directory_url: Optional[str], cfg: GroupHOFConfig, loc: str = "en",
     ) -> Optional[List[BaseComponent]]:
         """Render one boss (or grouped raid) message from the group's layout.
 
@@ -1564,7 +1579,8 @@ class HallOfFame(Extension):
         one, otherwise the default. Leaderboards are shortened until the message
         fits Discord's limits, and a custom layout that cannot be made to fit
         falls back to the default for this boss. Returns None only when even
-        the default cannot fit.
+        the default cannot fit. ``loc`` words the default layout only; a
+        group's own layout goes out as written.
         """
         layout = hof_layout.load_active_layout(self._db, group.group_id)
         # Raids repeat their PB lists once per mode, so they start shorter —
@@ -1583,8 +1599,9 @@ class HallOfFame(Extension):
         emojis = resolve_emoji_refs(hof_layout.emoji_refs(layout)) if layout else {}
         label = f"group={group.group_id} boss={entry.display_name}"
         payload, _ = hof_layout.render_entry(
-            layout, data, common_tokens(directory_url), pb_count, emojis,
+            layout, data, common_tokens(directory_url, loc), pb_count, emojis,
             log=lambda msg: log.warning("HOF: %s — %s", label, msg),
+            locale=loc,
         )
         if payload is None:
             log.error("HOF: %s exceeds Discord limits even at minimum size", label)
@@ -1753,12 +1770,14 @@ class HallOfFame(Extension):
         if not values:
             return
         selection = str(values[0])
+        # A panel only this person sees: their language.
+        loc = ctx_locale(ctx)
         try:
             await ctx.defer(ephemeral=True)
             self._db.expire_all()
             group = self._db.query(Group).filter(Group.group_id == group_id).first()
             if not group:
-                await ctx.send("This group no longer exists.", ephemeral=True)
+                await ctx.send(tr("This group no longer exists.", loc), ephemeral=True)
                 return
             cfg = self._load_group_config(group_id)
             resolved = await self._resolve_entries(group_id, build_boss_plan(cfg.boss_names, cfg.group_awakened))
@@ -1768,16 +1787,16 @@ class HallOfFame(Extension):
             )
             if match is None:
                 await ctx.send(
-                    f"**{selection}** is no longer part of this group's Hall of Fame.",
+                    tr("**{boss}** is no longer part of this group's Hall of Fame.", loc, boss=selection),
                     ephemeral=True,
                 )
                 return
             entry, npcs = match
             await self._prime_wom_kill_counts(group.group_id)
-            components = self._render_boss_entry(group, entry, npcs, directory_url=None, cfg=cfg)
+            components = self._render_boss_entry(group, entry, npcs, directory_url=None, cfg=cfg, loc=loc)
             if not components:
                 await ctx.send(
-                    "This leaderboard is too large to display right now.", ephemeral=True,
+                    tr("This leaderboard is too large to display right now.", loc), ephemeral=True,
                 )
                 return
             await ctx.send(components=components, ephemeral=True)
@@ -1785,7 +1804,7 @@ class HallOfFame(Extension):
             log.exception("HOF: boss select failed (group=%s, selection=%s)", group_id, selection)
             try:
                 await ctx.send(
-                    "Something went wrong fetching that leaderboard — please try again.",
+                    tr("Something went wrong fetching that leaderboard — please try again.", loc),
                     ephemeral=True,
                 )
             except Exception:

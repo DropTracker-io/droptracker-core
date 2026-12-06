@@ -43,6 +43,7 @@ from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
 from db.app_logger import AppLogger
+from utils.i18n import tr, user_locale
 
 app_logger = AppLogger()
 
@@ -138,37 +139,44 @@ def invite_url(guild_id: Optional[str]) -> str:
 
 def build_message(kind: str, *, group_id: Optional[int], group_name: Optional[str],
                   guild_id: Optional[str], guild_name: Optional[str], detail: Optional[str],
-                  reminder: bool) -> str:
-    """Plain, short DM copy (site copy rules: no em-dashes, say what to do)."""
-    name = f"**{group_name}**" if group_name else "your group"
-    server = f"**{guild_name}**" if guild_name else "your Discord server"
+                  reminder: bool, loc: str = "en") -> str:
+    """Plain, short DM copy (site copy rules: no em-dashes, say what to do).
+
+    ``loc`` is the recipient's language (user_locale): this is a DM to one person.
+    """
+    name = f"**{group_name}**" if group_name else tr("your group", loc)
+    server = f"**{guild_name}**" if guild_name else tr("your Discord server", loc)
     checklist = f"{SITE}/groups/{group_id}/admin" if group_id else None
-    head = "Reminder: " if reminder else ""
+    head = tr("Reminder: ", loc) if reminder else ""
     if kind == "bot_missing":
-        body = (
-            f"{head}The DropTracker bot is no longer in {server}, so {name} can't post drops, "
-            f"personal bests or the lootboard to Discord. Your members' loot is still being tracked.\n\n"
-            f"Add the bot back: {invite_url(guild_id)}\nSetup checklist: {checklist}"
+        body = head + tr(
+            "The DropTracker bot is no longer in {server}, so {name} can't post drops, "
+            "personal bests or the lootboard to Discord. Your members' loot is still being tracked.\n\n"
+            "Add the bot back: {invite}\nSetup checklist: {checklist}",
+            loc, server=server, name=name, invite=invite_url(guild_id), checklist=checklist or "",
         )
     elif kind == "posts_failing":
-        reason = f" Discord said: {detail}." if detail else ""
-        body = (
-            f"{head}DropTracker couldn't post {name}'s notifications to Discord in the last day.{reason}\n\n"
-            f"Check that the bot can see and post in your drops channel, or pick another one: "
-            f"{SITE}/groups/{group_id}/settings\nSetup checklist: {checklist}"
+        reason = tr(" Discord said: {detail}.", loc, detail=detail) if detail else ""
+        body = head + tr(
+            "DropTracker couldn't post {name}'s notifications to Discord in the last day.{reason}\n\n"
+            "Check that the bot can see and post in your drops channel, or pick another one: "
+            "{settings}\nSetup checklist: {checklist}",
+            loc, name=name, reason=reason, settings=f"{SITE}/groups/{group_id}/settings", checklist=checklist or "",
         )
     elif kind == "no_channel":
-        body = (
-            f"{head}{name} is set up on DropTracker, but no drops channel is chosen yet, so nothing "
-            f"posts to Discord.\n\nPick one here: {SITE}/groups/{group_id}/settings "
-            f"(or run /group-setup in {server})."
+        body = head + tr(
+            "{name} is set up on DropTracker, but no drops channel is chosen yet, so nothing "
+            "posts to Discord.\n\nPick one here: {settings} "
+            "(or run /group-setup in {server}).",
+            loc, name=name, settings=f"{SITE}/groups/{group_id}/settings", server=server,
         )
     else:  # install_no_group
-        body = (
-            f"{head}Thanks for adding DropTracker to {server}! One step left: create your group "
-            f"so drops start posting.\n\n{SITE}/groups/new (or run /group-setup in your server)."
+        body = head + tr(
+            "Thanks for adding DropTracker to {server}! One step left: create your group "
+            "so drops start posting.\n\n{new_group} (or run /group-setup in your server).",
+            loc, server=server, new_group=f"{SITE}/groups/new",
         )
-    footer = "" if reminder else "\n\nIf it isn't fixed, we'll send one reminder in a few days, then stop."
+    footer = "" if reminder else "\n\n" + tr("If it isn't fixed, we'll send one reminder in a few days, then stop.", loc)
     return (body + footer)[:1900]
 
 
@@ -500,11 +508,27 @@ async def run_setup_alerts(bot) -> dict:
         )
         roles = {d: ("owner" if owner_first and d == owner_first[0][0] else
                      "guild_owner" if d == guild_owner else "admin") for d in order}
-        content = build_message(plan["kind"], group_id=plan["group_id"], group_name=plan["group_name"],
-                                guild_id=plan["guild_id"], guild_name=guild_name, detail=plan["detail"],
-                                reminder=plan["reminder"])
+        # A DM to one person: each recipient gets it in their own language.
+        locales = await asyncio.to_thread(_recipient_locales, order)
+        rendered: dict = {}
+
+        def _content_for(did: str) -> str:
+            loc = locales.get(did, "en")
+            if loc not in rendered:
+                rendered[loc] = build_message(
+                    plan["kind"], group_id=plan["group_id"], group_name=plan["group_name"],
+                    guild_id=plan["guild_id"], guild_name=guild_name, detail=plan["detail"],
+                    reminder=plan["reminder"], loc=loc,
+                )
+            return rendered[loc]
+
+        content = _content_for(order[0]) if order else build_message(
+            plan["kind"], group_id=plan["group_id"], group_name=plan["group_name"],
+            guild_id=plan["guild_id"], guild_name=guild_name, detail=plan["detail"],
+            reminder=plan["reminder"])
         delivered_to, error = None, "no reachable owner or admin"
         for did in order:
+            content = _content_for(did)
             if current_mode == "log":
                 delivered_to, error = did, "log mode: not sent"
                 break
@@ -539,6 +563,25 @@ async def run_setup_alerts(bot) -> dict:
     if results:
         await asyncio.to_thread(_record)
     return {"mode": current_mode, "conditions": found, "messaged": len(results)}
+
+
+def _recipient_locales(discord_ids) -> dict:
+    """{discord_id: language} for the DM recipients (stored choice, else English)."""
+    out = {}
+    if not discord_ids:
+        return out
+    try:
+        from db.models import Session
+
+        s = Session()
+        try:
+            for did in discord_ids:
+                out[did] = user_locale(s, discord_id=did)
+        finally:
+            s.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def _group_name(s, group_id: Optional[int]) -> Optional[str]:

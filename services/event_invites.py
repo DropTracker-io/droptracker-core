@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from utils.i18n import msg, tr, user_locale
+
 THREAD_KIND = "event_invite"
 SUBJECT_TYPE = "event_group"
 
@@ -54,14 +56,15 @@ def is_staff_hosted(event) -> bool:
     )
 
 
-def roster_size_text(lo, hi) -> Optional[str]:
+def roster_size_text(lo, hi, loc: str = "en") -> Optional[str]:
     """"5 to 10", "at least 5", "up to 10" — or None when unbounded."""
     if lo and hi:
-        return f"{int(lo)} to {int(hi)}" if int(lo) != int(hi) else f"exactly {int(lo)}"
+        return (tr("{min} to {max}", loc, min=int(lo), max=int(hi)) if int(lo) != int(hi)
+                else tr("exactly {count}", loc, count=int(lo)))
     if lo:
-        return f"at least {int(lo)}"
+        return tr("at least {count}", loc, count=int(lo))
     if hi:
-        return f"up to {int(hi)}"
+        return tr("up to {count}", loc, count=int(hi))
     return None
 
 
@@ -307,35 +310,38 @@ def build_invite_embed(
     event,
     host_group_name: Optional[str],
     invited_group_name: Optional[str],
+    loc: str = "en",
 ) -> dict:
-    """The DM card. Plain dict so ``discord_outbox`` can store it as JSON and
+    """The DM card (in the recipient's language, ``loc``). Plain dict so ``discord_outbox`` can store it as JSON and
     the bot rebuilds it with ``Embed.from_dict``."""
     from utils.site_urls import WEBSITE_URL
 
     staff = is_staff_hosted(event)
-    challenger = host_group_name or "Another clan"
+    challenger = host_group_name or tr("Another clan", loc)
+    invited = invited_group_name or tr("your clan", loc)
     if staff:
         lines = [
-            f"**{STAFF_HOST_NAME}** has invited "
-            f"**{invited_group_name or 'your clan'}** to a global clan-vs-clan event.",
+            tr("**{host}** has invited **{clan}** to a global clan-vs-clan event.", loc,
+               host=STAFF_HOST_NAME, clan=invited),
             "",
-            "Open it on the website to accept or decline. If you take part, your "
-            "members sign up and you pick who plays.",
+            tr("Open it on the website to accept or decline. If you take part, your "
+               "members sign up and you pick who plays.", loc),
         ]
     else:
         lines = [
-            f"**{challenger}** has challenged "
-            f"**{invited_group_name or 'your clan'}** to a clan-vs-clan event.",
+            tr("**{host}** has challenged **{clan}** to a clan-vs-clan event.", loc,
+               host=challenger, clan=invited),
             "",
-            "Open it on the website to accept, decline, or message them back.",
+            tr("Open it on the website to accept, decline, or message them back.", loc),
         ]
+    event_title = getattr(event, 'name', None) or tr('Untitled event', loc)
     fields = []
     starts_at = getattr(event, "starts_at", None)
     ends_at = getattr(event, "ends_at", None)
     if starts_at is not None:
         fields.append(
             {
-                "name": "Starts",
+                "name": tr("Starts", loc),
                 "value": f"<t:{int(starts_at.timestamp())}:F>",
                 "inline": True,
             }
@@ -343,7 +349,7 @@ def build_invite_embed(
     if ends_at is not None:
         fields.append(
             {
-                "name": "Ends",
+                "name": tr("Ends", loc),
                 "value": f"<t:{int(ends_at.timestamp())}:F>",
                 "inline": True,
             }
@@ -351,20 +357,20 @@ def build_invite_embed(
     if staff:
         lo = getattr(event, "clan_roster_min", None)
         hi = getattr(event, "clan_roster_max", None)
-        size = roster_size_text(lo, hi)
+        size = roster_size_text(lo, hi, loc)
         if size:
-            fields.append({"name": "Players per clan", "value": size, "inline": True})
+            fields.append({"name": tr("Players per clan", loc), "value": size, "inline": True})
     description = getattr(event, "description", None)
     if description:
         fields.append(
-            {"name": "Details", "value": str(description)[:1000], "inline": False}
+            {"name": tr("Details", loc), "value": str(description)[:1000], "inline": False}
         )
 
     return {
         # Embed titles never render markdown, so this is plain text and the
         # link rides on embed.url instead.
-        "title": (f"{'Global event' if staff else 'Clan challenge'}: "
-                  f"{getattr(event, 'name', 'Untitled event')}"),
+        "title": (tr("Global event: {event}", loc, event=event_title) if staff
+                  else tr("Clan challenge: {event}", loc, event=event_title)),
         "description": "\n".join(lines),
         "color": 0x5865F2,  # blurple — a call to action
         "fields": fields,
@@ -399,18 +405,24 @@ def queue_invite_dms(
     if not recipients:
         return 0
 
-    embed = build_invite_embed(
-        event=event,
-        host_group_name=host_group_name,
-        invited_group_name=invited_group_name,
-    )
-    components = [
-        {
-            "label": "Respond on DropTracker",
-            "url": invitation_url(int(event_group.group_id), int(event.id)),
-        }
-    ]
-    for _user_id, discord_id in recipients:
+    # Each admin gets the card in their own language.
+    by_locale: dict = {}
+    for user_id, discord_id in recipients:
+        loc = user_locale(s, user_id=user_id)
+        if loc not in by_locale:
+            by_locale[loc] = build_invite_embed(
+                event=event,
+                host_group_name=host_group_name,
+                invited_group_name=invited_group_name,
+                loc=loc,
+            )
+        embed = by_locale[loc]
+        components = [
+            {
+                "label": tr("Respond on DropTracker", loc),
+                "url": invitation_url(int(event_group.group_id), int(event.id)),
+            }
+        ]
         enqueue(
             s,
             channel_id=discord_id,  # a USER id for kind='dm'
@@ -574,15 +586,15 @@ def announce_response(
 STATUS_NOTES = {
     "clan_withdrew": None,
     "roster_below_min": (
-        "Roster below the minimum",
-        "**{clan}** has {count} of the {min} players needed for **{event}**. "
-        "Pick more players from your sign-ups before the start, or your clan "
-        "will be left out.",
+        msg("Roster below the minimum: {event}"),
+        msg("**{clan}** has {count} of the {min} players needed for **{event}**. "
+            "Pick more players from your sign-ups before the start, or your clan "
+            "will be left out."),
     ),
     "clan_dropped": (
-        "Your clan was left out",
-        "**{event}** has started, and **{clan}** had {count} of the {min} "
-        "players needed, so your clan was left out this time.",
+        msg("Your clan was left out: {event}"),
+        msg("**{event}** has started, and **{clan}** had {count} of the {min} "
+            "players needed, so your clan was left out this time."),
     ),
 }
 
@@ -670,19 +682,21 @@ def _status_change(s, *, event, event_group, code, roster_count, actor_user_id):
         from utils.site_urls import WEBSITE_URL
 
         title, line = note
-        embed = {
-            "title": f"{title}: {getattr(event, 'name', 'event')}",
-            "description": line.format(clan=clan, count=roster_count or 0,
-                                       min=lo or 0,
-                                       event=getattr(event, "name", "the event")),
-            "color": 0xE67E22,
-            "footer": {"text": "DropTracker | droptracker.io"},
-            "url": f"{WEBSITE_URL}/events/{int(event.id)}",
-        }
-        components = [{"label": "Open on DropTracker",
-                       "url": manage_url(gid, int(event.id))}]
-        for _uid, discord_id in dm_recipients(
+        for uid, discord_id in dm_recipients(
                 s, gid, limit=STAFF_DM_RECIPIENTS, owner_first=True):
+            # A DM to one leader: their own language.
+            loc = user_locale(s, user_id=uid)
+            embed = {
+                "title": tr(title, loc, event=getattr(event, 'name', 'event')),
+                "description": tr(line, loc, clan=clan, count=roster_count or 0,
+                                  min=lo or 0,
+                                  event=getattr(event, "name", "the event")),
+                "color": 0xE67E22,
+                "footer": {"text": "DropTracker | droptracker.io"},
+                "url": f"{WEBSITE_URL}/events/{int(event.id)}",
+            }
+            components = [{"label": tr("Open on DropTracker", loc),
+                           "url": manage_url(gid, int(event.id))}]
             enqueue(s, channel_id=discord_id, kind="dm", embed=embed,
                     components=components, ref_type="event_invite",
                     ref_id=int(event_group.id), actor_user_id=actor_user_id,

@@ -30,6 +30,7 @@ from utils.format import get_command_id
 from utils.app_emojis import emoji as app_emoji
 from .utils import try_create_user, is_admin, can_manage_server
 from utils.site_urls import WEBSITE_URL
+from utils.i18n import ctx_locale, ldesc, tr
 
 
 class ClanCommands(Extension):
@@ -41,15 +42,15 @@ class ClanCommands(Extension):
     """
 
     @slash_command(name="create-group",
-                    description="Create a new group with the DropTracker",
+                    description=ldesc("Create a new group with the DropTracker"),
                     default_member_permissions=Permissions.MANAGE_GUILD)
     @slash_option(name="group_name",
                   opt_type=OptionType.STRING,
-                  description="How would you like your group's name to appear?",
+                  description=ldesc("How would you like your group's name to appear?"),
                   required=True)
     @slash_option(name="wom_id",
                   opt_type=OptionType.STRING,
-                  description="Enter your group's WiseOldMan group ID",
+                  description=ldesc("Enter your group's WiseOldMan group ID"),
                   max_length=6,
                   min_length=3,
                   required=True)
@@ -66,13 +67,14 @@ class ClanCommands(Extension):
             wom_id (str): Wise Old Man group ID (3-6 digits)
         """
         await ctx.defer(ephemeral=True)
+        loc = ctx_locale(ctx)
         try:
             wom_id = int(wom_id)
         except Exception as e:
-            return await ctx.send(f"Please enter your WOM group ID with no commas or special characters. It should be only 3-6 digits long.")
+            return await ctx.send(tr("Please enter your WOM group ID with no commas or special characters. It should be only 3-6 digits long.", loc))
 
         if not ctx.guild_id:
-            return await ctx.send(f"You must use this command in a Discord server")
+            return await ctx.send(tr("You must use this command in a Discord server", loc))
 
         # Manage Server: the same bar as the website wizard and /group-setup.
         if await can_manage_server(ctx):
@@ -97,43 +99,49 @@ class ClanCommands(Extension):
             status = result.get("status")
 
             if status == "already_registered":
-                return await ctx.send(f"You have already registered this group with the DropTracker! Please continue to [the website](https://www.droptracker.io/groups/{result.get('group_id')}) to configure your group.")
+                return await ctx.send(tr("You have already registered this group with the DropTracker! Please continue to [the website]({url}) to configure your group.", loc,
+                                         url=f"https://www.droptracker.io/groups/{result.get('group_id')}"))
             if status == "guild_conflict":
-                return await ctx.send(f"This Discord server is already associated with a DropTracker group (using wom id {result.get('wom_id')}).\n" +
-                                    "If this is a mistake, please reach out in Discord", ephemeral=True)
+                return await ctx.send(tr("This Discord server is already associated with a DropTracker group (using wom id {wom_id}).\n"
+                                         "If this is a mistake, please reach out in Discord", loc,
+                                         wom_id=result.get('wom_id')), ephemeral=True)
             if status == "wom_conflict":
-                return await ctx.send(f"This WOM group (`{wom_id}`) already exists in our database.\n" +
-                                    "Please reach out in our Discord server if this appears to be a mistake.",
+                return await ctx.send(tr("This WOM group (`{wom_id}`) already exists in our database.\n"
+                                         "Please reach out in our Discord server if this appears to be a mistake.", loc,
+                                         wom_id=wom_id),
                                     ephemeral=True)
             if status == "invalid_name":
-                return await ctx.send(f"Group names must be 1-30 characters long. Please try again with a shorter name.",
+                return await ctx.send(tr("Group names must be 1-30 characters long. Please try again with a shorter name.", loc),
                                     ephemeral=True)
             if status == "invalid_wom":
-                return await ctx.send(f"Please enter your WOM group ID with no commas or special characters. It should be only 3-6 digits long.")
+                return await ctx.send(tr("Please enter your WOM group ID with no commas or special characters. It should be only 3-6 digits long.", loc))
             if status != "created":
-                return await ctx.send(f"Unable to create your group due to a database error.\n" +
-                                    f"Please try again later or reach out in the DropTracker Discord server.",
+                return await ctx.send(tr("Unable to create your group due to a database error.\n"
+                                         "Please try again later or reach out in the DropTracker Discord server.", loc),
                                     ephemeral=True)
 
             new_id = result.get('group_id')
-            embed = Embed(title="New group created",
-                          description=f"Your group has been created (ID: `{new_id}`), and its members are syncing "
-                                      f"from Wise Old Man group `{result.get('wom_id')}`.")
-            embed.add_field(name="Next: pick your channels",
-                            value="Nothing posts to Discord until you choose a drops channel. Run "
-                                  f"</group-setup:{await get_command_id(self.bot, 'group-setup')}> here, or "
-                                  f"[continue on the website]({WEBSITE_URL}/groups/new?group={new_id}&step=3).",
+            embed = Embed(title=tr("New group created", loc),
+                          description=tr("Your group has been created (ID: `{id}`), and its members are syncing "
+                                         "from Wise Old Man group `{wom_id}`.", loc,
+                                         id=new_id, wom_id=result.get('wom_id')))
+            embed.add_field(name=tr("Next: pick your channels", loc),
+                            value=tr("Nothing posts to Discord until you choose a drops channel. Run "
+                                     "{command} here, or [continue on the website]({url}).", loc,
+                                     command=f"</group-setup:{await get_command_id(self.bot, 'group-setup')}>",
+                                     url=f"{WEBSITE_URL}/groups/new?group={new_id}&step=3"),
                             inline=False)
             embed.set_footer(f"https://discord.gg/droptracker")
             await ctx.send(embed=embed, ephemeral=True)
 
             if "could not be applied" in (result.get("message") or ""):
-                await ctx.send("⚠️ Your group was created, but its default settings could not be applied. "
-                               f"Please check them on the website: {WEBSITE_URL}/groups/{new_id}/settings",
+                await ctx.send(tr("⚠️ Your group was created, but its default settings could not be applied. "
+                                  "Please check them on the website: {url}", loc,
+                                  url=f"{WEBSITE_URL}/groups/{new_id}/settings"),
                                ephemeral=True)
         else:
-            await ctx.send("You need the **Manage Server** permission in this Discord server to create its group.\n" +
-                           "Please ask the server owner or an admin.",
+            await ctx.send(tr("You need the **Manage Server** permission in this Discord server to create its group.\n"
+                              "Please ask the server owner or an admin.", loc),
                            ephemeral=True)
 
     @slash_command(name="dm-broken-groups",
@@ -246,32 +254,33 @@ class ClanCommands(Extension):
 
     @slash_command(
         name="reset-group-points",
-        description="Reset your server group's points back to zero",
+        description=ldesc("Reset your server group's points back to zero"),
         default_member_permissions=Permissions.ADMINISTRATOR
     )
     @slash_option(
         name="confirm_text",
         opt_type=OptionType.STRING,
-        description="Type RESET to confirm this irreversible action",
+        description=ldesc("Type RESET to confirm this irreversible action"),
         required=True
     )
     async def reset_group_points_cmd(self, ctx: SlashContext, confirm_text: str):
+        loc = ctx_locale(ctx)
         if not ctx.guild_id:
-            return await ctx.send("Use this command inside your group's Discord server.", ephemeral=True)
+            return await ctx.send(tr("Use this command inside your group's Discord server.", loc), ephemeral=True)
 
         if str(confirm_text).strip().upper() != "RESET":
             return await ctx.send(
-                "Confirmation failed. Please run the command again and set `confirm_text` to `RESET`.",
+                tr("Confirmation failed. Please run the command again and set `confirm_text` to `RESET`.", loc),
                 ephemeral=True
             )
 
         guild = session.query(Guild).filter(Guild.guild_id == str(ctx.guild_id)).first()
         if not guild or not guild.group_id:
-            return await ctx.send("This server is not linked to a DropTracker group.", ephemeral=True)
+            return await ctx.send(tr("This server is not linked to a DropTracker group.", loc), ephemeral=True)
 
         group = session.query(Group).filter(Group.group_id == guild.group_id).first()
         if not group:
-            return await ctx.send("Group record was not found for this server.", ephemeral=True)
+            return await ctx.send(tr("Group record was not found for this server.", loc), ephemeral=True)
 
         try:
             removed_count = (
@@ -287,61 +296,63 @@ class ClanCommands(Extension):
             session.commit()
         except Exception as e:
             session.rollback()
-            return await ctx.send(f"Failed to reset points: {e}", ephemeral=True)
+            return await ctx.send(tr("Failed to reset points: {error}", loc, error=e), ephemeral=True)
 
         embed = Embed(
-            title="Group Points Reset",
-            description=(
-                f"All points for **{group.group_name}** were reset to zero.\n"
-                f"Removed **{removed_count:,}** award row(s)."
+            title=tr("Group Points Reset", loc),
+            description=tr(
+                "All points for **{group}** were reset to zero.\n"
+                "Removed **{count}** award row(s).", loc,
+                group=group.group_name, count=f"{removed_count:,}",
             ),
             color=0xE74C3C
         )
-        embed.set_footer(text="This action is irreversible.")
+        embed.set_footer(text=tr("This action is irreversible.", loc))
         await ctx.send(embed=embed, ephemeral=True)
 
     @slash_command(
         name="force-group-sync",
-        description="Force a WiseOldMan membership sync for one group",
+        description=ldesc("Force a WiseOldMan membership sync for one group"),
         default_member_permissions=Permissions.ADMINISTRATOR
     )
     @slash_option(
         name="wom_id",
         opt_type=OptionType.STRING,
-        description="Optional WOM group ID. If omitted, uses this server's linked group.",
+        description=ldesc("Optional WOM group ID. If omitted, uses this server's linked group."),
         required=False
     )
     async def force_group_sync_cmd(self, ctx: SlashContext, wom_id: str = None):
+        loc = ctx_locale(ctx)
         if wom_id:
             try:
                 target_wom_id = int(str(wom_id).strip())
             except Exception:
                 return await ctx.send(
-                    "Invalid `wom_id`. Please provide digits only.",
+                    tr("Invalid `wom_id`. Please provide digits only.", loc),
                     ephemeral=True
                 )
             target_group = session.query(Group).filter(Group.wom_id == target_wom_id).first()
             if not target_group:
                 return await ctx.send(
-                    f"No DropTracker group found with WOM ID `{target_wom_id}`.",
+                    tr("No DropTracker group found with WOM ID `{wom_id}`.", loc, wom_id=target_wom_id),
                     ephemeral=True
                 )
         else:
             if not ctx.guild_id:
                 return await ctx.send(
-                    "When not providing `wom_id`, this command must be used in a server linked to a group.",
+                    tr("When not providing `wom_id`, this command must be used in a server linked to a group.", loc),
                     ephemeral=True
                 )
             guild = session.query(Guild).filter(Guild.guild_id == str(ctx.guild_id)).first()
             if not guild or not guild.group_id:
                 return await ctx.send(
-                    "This Discord server is not linked to a DropTracker group.",
+                    tr("This Discord server is not linked to a DropTracker group.", loc),
                     ephemeral=True
                 )
             target_group = session.query(Group).filter(Group.group_id == guild.group_id).first()
             if not target_group or not target_group.wom_id:
                 return await ctx.send(
-                    "A linked group exists, but it has no WOM ID configured.",
+                    tr("A linked group exists, but it has no WOM ID configured.", loc),
                     ephemeral=True
                 )
             target_wom_id = int(target_group.wom_id)
@@ -358,19 +369,23 @@ class ClanCommands(Extension):
             session.rollback()
             print(f"Force sync failed for WOM group {target_wom_id}: {e}")
             return await ctx.send(
-                f"Force sync failed for WOM group `{target_wom_id}` — please try again in a few minutes.",
+                tr("Force sync failed for WOM group `{wom_id}` — please try again in a few minutes.", loc,
+                   wom_id=target_wom_id),
                 ephemeral=True
             )
 
         elapsed_seconds = max((datetime.now() - started_at).total_seconds(), 0.0)
         embed = Embed(
-            title="Group Sync Completed",
-            description=(
-                f"Forced WOM sync finished for **{target_group.group_name}**.\n"
-                f"- WOM ID: `{target_wom_id}`\n"
-                f"- DropTracker Group ID: `{target_group.group_id}`\n"
-                f"- Current tracked members: `{member_count}`\n"
-                f"- Duration: `{elapsed_seconds:.1f}s`"
+            title=tr("Group Sync Completed", loc),
+            description=tr(
+                "Forced WOM sync finished for **{group}**.\n"
+                "- WOM ID: `{wom_id}`\n"
+                "- DropTracker Group ID: `{group_id}`\n"
+                "- Current tracked members: `{members}`\n"
+                "- Duration: `{seconds}s`", loc,
+                group=target_group.group_name, wom_id=target_wom_id,
+                group_id=target_group.group_id, members=member_count,
+                seconds=f"{elapsed_seconds:.1f}",
             ),
             color=0x2ECC71
         )
@@ -441,20 +456,21 @@ class ClanCommands(Extension):
 
     @slash_command(
         name="toggle-split-tracking",
-        description="Enable or disable split GP tracking for this server's group",
+        description=ldesc("Enable or disable split GP tracking for this server's group"),
         default_member_permissions=Permissions.ADMINISTRATOR,
     )
     async def toggle_split_tracking_cmd(self, ctx: SlashContext):
+        loc = ctx_locale(ctx)
         if not ctx.guild_id:
-            return await ctx.send("Use this command inside your group's Discord server.", ephemeral=True)
+            return await ctx.send(tr("Use this command inside your group's Discord server.", loc), ephemeral=True)
 
         guild = session.query(Guild).filter(Guild.guild_id == str(ctx.guild_id)).first()
         if not guild or not guild.group_id:
-            return await ctx.send("This server is not linked to a DropTracker group.", ephemeral=True)
+            return await ctx.send(tr("This server is not linked to a DropTracker group.", loc), ephemeral=True)
 
         group = session.query(Group).filter(Group.group_id == guild.group_id).first()
         if not group:
-            return await ctx.send("Group record was not found for this server.", ephemeral=True)
+            return await ctx.send(tr("Group record was not found for this server.", loc), ephemeral=True)
 
         try:
             existing = (
@@ -479,15 +495,19 @@ class ClanCommands(Extension):
         except Exception as e:
             session.rollback()
             print(f"Failed to toggle split tracking for group {guild.group_id}: {e}")
-            return await ctx.send("Failed to update the setting — please try again in a few minutes.", ephemeral=True)
+            return await ctx.send(tr("Failed to update the setting — please try again in a few minutes.", loc), ephemeral=True)
 
-        state = "**enabled**" if new_value == "1" else "**disabled**"
+        if new_value == "1":
+            status_line = tr("Split GP tracking is now **enabled** for **{group}**.", loc,
+                             group=group.group_name)
+        else:
+            status_line = tr("Split GP tracking is now **disabled** for **{group}**.", loc,
+                             group=group.group_name)
         embed = Embed(
-            title="Split GP Tracking Updated",
-            description=(
-                f"Split GP tracking is now {state} for **{group.group_name}**.\n\n"
+            title=tr("Split GP Tracking Updated", loc),
+            description=status_line + "\n\n" + tr(
                 "When enabled, group leaderboard GP credit is distributed equally among "
-                "all split participants rather than crediting the full value to the drop receiver."
+                "all split participants rather than crediting the full value to the drop receiver.", loc
             ),
             color=0x2ECC71 if new_value == "1" else 0xE74C3C,
         )

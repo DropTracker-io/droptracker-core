@@ -16,7 +16,7 @@ from datetime import datetime
 from secrets import token_hex
 from data.submissions import try_create_player
 import asyncio
-from interactions import AutocompleteContext, SlashContext, Embed, OptionType, Extension, slash_command, slash_option
+from interactions import AutocompleteContext, SlashContext, Embed, OptionType, Extension, SlashCommandChoice, slash_command, slash_option
 from db.models import Session, User, Group, Guild, Player, UserConfiguration, session
 from db.player_claims import claim_player, unclaim_player
 from services.components import build_help_components
@@ -25,7 +25,27 @@ from utils.format import format_time_since_update, get_command_id, pick_player_b
 from utils.site_urls import player_url
 from utils.app_emojis import emoji as app_emoji
 from utils.wiseoldman import check_user_by_username
+from utils.i18n import (
+    LANGUAGE_KEY, LOCALE_NAMES, LOCALES, ctx_locale, forget_user_locale, group_locale,
+    ldesc, normalize_locale, tr,
+)
 from .utils import try_create_user, is_admin, is_user_authorized
+
+
+def _set_user_config(user_id, config_key, value):
+    """Write one user_configurations value (update the row, or add it)."""
+    config_entry = session.query(UserConfiguration).filter(
+        UserConfiguration.user_id == user_id,
+        UserConfiguration.config_key == config_key
+    ).first()
+    if config_entry:
+        config_entry.config_value = value
+    else:
+        session.add(UserConfiguration(
+            user_id=user_id,
+            config_key=config_key,
+            config_value=value
+        ))
 
 
 def _time_since_iso(claimed_at):
@@ -87,7 +107,7 @@ class UserCommands(Extension):
 
 
     @slash_command(name="help",
-                   description="View helpful commands/links for the DropTracker")
+                   description=ldesc("View helpful commands/links for the DropTracker"))
     async def help(self, ctx: SlashContext):
         """
         Display help information and useful links for the DropTracker.
@@ -103,17 +123,17 @@ class UserCommands(Extension):
         if not user:
             await try_create_user(ctx=ctx)
         user = session.query(User).filter(User.discord_id == ctx.author.id).first()
-        return await ctx.send(components=await build_help_components(self.bot), ephemeral=True)
+        return await ctx.send(components=await build_help_components(self.bot, loc=ctx_locale(ctx)), ephemeral=True)
 
     @slash_command(name="dm-settings",
-                   description="View or change your direct message settings")
+                   description=ldesc("View or change your direct message settings"))
     @slash_option(name="dm_type",
-                  description="Select which type of direct message setting you want to edit",
+                  description=ldesc("Select which type of direct message setting you want to edit"),
                   required=True,
                   opt_type=OptionType.STRING,
                   autocomplete=True)
     @slash_option(name="toggle",
-                  description="Select whether you want to enable or disable the direct message setting",
+                  description=ldesc("Select whether you want to enable or disable the direct message setting"),
                   required=True,
                   opt_type=OptionType.STRING,
                   autocomplete=True)
@@ -131,24 +151,12 @@ class UserCommands(Extension):
             toggle (str): Whether to "enable" or "disable" the setting
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
         def set_dm_config(user, config_keys, value):
             """Helper to set one or more config values for a user."""
             for config_key in config_keys:
-                config_entry = session.query(UserConfiguration).filter(
-                    UserConfiguration.user_id == user.user_id,
-                    UserConfiguration.config_key == config_key
-                ).first()
-                if config_entry:
-                    config_entry.config_value = value
-                else:
-                    # If config entry doesn't exist, create it
-                    config_entry = UserConfiguration(
-                        user_id=user.user_id,
-                        config_key=config_key,
-                        config_value=value
-                    )
-                    session.add(config_entry)
+                _set_user_config(user.user_id, config_key, value)
 
         user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
         if not user:
@@ -158,11 +166,11 @@ class UserCommands(Extension):
         # Determine which config keys to update
         if dm_type == "account_changes":
             config_keys = ["dm_account_changes"]
-            desc_ext = "- Account name changes"
+            desc_ext = tr("- Account name changes", loc)
         else:
             embed = Embed(
-                title="Unknown setting",
-                description="Pick a setting from the list. (You can also manage this at https://www.droptracker.io/settings)"
+                title=tr("Unknown setting", loc),
+                description=tr("Pick a setting from the list. (You can also manage this at https://www.droptracker.io/settings)", loc)
             )
             await ctx.send(embed=embed, ephemeral=True)
             return
@@ -173,39 +181,84 @@ class UserCommands(Extension):
 
         if toggle == "enable":
             embed = Embed(
-                title="Success!",
-                description=f"You have enabled direct-message notifications from me for:\\n" + desc_ext
+                title=tr("Success!", loc),
+                description=tr("You have enabled direct-message notifications from me for:\n{settings}", loc,
+                               settings=desc_ext)
             )
         else:
             embed = Embed(
-                title="Success!",
-                description=f"You have disabled direct-message notifications from me for:\\n" + desc_ext
+                title=tr("Success!", loc),
+                description=tr("You have disabled direct-message notifications from me for:\n{settings}", loc,
+                               settings=desc_ext)
             )
         await ctx.send(embed=embed, ephemeral=True)
 
     @dm_settings_cmd.autocomplete("dm_type")
     async def dm_settings_autocomplete_dm_type(self, ctx: AutocompleteContext):
         """Provide autocomplete options for DM settings type."""
+        loc = ctx_locale(ctx)
         await ctx.send(
             choices=[
-                {"name": "Account name changes", "value": "account_changes"},
+                {"name": tr("Account name changes", loc), "value": "account_changes"},
             ]
         )
 
     @dm_settings_cmd.autocomplete("toggle")
     async def dm_settings_autocomplete_toggle(self, ctx: AutocompleteContext):
         """Provide autocomplete options for enable/disable toggle."""
+        loc = ctx_locale(ctx)
         await ctx.send(
             choices=[
-                {"name": "Enable", "value": "enable"},
-                {"name": "Disable", "value": "disable"}
+                {"name": tr("Enable", loc), "value": "enable"},
+                {"name": tr("Disable", loc), "value": "disable"}
             ]
         )
     
+    @slash_command(name="language",
+                   description=ldesc("Choose the language the bot uses when it replies to you or DMs you"))
+    @slash_option(name="language",
+                  description=ldesc("The language you want the bot to use with you"),
+                  required=True,
+                  opt_type=OptionType.STRING,
+                  choices=[SlashCommandChoice(name=LOCALE_NAMES[code], value=code) for code in LOCALES])
+    async def language_cmd(self, ctx: SlashContext, language: str):
+        """
+        Store the language the bot uses for this user's replies and DMs.
+
+        Same ``user_configurations`` key (``language``) as the website's
+        language switch, so either one changes both. Posts in a clan's
+        channels follow the clan's own setting, not this.
+        """
+        self._refresh_session()
+        choice = normalize_locale(language)
+        user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
+        if not user:
+            await try_create_user(ctx=ctx)
+            user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
+        if not user:
+            return await ctx.send(
+                tr("Unable to resolve your DropTracker account. Please try again later.", ctx_locale(ctx)),
+                ephemeral=True,
+            )
+
+        _set_user_config(user.user_id, LANGUAGE_KEY, choice)
+        session.commit()
+        forget_user_locale(ctx.author.id)
+
+        embed = Embed(
+            title=tr("Language updated", choice),
+            description=tr(
+                "I'll reply to you and send you DMs in **{language}** from now on. "
+                "Posts in a clan's channels follow that clan's own language setting.",
+                choice, language=LOCALE_NAMES[choice],
+            ),
+        )
+        await ctx.send(embed=embed, ephemeral=True)
+
     @slash_command(name="pingme",
-                   description="Toggle whether or not you want to be pinged when your submissions are sent to Discord")
+                   description=ldesc("Toggle whether or not you want to be pinged when your submissions are sent to Discord"))
     @slash_option(name="type",
-                  description="Select whether you want to toggle global, or clan-specific pings.",
+                  description=ldesc("Select whether you want to toggle global, or clan-specific pings."),
                   required=True,
                   opt_type=OptionType.STRING,
                   autocomplete=True)
@@ -221,6 +274,7 @@ class UserCommands(Extension):
             type (str): Ping type ("global", "group", "everywhere")
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
         user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
         if not user:
             await try_create_user(ctx=ctx)
@@ -230,51 +284,52 @@ class UserCommands(Extension):
             user.global_ping = not user.global_ping
             session.commit()
             if user.global_ping:
-                embed = Embed(title="Success!",
-                              description=f"You will now be pinged when your submissions are sent to Discord.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("You will now be pinged when your submissions are sent to Discord.", loc))
                 await ctx.send(embed=embed, ephemeral=True)
             else:
-                embed = Embed(title="Success!",
-                              description=f"You will **no longer** be pinged when your submissions are sent to Discord.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("You will **no longer** be pinged when your submissions are sent to Discord.", loc))
                 await ctx.send(embed=embed, ephemeral=True)
         elif type == "group":
             user.group_ping = not user.group_ping
             session.commit()
             if user.group_ping:
-                embed = Embed(title="Success!",
-                              description=f"You will now be pinged when your submissions are sent to Discord.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("You will now be pinged when your submissions are sent to Discord.", loc))
                 await ctx.send(embed=embed, ephemeral=True)
             else:
-                embed = Embed(title="Success!",
-                              description=f"You will **no longer** be pinged when your submissions are sent to Discord.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("You will **no longer** be pinged when your submissions are sent to Discord.", loc))
                 await ctx.send(embed=embed, ephemeral=True)
         elif type == "everywhere":
             user.never_ping = not user.never_ping
             session.commit()
             if user.never_ping:
-                embed = Embed(title="Success!",
-                              description=f"You will **no longer** be pinged `anywhere` when your submissions are sent to Discord.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("You will **no longer** be pinged `anywhere` when your submissions are sent to Discord.", loc))
                 await ctx.send(embed=embed, ephemeral=True)
             else:
-                embed = Embed(title="Success!",
-                              description=f"You **will now be pinged** `anywhere` when your submissions are sent to Discord.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("You **will now be pinged** `anywhere` when your submissions are sent to Discord.", loc))
                 await ctx.send(embed=embed, ephemeral=True)
 
     @pingme_cmd.autocomplete("type")
     async def pingme_autocomplete_type(self, ctx: AutocompleteContext):
         """Provide autocomplete options for ping types."""
+        loc = ctx_locale(ctx)
         await ctx.send(
             choices=[
-                {"name": f"Globally", "value": "global"},
-                {"name": f"In my group", "value": "group"},
-                {"name": f"Everywhere", "value": "everywhere"}
+                {"name": tr("Globally", loc), "value": "global"},
+                {"name": tr("In my group", loc), "value": "group"},
+                {"name": tr("Everywhere", loc), "value": "everywhere"}
             ]
         )
     
     @slash_command(name="hideme",
-                   description="Toggle whether or not you will appear anywhere in the global discord server / side panel / etc.")
+                   description=ldesc("Toggle whether or not you will appear anywhere in the global discord server / side panel / etc."))
     @slash_option(name="account",
-                  description="Select which of your accounts you want to hide from our global listings (all for all).",
+                  description=ldesc("Select which of your accounts you want to hide from our global listings (all for all)."),
                   required=True,
                   opt_type=OptionType.STRING,
                   autocomplete=True)
@@ -290,23 +345,24 @@ class UserCommands(Extension):
             account (str): Account name to hide, or "all" for all accounts
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
         user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
         if not user:
             await try_create_user(ctx=ctx)
             user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
         if not user:
-            return await ctx.send("Unable to resolve your DropTracker account. Please try again later.", ephemeral=True)
+            return await ctx.send(tr("Unable to resolve your DropTracker account. Please try again later.", loc), ephemeral=True)
 
         if account == "all":
             user.hidden = not user.hidden
             session.commit()
             if user.hidden:
-                embed = Embed(title="Success!", 
-                              description=f"All of your accounts will **no longer** be visible in our global listings.\nYou can also manage this from the website account settings page.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("All of your accounts will **no longer** be visible in our global listings.\nYou can also manage this from the website account settings page.", loc))
                 return await ctx.send(embed=embed, ephemeral=True)
             else:
-                embed = Embed(title="Success!",
-                              description=f"All of your accounts will now **be visible** in our global listings.\nYou can also manage this from the website account settings page.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("All of your accounts will now **be visible** in our global listings.\nYou can also manage this from the website account settings page.", loc))
                 return await ctx.send(embed=embed, ephemeral=True)
         else:
             # Only among the caller's own accounts: autocomplete offers just
@@ -315,35 +371,38 @@ class UserCommands(Extension):
             owned = session.query(Player).filter(Player.user_id == user.user_id).all()
             player = pick_player_by_rsn(owned, account)
             if not player:
-                return await ctx.send(f"You don't have any accounts by that name.", ephemeral=True)
+                return await ctx.send(tr("You don't have any accounts by that name.", loc), ephemeral=True)
             player.hidden = not player.hidden
             session.commit()
             if player.hidden:
-                embed = Embed(title="Success!",
-                              description=f"Your account, `{player.player_name}` will **no longer** be visible in our global listings.\nYou can also change this from your website account page.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("Your account, `{player}` will **no longer** be visible in our global listings.\nYou can also change this from your website account page.", loc,
+                                             player=player.player_name))
                 return await ctx.send(embed=embed, ephemeral=True)
             else:
-                embed = Embed(title="Success!",
-                              description=f"Your account, `{player.player_name}` will now **be visible** in our global listings.\nYou can also change this from your website account page.")
+                embed = Embed(title=tr("Success!", loc),
+                              description=tr("Your account, `{player}` will now **be visible** in our global listings.\nYou can also change this from your website account page.", loc,
+                                             player=player.player_name))
                 return await ctx.send(embed=embed, ephemeral=True)
 
     @hideme_cmd.autocomplete("account")
     async def hideme_autocomplete_account(self, ctx: AutocompleteContext):
         """Provide autocomplete options for user accounts."""
         self._refresh_session()
+        all_accounts = tr("All accounts", ctx_locale(ctx))
         user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
         
         if not user:
             # User not found in database
             return await ctx.send(
-                choices=[{"name": "All accounts", "value": "all"}]
+                choices=[{"name": all_accounts, "value": "all"}]
             )
         
         # Query for the user's accounts
         accounts = session.query(Player).filter_by(user_id=user.user_id).all()
         
         # Always include "All accounts" option
-        choices = [{"name": "All accounts", "value": "all"}]
+        choices = [{"name": all_accounts, "value": "all"}]
         
         # Add player accounts if they exist
         if accounts:
@@ -355,7 +414,7 @@ class UserCommands(Extension):
         return await ctx.send(choices=choices)
             
     @slash_command(name="accounts",
-                   description="View your currently claimed RuneScape character names, if you have any")
+                   description=ldesc("View your currently claimed RuneScape character names, if you have any"))
     async def user_accounts_cmd(self, ctx: SlashContext):
         """
         Display all accounts claimed by the user.
@@ -367,6 +426,7 @@ class UserCommands(Extension):
             ctx (SlashContext): The slash command context
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
         user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
         if not user:
             await try_create_user(ctx=ctx)
@@ -379,25 +439,27 @@ class UserCommands(Extension):
             for account in accounts:
                 count += 1
                 last_updated_unix = format_time_since_update(account.date_updated)
-                account_names += f"`" + account.player_name.strip() + f"` (id: {account.player_id})\\n> Last updated: {last_updated_unix}\\n"
+                account_names += tr("`{name}` (id: {id})\n> Last updated: {when}", loc,
+                                    name=account.player_name.strip(), id=account.player_id,
+                                    when=last_updated_unix) + "\n"
                 
-        account_emb = Embed(title="Your Registered Accounts:",
-                            description=f"{account_names}(total: `{count}`)")
+        account_emb = Embed(title=tr("Your Registered Accounts:", loc),
+                            description=account_names + tr("(total: `{count}`)", loc, count=count))
         claim_rsn_id = await get_command_id(self.bot, "claim-rsn")
         if claim_rsn_id and claim_rsn_id != "`command not yet added`":
             claim_rsn_mention = f"</claim-rsn:{claim_rsn_id}>"
         else:
             claim_rsn_mention = "`/claim-rsn`"
-        account_emb.add_field(name="/claim-rsn",value=f"To claim another, you can use the {claim_rsn_mention} command.", inline=False)
-        account_emb.add_field(name="/unclaim-rsn", value="To remove an account, use the `/unclaim-rsn` command.", inline=False)
+        account_emb.add_field(name="/claim-rsn",value=tr("To claim another, you can use the {command} command.", loc, command=claim_rsn_mention), inline=False)
+        account_emb.add_field(name="/unclaim-rsn", value=tr("To remove an account, use the `/unclaim-rsn` command.", loc), inline=False)
         account_emb.set_footer(text="https://www.droptracker.io/")
         await ctx.send(embed=account_emb, ephemeral=True)
     
     @slash_command(name="claim-rsn",
-                    description="Claim ownership of your RuneScape account names in the DropTracker database")
+                    description=ldesc("Claim ownership of your RuneScape account names in the DropTracker database"))
     @slash_option(name="rsn",
                   opt_type=OptionType.STRING,
-                  description="Please type the in-game-name of the account you want to claim, **exactly as it appears**!",
+                  description=ldesc("Please type the in-game-name of the account you want to claim, **exactly as it appears**!"),
                   required=True)
     async def claim_rsn_command(self, ctx: SlashContext, rsn: str):
         """
@@ -411,6 +473,7 @@ class UserCommands(Extension):
             rsn (str): The RuneScape username to claim
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
         user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
         if not user:
             # Bot-side creation keeps the DM flow; the shared service would
@@ -427,24 +490,29 @@ class UserCommands(Extension):
         status = result["status"]
 
         if status == "not_found":
-            embed = Embed(title="Player not found!",
-                          description=f"`{rsn}` was not yet found in our database.\n" +
-                          f"A player must have first used our plugin to be claimed on Discord.\n" +
-                          "To fix:\n" +
-                          "1. Install the [DropTracker Plugin](https://www.droptracker.io/runelite) on RuneLite\n" +
-                          "2. Receive some loot, or another achievement in-game with the plugin enabled\n" +
-                          f"3. Then, try using </claim-rsn:{await get_command_id(self.bot, 'claim-rsn')}> again!\n\n" +
-                          "-# P.S.: Turn on **Use API** (plugin settings, under Advanced) for the most reliable tracking. " +
-                          "[Why?](https://www.droptracker.io/docs/runelite-plugin#api-connections-recommended)")
+            embed = Embed(title=tr("Player not found!", loc),
+                          description=tr(
+                              "`{rsn}` was not yet found in our database.\n"
+                              "A player must have first used our plugin to be claimed on Discord.\n"
+                              "To fix:\n"
+                              "1. Install the [DropTracker Plugin](https://www.droptracker.io/runelite) on RuneLite\n"
+                              "2. Receive some loot, or another achievement in-game with the plugin enabled\n"
+                              "3. Then, try using {command} again!\n\n"
+                              "-# P.S.: Turn on **Use API** (plugin settings, under Advanced) for the most reliable tracking. "
+                              "[Why?](https://www.droptracker.io/docs/runelite-plugin#api-connections-recommended)",
+                              loc, rsn=rsn,
+                              command=f"</claim-rsn:{await get_command_id(self.bot, 'claim-rsn')}>",
+                          ))
             return await ctx.send(embeds=embed,ephemeral=True)
         joined_time = _time_since_iso(result.get("claimed_at"))
         if status == "claimed_by_other":
             owner_discord_id = result.get("owner_discord_id")
-            await ctx.send(f"Uh-oh!\n" +
-                        f"It looks like somebody else may have claimed your account {joined_time}!\n" +
-                        f"<@{owner_discord_id}> (discord id: {owner_discord_id}) currently owns it in our database.\n" +
-                        "If this is some type of mistake, please reach out in our discord server:\n" +
-                        "https://discord.gg/droptracker",
+            await ctx.send(tr("Uh-oh!\n"
+                              "It looks like somebody else may have claimed your account {when}!\n"
+                              "{owner} (discord id: {owner_id}) currently owns it in our database.\n"
+                              "If this is some type of mistake, please reach out in our discord server:\n"
+                              "https://discord.gg/droptracker",
+                              loc, when=joined_time, owner=f"<@{owner_discord_id}>", owner_id=owner_discord_id),
                         ephemeral=True)
         elif status == "already_yours":
             # Users re-run this command to fix "my drops aren't showing up in
@@ -457,77 +525,85 @@ class UserCommands(Extension):
             group_name = result.get("group_name")
             is_real_group = result.get("group_id") not in (None, 2)
             embed = Embed(
-                title="Already claimed",
+                title=tr("Already claimed", loc),
                 # joined_time is a Discord <t:..:R> stamp -> "2 months ago".
-                description=f"**{player_name}** has been linked to your Discord account {joined_time}."
+                description=tr("**{player}** has been linked to your Discord account {when}.", loc,
+                               player=player_name, when=joined_time)
                 if joined_time
-                else f"**{player_name}** is already linked to your Discord account.",
+                else tr("**{player}** is already linked to your Discord account.", loc, player=player_name),
             )
             if group_status == "attached" and is_real_group:
                 embed.add_field(
-                    name="Group",
-                    value=f"You've now also been added to **{group_name}**.",
+                    name=tr("Group", loc),
+                    value=tr("You've now also been added to **{group}**.", loc, group=group_name),
                     inline=False,
                 )
             elif group_status == "wom_managed":
                 wom_id = result.get("group_wom_id")
                 wom_url = f"https://wiseoldman.net/groups/{wom_id}"
                 embed.add_field(
-                    name=f"Not seeing your drops in {group_name}?",
-                    value=(
-                        f"**{group_name}** builds its member list from its "
-                        f"[Wise Old Man group]({wom_url}) — not from claiming. "
-                        f"Claiming links `{player_name}` to you and tracks it on the website; "
+                    name=tr("Not seeing your drops in {group}?", loc, group=group_name),
+                    value=tr(
+                        "**{group}** builds its member list from its "
+                        "[Wise Old Man group]({wom_url}) — not from claiming. "
+                        "Claiming links `{player}` to you and tracks it on the website; "
                         "posting in this server's channels needs the account on that roster.\n\n"
-                        f"Ask a clan leader to add `{player_name}` on "
-                        f"[wiseoldman.net]({wom_url}). The member list refreshes every "
+                        "Ask a clan leader to add `{player}` on "
+                        "[wiseoldman.net]({wom_url}). The member list refreshes every "
                         "12 hours (6 for subscribed groups), or straight away if a leader "
-                        "runs `/sync-wom` (once a day)."
+                        "runs `/sync-wom` (once a day).",
+                        loc, group=group_name, wom_url=wom_url, player=player_name,
                     ),
                     inline=False,
                 )
             elif group_status == "in_group" and is_real_group:
                 embed.add_field(
-                    name="Group",
-                    value=(
-                        f"You're already a member of **{group_name}**, so new drops "
+                    name=tr("Group", loc),
+                    value=tr(
+                        "You're already a member of **{group}**, so new drops "
                         "should post in this server. If they aren't, open a ticket "
-                        "in our Discord and we'll take a look."
+                        "in our Discord and we'll take a look.",
+                        loc, group=group_name,
                     ),
                     inline=False,
                 )
             embed.add_field(
-                name="Something not seem right?",
-                value="Please reach out in our discord server:\nhttps://discord.gg/droptracker",
+                name=tr("Something not seem right?", loc),
+                value=tr("Please reach out in our discord server:\nhttps://discord.gg/droptracker", loc),
                 inline=False,
             )
-            embed.set_footer(text="Powered by the DropTracker | https://www.droptracker.io/")
+            embed.set_footer(text=tr("Powered by the DropTracker | https://www.droptracker.io/", loc))
             await ctx.send(embed=embed, ephemeral=True)
         elif status == "claimed":
-            embed = Embed(title="Success!",
-                          description=f"Your in-game name has been successfully associated with your Discord account.\n" +
-                          "That's it!")
+            embed = Embed(title=tr("Success!", loc),
+                          description=tr("Your in-game name has been successfully associated with your Discord account.\n"
+                                         "That's it!", loc))
             if result.get("group_id") and result["group_id"] != 2:
-                embed.add_field(name="Group", value=f"You've been added to **{result.get('group_name')}**.", inline=False)
-            embed.add_field(name=f"What's next?",value=f"**Configure your account settings**\n" + 
-                            "You can visit [our website](https://www.droptracker.io/), and sign-in with your Discord account to access privacy and visibility settings for your characters.\n" + 
-			                f"**Do you have {app_emoji('construction')} 83 Construction?**\n" +
-                            "> You can visit your Adventure Log (Achievement Gallery room of your own POH) to load all of your existing personal bests into our database instantly.\n" + 
-			                "**Open your Collection Log**\n" + 
-			                f"> Upload all (un)locked Collection Log slots instantly--just open the interface with our plugin enabled, then visit [your profile]({player_url(result.get('player_id'))})!", inline=False)
+                embed.add_field(name=tr("Group", loc),
+                                value=tr("You've been added to **{group}**.", loc, group=result.get('group_name')),
+                                inline=False)
+            embed.add_field(name=tr("What's next?", loc), value=tr(
+                "**Configure your account settings**\n"
+                "You can visit [our website](https://www.droptracker.io/), and sign-in with your Discord account to access privacy and visibility settings for your characters.\n"
+                "**Do you have {emoji} 83 Construction?**\n"
+                "> You can visit your Adventure Log (Achievement Gallery room of your own POH) to load all of your existing personal bests into our database instantly.\n"
+                "**Open your Collection Log**\n"
+                "> Upload all (un)locked Collection Log slots instantly--just open the interface with our plugin enabled, then visit [your profile]({profile_url})!",
+                loc, emoji=app_emoji('construction'), profile_url=player_url(result.get('player_id')),
+            ), inline=False)
             embed.set_thumbnail(url="https://www.droptracker.io/img/droptracker-small.gif")
-            embed.set_footer(text="Powered by the DropTracker | https://www.droptracker.io/")
+            embed.set_footer(text=tr("Powered by the DropTracker | https://www.droptracker.io/", loc))
             await ctx.send(embed=embed, ephemeral=True)
         else:
-            await ctx.send(f"An error occurred claiming your account.\n" +
-                           "Try again later, or reach out in our Discord server",
+            await ctx.send(tr("An error occurred claiming your account.\n"
+                              "Try again later, or reach out in our Discord server", loc),
                            ephemeral=True)
 
     @slash_command(name="unclaim-rsn",
-                    description="Remove a RuneScape account name from your Discord account")
+                    description=ldesc("Remove a RuneScape account name from your Discord account"))
     @slash_option(name="rsn",
                   opt_type=OptionType.STRING,
-                  description="The in-game name of the account you want to unclaim",
+                  description=ldesc("The in-game name of the account you want to unclaim"),
                   required=True,
                   autocomplete=True)
     async def unclaim_rsn_command(self, ctx: SlashContext, rsn: str):
@@ -543,10 +619,11 @@ class UserCommands(Extension):
             rsn (str): The RuneScape username to unclaim
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
         user = session.query(User).filter_by(discord_id=str(ctx.user.id)).first()
 
         if not user:
-            return await ctx.send("You don't have any accounts associated with your Discord account.",
+            return await ctx.send(tr("You don't have any accounts associated with your Discord account.", loc),
                                   ephemeral=True)
 
         # Shared mutation logic (also behind the website unclaim endpoint).
@@ -555,29 +632,30 @@ class UserCommands(Extension):
 
         if status == "not_found":
             return await ctx.send(
-                f"`{rsn}` was not found in our database.",
+                tr("`{rsn}` was not found in our database.", loc, rsn=rsn),
                 ephemeral=True
             )
 
         if status == "not_yours":
             return await ctx.send(
-                f"`{result.get('player_name')}` is not currently claimed by your Discord account.",
+                tr("`{player}` is not currently claimed by your Discord account.", loc, player=result.get('player_name')),
                 ephemeral=True
             )
 
         if status != "unclaimed":
             return await ctx.send(
-                "An error occurred while unclaiming your account. Please try again later.",
+                tr("An error occurred while unclaiming your account. Please try again later.", loc),
                 ephemeral=True
             )
 
         embed = Embed(
-            title="Account unclaimed",
-            description=f"`{result.get('player_name')}` has been removed from your Discord account.\n"
-                        "You can re-claim it at any time using "
-                        f"</claim-rsn:{await get_command_id(self.bot, 'claim-rsn')}>."
+            title=tr("Account unclaimed", loc),
+            description=tr("`{player}` has been removed from your Discord account.\n"
+                           "You can re-claim it at any time using {command}.", loc,
+                           player=result.get('player_name'),
+                           command=f"</claim-rsn:{await get_command_id(self.bot, 'claim-rsn')}>")
         )
-        embed.set_footer(text="Powered by the DropTracker | https://www.droptracker.io/")
+        embed.set_footer(text=tr("Powered by the DropTracker | https://www.droptracker.io/", loc))
         await ctx.send(embed=embed, ephemeral=True)
 
     @unclaim_rsn_command.autocomplete("rsn")
@@ -601,7 +679,7 @@ class UserCommands(Extension):
 
     @slash_command(
         name="sync-wom",
-        description="Refresh this group's member list from WiseOldMan now (once every 24 hours)",
+        description=ldesc("Refresh this group's member list from WiseOldMan now (once every 24 hours)"),
     )
     async def sync_wom_cmd(self, ctx: SlashContext):
         """
@@ -613,24 +691,25 @@ class UserCommands(Extension):
         The response is deferred so the interaction won't time out during a long sync.
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
         if not ctx.guild_id:
             return await ctx.send(
-                "This command must be used inside your group's Discord server.",
+                tr("This command must be used inside your group's Discord server.", loc),
                 ephemeral=True,
             )
 
         guild = session.query(Guild).filter(Guild.guild_id == str(ctx.guild_id)).first()
         if not guild or not guild.group_id:
             return await ctx.send(
-                "This Discord server is not linked to a DropTracker group.",
+                tr("This Discord server is not linked to a DropTracker group.", loc),
                 ephemeral=True,
             )
 
         group = session.query(Group).filter(Group.group_id == guild.group_id).first()
         if not group or not group.wom_id:
             return await ctx.send(
-                "The linked group has no WOM ID configured.",
+                tr("The linked group has no WOM ID configured.", loc),
                 ephemeral=True,
             )
 
@@ -638,7 +717,7 @@ class UserCommands(Extension):
         user = session.query(User).filter(User.discord_id == str(ctx.author.id)).first()
         if not await is_admin(ctx) and not (user and is_user_authorized(user.user_id, group)):
             return await ctx.send(
-                "You are not authorized to request a WOM sync for this group.",
+                tr("You are not authorized to request a WOM sync for this group.", loc),
                 ephemeral=True,
             )
 
@@ -659,11 +738,12 @@ class UserCommands(Extension):
             minutes = max(1, rem // 60)
             time_str = f"{hours}h {minutes}m" if hours else f"{minutes}m"
             return Embed(
-                title="Manual refresh already used",
-                description=(
-                    f"**{group_name}** has used its manual refresh for today.\n"
-                    f"You can refresh again in **{time_str}**. The member list still "
-                    f"updates automatically in the meantime."
+                title=tr("Manual refresh already used", loc),
+                description=tr(
+                    "**{group}** has used its manual refresh for today.\n"
+                    "You can refresh again in **{time}**. The member list still "
+                    "updates automatically in the meantime.",
+                    loc, group=group_name, time=time_str,
                 ),
                 color=0xE67E22,
             )
@@ -675,17 +755,18 @@ class UserCommands(Extension):
         # One manual refresh a day, so make sure the admin means it.
         token = f"womsync:{ctx.id}"
         row = ActionRow(
-            Button(style=ButtonStyle.GREEN, label="Refresh now", custom_id=f"{token}:go"),
-            Button(style=ButtonStyle.GREY, label="Cancel", custom_id=f"{token}:cancel"),
+            Button(style=ButtonStyle.GREEN, label=tr("Refresh now", loc), custom_id=f"{token}:go"),
+            Button(style=ButtonStyle.GREY, label=tr("Cancel", loc), custom_id=f"{token}:cancel"),
         )
         prompt = await ctx.send(
             embed=Embed(
-                title="Refresh members from WiseOldMan?",
-                description=(
-                    f"**{group_name}**'s member list updates automatically (every 12 hours, "
-                    f"or every 6 for subscribed groups).\n\n"
-                    f"You can request an instant refresh **once every 24 hours**. "
-                    f"Use it now?"
+                title=tr("Refresh members from WiseOldMan?", loc),
+                description=tr(
+                    "**{group}**'s member list updates automatically (every 12 hours, "
+                    "or every 6 for subscribed groups).\n\n"
+                    "You can request an instant refresh **once every 24 hours**. "
+                    "Use it now?",
+                    loc, group=group_name,
                 ),
                 color=0x3498DB,
             ),
@@ -696,16 +777,16 @@ class UserCommands(Extension):
             pressed = await self.bot.wait_for_component(messages=prompt, components=row, timeout=60)
         except asyncio.TimeoutError:
             return await ctx.edit(
-                prompt, content="No refresh was run, and your daily refresh is still available.",
+                prompt, content=tr("No refresh was run, and your daily refresh is still available.", loc),
                 embeds=[], components=[],
             )
         btn_ctx = pressed.ctx
         if btn_ctx.custom_id.endswith(":cancel"):
             return await btn_ctx.edit_origin(
-                content="Cancelled. Your daily refresh is still available.", embeds=[], components=[],
+                content=tr("Cancelled. Your daily refresh is still available.", loc), embeds=[], components=[],
             )
         await btn_ctx.edit_origin(
-            content="Refreshing from WiseOldMan…", embeds=[], components=[],
+            content=tr("Refreshing from WiseOldMan…", loc), embeds=[], components=[],
         )
 
         try:
@@ -715,8 +796,8 @@ class UserCommands(Extension):
         except Exception as e:
             print(f"WOM sync failed for WOM group {wom_group_id}: {e}")
             return await ctx.send(
-                "WOM sync failed — please try again in a few minutes. "
-                "Your daily refresh has not been used.",
+                tr("WOM sync failed — please try again in a few minutes. "
+                   "Your daily refresh has not been used.", loc),
                 ephemeral=True,
             )
 
@@ -729,46 +810,48 @@ class UserCommands(Extension):
 
         def _player_list(names, max_shown=15):
             if not names:
-                return "None"
+                return tr("None", loc)
             shown = names[:max_shown]
             extra = len(names) - max_shown
             text = ", ".join(f"`{n}`" for n in shown)
             if extra > 0:
-                text += f" *(+{extra} more)*"
+                text += " " + tr("*(+{count} more)*", loc, count=extra)
             return text
 
         embed = Embed(
-            title="WOM Sync Complete",
-            description=f"Membership sync with WiseOldMan finished for **{result['group_name']}**.",
+            title=tr("WOM Sync Complete", loc),
+            description=tr("Membership sync with WiseOldMan finished for **{group}**.", loc,
+                           group=result['group_name']),
             color=0x2ECC71,
         )
-        embed.add_field(name="Total Members", value=str(result["total_members"]), inline=True)
-        embed.add_field(name="Added", value=str(len(added)), inline=True)
-        embed.add_field(name="Removed", value=str(len(removed)), inline=True)
+        embed.add_field(name=tr("Total Members", loc), value=str(result["total_members"]), inline=True)
+        embed.add_field(name=tr("Added", loc), value=str(len(added)), inline=True)
+        embed.add_field(name=tr("Removed", loc), value=str(len(removed)), inline=True)
 
         if added:
-            embed.add_field(name="New Members", value=_player_list(added), inline=False)
+            embed.add_field(name=tr("New Members", loc), value=_player_list(added), inline=False)
         if removed:
-            embed.add_field(name="Removed Members", value=_player_list(removed), inline=False)
+            embed.add_field(name=tr("Removed Members", loc), value=_player_list(removed), inline=False)
 
         if result["skipped_removals"]:
             embed.add_field(
-                name="Warning: Removal Pass Skipped",
-                value=(
+                name=tr("Warning: Removal Pass Skipped", loc),
+                value=tr(
                     "WOM returned an incomplete member list — no members were removed "
-                    "this cycle to prevent incorrectly evicting valid members."
+                    "this cycle to prevent incorrectly evicting valid members.", loc,
                 ),
                 inline=False,
             )
 
         embed.set_footer(
-            text=f"WOM ID: {result['wom_id']} • Duration: {result['duration_seconds']:.1f}s"
+            text=tr("WOM ID: {wom_id} • Duration: {seconds}s", loc, wom_id=result['wom_id'],
+                    seconds=f"{result['duration_seconds']:.1f}")
         )
         await ctx.send(embed=embed, ephemeral=True)
     @slash_command(name="clan-log",
-                   description="See which boss uniques your clan has obtained, and what's still missing")
+                   description=ldesc("See which boss uniques your clan has obtained, and what's still missing"))
     @slash_option(name="period",
-                  description="all, a year like 2026, or a month like 2026-08 (default: your clan's setting)",
+                  description=ldesc("all, a year like 2026, or a month like 2026-08 (default: your clan's setting)"),
                   required=False,
                   opt_type=OptionType.STRING)
     async def clan_log_cmd(self, ctx: SlashContext, period: str = ""):
@@ -781,6 +864,7 @@ class UserCommands(Extension):
         best — never a recompute.
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
         from interactions import ActionRow, Button, ButtonStyle
         from services.clan_log import is_valid_period
@@ -791,15 +875,15 @@ class UserCommands(Extension):
         period = (period or "").strip()
         if period and not is_valid_period(period):
             return await ctx.send(
-                "That period doesn't look right — use `all`, a year like `2026`, "
-                "or a month like `2026-08`.",
+                tr("That period doesn't look right — use `all`, a year like `2026`, "
+                   "or a month like `2026-08`.", loc),
                 ephemeral=True,
             )
 
         group = self._get_group_for_guild(ctx.guild_id)
         if not group:
             return await ctx.send(
-                "This Discord server isn't linked to a DropTracker clan yet.",
+                tr("This Discord server isn't linked to a DropTracker clan yet.", loc),
                 ephemeral=True,
             )
 
@@ -811,17 +895,20 @@ class UserCommands(Extension):
         # Rendering the card is a headless screenshot; Discord's 3s window is
         # not enough on a cold cache.
         await ctx.defer()
+        # Past the (public) defer, everything lands in the channel.
+        public_loc = group_locale(session, group.group_id)
 
-        text, file, _state_hash = await build_card_payload(session, group.group_id, period)
+        text, file, _state_hash = await build_card_payload(session, group.group_id, period,
+                                                             loc=public_loc)
         if text is None:
             return await ctx.send(
-                "This clan doesn't have a Clan Log yet — it's built the first time "
-                "we sweep your drops. Ask an admin to enable it, or check back shortly.",
+                tr("This clan doesn't have a Clan Log yet — it's built the first time "
+                   "we sweep your drops. Ask an admin to enable it, or check back shortly.", public_loc),
                 ephemeral=True,
             )
 
         components = ActionRow(
-            Button(label="Open the full board", style=ButtonStyle.URL,
+            Button(label=tr("Open the full board", public_loc), style=ButtonStyle.URL,
                    url=board_url(group.group_id, period))
         )
         if file is not None:
@@ -829,9 +916,9 @@ class UserCommands(Extension):
         return await ctx.send(content=text, components=components)
 
     @slash_command(name="clan-stats",
-                   description="Your clan's stats and standout members for a month, a year or all time")
+                   description=ldesc("Your clan's stats and standout members for a month, a year or all time"))
     @slash_option(name="period",
-                  description="a month like 2026-10, a year like 2026, or all (default: this month)",
+                  description=ldesc("a month like 2026-10, a year like 2026, or all (default: this month)"),
                   required=False,
                   opt_type=OptionType.STRING)
     async def clan_stats_cmd(self, ctx: SlashContext, period: str = ""):
@@ -843,6 +930,7 @@ class UserCommands(Extension):
         few seconds, hence the defer.
         """
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
         from interactions import ActionRow, Button, ButtonStyle
         from services.group_stats import get_group_stats, parse_period
@@ -852,23 +940,24 @@ class UserCommands(Extension):
         window = parse_period(period or None)
         if window is None:
             return await ctx.send(
-                "That period doesn't look right. Use a month like `2026-10`, "
-                "a year like `2026`, or `all`.",
+                tr("That period doesn't look right. Use a month like `2026-10`, "
+                   "a year like `2026`, or `all`.", loc),
                 ephemeral=True,
             )
 
         group = self._get_group_for_guild(ctx.guild_id)
         if not group:
             return await ctx.send(
-                "This Discord server isn't linked to a DropTracker clan yet.",
+                tr("This Discord server isn't linked to a DropTracker clan yet.", loc),
                 ephemeral=True,
             )
 
         await ctx.defer()
+        public_loc = group_locale(session, group.group_id)
         payload = await get_group_stats(group.group_id, window.period)
-        card = build_embed(payload) if payload else None
+        card = build_embed(payload, public_loc) if payload else None
         if card is None:
-            return await ctx.send("No stats for that period yet.", ephemeral=True)
+            return await ctx.send(tr("No stats for that period yet.", public_loc), ephemeral=True)
 
         embed = Embed(title=card["title"], url=card["url"],
                       description=card["description"], color=card["color"])
@@ -876,7 +965,7 @@ class UserCommands(Extension):
             embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
         embed.set_footer(text=card["footer"]["text"])
         components = ActionRow(
-            Button(label="Open the full breakdown", style=ButtonStyle.URL,
+            Button(label=tr("Open the full breakdown", public_loc), style=ButtonStyle.URL,
                    url=stats_url(group.group_id, window.period))
         )
         return await ctx.send(embed=embed, components=components)

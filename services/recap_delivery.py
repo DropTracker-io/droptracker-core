@@ -44,6 +44,7 @@ from typing import Iterable, Optional
 from sqlalchemy import bindparam, text
 
 from db.app_logger import AppLogger
+from utils.i18n import group_locale, msg, tr, tr_plural, user_locale
 from db.models.recap import (
     DELIVERY_CHANNEL,
     DELIVERY_DM,
@@ -147,7 +148,7 @@ OPT_OUT_ID = "recap_optin:off"
 # the picker can say which account the default resolved to this month.
 ACCOUNT_PICK_PREFIX = "recap_accounts:pick:"
 ACCOUNT_SET_ID = "recap_accounts:set"
-CHOOSE_ACCOUNTS_LABEL = "Choose accounts"
+CHOOSE_ACCOUNTS_LABEL = msg("Choose accounts")
 
 # Values in the account picker that are not player ids: the two automatic
 # choices, offered ahead of the named accounts.
@@ -338,7 +339,7 @@ def format_account_preference(mode: str, ids: Iterable[int] = ()) -> str:
 
 
 def account_picker_options(
-    players: Iterable[tuple[int, str, bool]], preference: Optional[str]
+    players: Iterable[tuple[int, str, bool]], preference: Optional[str], loc: str = "en"
 ) -> list[dict]:
     """Options for the "Choose accounts" select, with the current choice ticked.
 
@@ -353,15 +354,15 @@ def account_picker_options(
     mode, ids = parse_account_preference(preference)
     out = [
         {
-            "label": "Whichever account had the biggest month",
+            "label": tr("Whichever account had the biggest month", loc),
             "value": PICK_BEST,
-            "description": "The default — one card, for your busiest account",
+            "description": tr("The default — one card, for your busiest account", loc),
             "default": mode == MODE_BEST,
         },
         {
-            "label": "Every account I play",
+            "label": tr("Every account I play", loc),
             "value": PICK_ALL,
-            "description": "One card per account that tracked something",
+            "description": tr("One card per account that tracked something", loc),
             "default": mode == MODE_ALL,
         },
     ]
@@ -369,10 +370,10 @@ def account_picker_options(
     for player_id, name, hidden in list(players)[:MAX_PICKER_ACCOUNTS]:
         out.append(
             {
-                "label": (name or f"Player {player_id}")[:100],
+                "label": (name or tr("Player {id}", loc, id=player_id))[:100],
                 "value": str(int(player_id)),
                 "description": (
-                    "Hidden — no recap goes out for a hidden account" if hidden else None
+                    tr("Hidden — no recap goes out for a hidden account", loc) if hidden else None
                 ),
                 "default": int(player_id) in chosen,
             }
@@ -409,24 +410,26 @@ def preference_from_selection(
     raise ValueError("selection names no account of yours")
 
 
-def _join_names(names: list[str]) -> str:
+def _join_names(names: list[str], loc: str = "en") -> str:
     if len(names) <= 1:
         return "".join(names)
-    return ", ".join(names[:-1]) + " and " + names[-1]
+    return tr("{first} and {last}", loc, first=", ".join(names[:-1]), last=names[-1])
 
 
 def preference_phrase(
-    preference: Optional[str], players: Iterable[tuple[int, str, bool]]
+    preference: Optional[str], players: Iterable[tuple[int, str, bool]], loc: str = "en"
 ) -> str:
     """How a message names the choice: "whichever account had the biggest
     month", "every account you play", or the accounts by name."""
     mode, ids = parse_account_preference(preference)
     if mode == MODE_ALL:
-        return "every account you play"
+        return tr("every account you play", loc)
     if mode == MODE_SOME:
         names = {int(pid): name for pid, name, _hidden in players}
-        return _join_names([f"**{names.get(pid) or f'account #{pid}'}**" for pid in ids])
-    return "whichever account had the biggest month"
+        return _join_names(
+            [f"**{names.get(pid) or tr('account #{id}', loc, id=pid)}**" for pid in ids], loc
+        )
+    return tr("whichever account had the biggest month", loc)
 
 
 def preference_summary(
@@ -434,6 +437,7 @@ def preference_summary(
     players: Iterable[tuple[int, str, bool]],
     *,
     opted_in: bool,
+    loc: str = "en",
 ) -> str:
     """The message confirming what the recap DMs will cover from now on.
 
@@ -442,35 +446,37 @@ def preference_summary(
     """
     players = list(players)
     if not opted_in:
-        return (
-            "🔕 **Monthly recap DMs are off**\n"
+        return "🔕 " + tr(
+            "**Monthly recap DMs are off**\n"
             "You didn't pick any accounts, so we'll stop sending these. Your recaps "
             "are still on your profile any time, and you can turn them back on with "
-            f"**{CHOOSE_ACCOUNTS_LABEL}** on any recap or in your settings on DropTracker.io."
+            "**{label}** on any recap or in your settings on DropTracker.io.",
+            loc, label=tr(CHOOSE_ACCOUNTS_LABEL, loc),
         )
     mode, ids = parse_account_preference(preference)
-    phrase = preference_phrase(preference, players)
+    phrase = preference_phrase(preference, players, loc)
     if mode == MODE_ALL:
-        body = f"You'll get a recap for {phrase} — one card each, on the 1st of every month."
+        body = tr("You'll get a recap for {phrase} — one card each, on the 1st of every month.", loc, phrase=phrase)
     elif mode == MODE_SOME:
-        body = f"You'll get a recap for {phrase} on the 1st of every month."
+        body = tr("You'll get a recap for {phrase} on the 1st of every month.", loc, phrase=phrase)
     else:
-        body = f"You'll get one recap on the 1st of every month, for {phrase}."
-    lines = ["✅ **Recap preferences updated**", body]
+        body = tr("You'll get one recap on the 1st of every month, for {phrase}.", loc, phrase=phrase)
+    lines = ["✅ " + tr("**Recap preferences updated**", loc), body]
     hidden = [name for pid, name, is_hidden in players if is_hidden and pid in set(ids)]
     if hidden:
         # The same warning the settings page shows: a hidden account is
         # excluded upstream, so naming one is a silent "send me nothing".
-        lines.append(
-            f"-# ⚠️ {_join_names([f'**{n}**' for n in hidden])} "
-            f"{'is' if len(hidden) == 1 else 'are'} hidden, so no recap goes out for "
-            f"{'it' if len(hidden) == 1 else 'them'} until you unhide "
-            f"{'it' if len(hidden) == 1 else 'them'}."
-        )
-    lines.append(
-        f"-# Change this any time with **{CHOOSE_ACCOUNTS_LABEL}** on a recap, "
-        "or in your settings on DropTracker.io."
-    )
+        lines.append("-# ⚠️ " + tr_plural(
+            len(hidden),
+            "{names} is hidden, so no recap goes out for it until you unhide it.",
+            "{names} are hidden, so no recap goes out for them until you unhide them.",
+            loc, names=_join_names([f'**{n}**' for n in hidden], loc),
+        ))
+    lines.append("-# " + tr(
+        "Change this any time with **{label}** on a recap, "
+        "or in your settings on DropTracker.io.",
+        loc, label=tr(CHOOSE_ACCOUNTS_LABEL, loc),
+    ))
     return "\n".join(lines)
 
 
@@ -1192,19 +1198,19 @@ _GOLD = 0xC8A24C
 _SITE = "https://www.droptracker.io"
 
 _MONTHS = [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
+    msg("January"), msg("February"), msg("March"), msg("April"), msg("May"), msg("June"),
+    msg("July"), msg("August"), msg("September"), msg("October"), msg("November"), msg("December"),
 ]
 
 
-def format_period(period: str) -> str:
+def format_period(period: str, loc: str = "en") -> str:
     if len(period) == 4:
         return period
     year, month = period[:4], int(period[5:7])
-    return f"{_MONTHS[month - 1]} {year}"
+    return f"{tr(_MONTHS[month - 1], loc)} {year}"
 
 
-def month_phrase(period: str, this_year: Optional[int] = None) -> str:
+def month_phrase(period: str, this_year: Optional[int] = None, loc: str = "en") -> str:
     """How a message refers to the period in a sentence.
 
     "the month of July" reads better than "the month of July 2026" for the card
@@ -1215,7 +1221,7 @@ def month_phrase(period: str, this_year: Optional[int] = None) -> str:
     if len(period) == 4:
         return period
     year, month = int(period[:4]), int(period[5:7])
-    name = _MONTHS[month - 1]
+    name = tr(_MONTHS[month - 1], loc)
     this_year = this_year if this_year is not None else datetime.now(timezone.utc).year
     return name if year == this_year else f"{name} {year}"
 
@@ -1237,7 +1243,7 @@ def group_recap_url(group_id: int, period: str) -> str:
     return f"{_SITE}/groups/{group_id}/recap/{period}"
 
 
-def _summary_line(payload: dict) -> str:
+def _summary_line(payload: dict, loc: str = "en") -> str:
     """One line of numbers under the title.
 
     Kept to what the payload can always answer — the image carries the detail,
@@ -1249,25 +1255,27 @@ def _summary_line(payload: dict) -> str:
     bits = []
     loot = totals.get("loot") or totals.get("loot_rollup") or 0
     if loot:
-        bits.append(f"**{_gp(loot)}** looted")
+        bits.append(tr("**{gp}** looted", loc, gp=_gp(loot)))
     if totals.get("drops"):
-        bits.append(f"{int(totals['drops']):,} drops")
+        bits.append(tr("{count} drops", loc, count=f"{int(totals['drops']):,}"))
     if totals.get("ehb"):
         bits.append(f"{float(totals['ehb']):,.1f} EHB")
     if rank.get("position") and rank.get("of"):
-        bits.append(f"ranked {int(rank['position']):,} of {int(rank['of']):,}")
+        bits.append(tr("ranked {position} of {total}", loc,
+                       position=f"{int(rank['position']):,}", total=f"{int(rank['of']):,}"))
     return " · ".join(bits)
 
 
-def account_picker_button(player_id: int) -> dict:
+def account_picker_button(player_id: int, loc: str = "en") -> dict:
     """The button that opens the account picker (services/recap_buttons.py)."""
     return {
-        "type": 2, "style": 2, "label": CHOOSE_ACCOUNTS_LABEL,
+        "type": 2, "style": 2, "label": tr(CHOOSE_ACCOUNTS_LABEL, loc),
         "custom_id": f"{ACCOUNT_PICK_PREFIX}{int(player_id)}",
     }
 
 
-def build_dm_message(target: UserTarget, payload: dict, image_url: Optional[str]) -> dict:
+def build_dm_message(target: UserTarget, payload: dict, image_url: Optional[str],
+                     loc: str = "en") -> dict:
     """The player's own card, plus the buttons that decide whether they get
     another one — and for which accounts.
 
@@ -1279,12 +1287,12 @@ def build_dm_message(target: UserTarget, payload: dict, image_url: Optional[str]
     """
     url = player_recap_url(target.player_id, target.period)
     embed = {
-        "title": f"{target.player_name} — {format_period(target.period)}",
+        "title": f"{target.player_name} — {format_period(target.period, loc)}",
         "url": url,
         "color": _GOLD,
         "footer": {"text": "DropTracker.io"},
     }
-    summary = _summary_line(payload)
+    summary = _summary_line(payload, loc)
     if summary:
         embed["description"] = summary
     if image_url:
@@ -1293,15 +1301,17 @@ def build_dm_message(target: UserTarget, payload: dict, image_url: Optional[str]
     # Addressed to the person, not announced at them: their name, their account,
     # the month by name. `-#` is Discord's subtext, which is where the
     # housekeeping belongs — the card is the message, the opt-in is a footnote.
-    greeting = (
-        f"Hey, <@{target.discord_id}>!\n"
-        f"We recapped everything you tracked for the month of "
-        f"**{month_phrase(target.period)}** on **{target.player_name}**!"
+    greeting = tr(
+        "Hey, {mention}!\n"
+        "We recapped everything you tracked for the month of "
+        "**{month}** on **{player}**!",
+        loc, mention=f"<@{target.discord_id}>", month=month_phrase(target.period, loc=loc),
+        player=target.player_name,
     )
 
     if target.opted_in:
         buttons = [
-            {"type": 2, "style": 2, "label": "Stop sending these", "custom_id": OPT_OUT_ID},
+            {"type": 2, "style": 2, "label": tr("Stop sending these", loc), "custom_id": OPT_OUT_ID},
         ]
         # No footnote on a card they asked for: the only thing left to say is how
         # to stop, and the button already says it. The one exception is the
@@ -1309,45 +1319,48 @@ def build_dm_message(target: UserTarget, payload: dict, image_url: Optional[str]
         # are three, and where the choice that caused them lives.
         content = greeting
         if target.card_total > 1:
-            content += (
-                f"\n-# Account {target.card_index} of {target.card_total} — you asked "
+            content += "\n-# " + tr(
+                "Account {index} of {total} — you asked "
                 "for recaps on more than one account. Change which with "
-                f"**{CHOOSE_ACCOUNTS_LABEL}** below."
+                "**{label}** below.",
+                loc, index=target.card_index, total=target.card_total,
+                label=tr(CHOOSE_ACCOUNTS_LABEL, loc),
             )
     else:
         buttons = [
-            {"type": 2, "style": 1, "label": "Keep sending these", "custom_id": OPT_IN_ID},
-            {"type": 2, "style": 2, "label": "No thanks", "custom_id": OPT_OUT_ID},
+            {"type": 2, "style": 1, "label": tr("Keep sending these", loc), "custom_id": OPT_IN_ID},
+            {"type": 2, "style": 2, "label": tr("No thanks", loc), "custom_id": OPT_OUT_ID},
         ]
-        content = (
-            f"{greeting}\n"
-            "-# P.S. **If you'd like to keep receiving these each month**, press the "
+        content = f"{greeting}\n-# " + tr(
+            "P.S. **If you'd like to keep receiving these each month**, press the "
             "button below — otherwise we'll only send this one, and you can view them "
             "yourself on your profile from here on out! Got more than one account? "
-            f"**{CHOOSE_ACCOUNTS_LABEL}** picks which of them get a recap."
+            "**{label}** picks which of them get a recap.",
+            loc, label=tr(CHOOSE_ACCOUNTS_LABEL, loc),
         )
-    buttons.append(account_picker_button(target.player_id))
-    buttons.append({"type": 2, "style": 5, "label": "View on the site", "url": url})
+    buttons.append(account_picker_button(target.player_id, loc))
+    buttons.append({"type": 2, "style": 5, "label": tr("View on the site", loc), "url": url})
 
     return {"content": content, "embeds": [embed], "components": [{"type": 1, "components": buttons}]}
 
 
-def build_channel_message(target: GroupTarget, payload: dict, image_url: Optional[str]) -> dict:
+def build_channel_message(target: GroupTarget, payload: dict, image_url: Optional[str],
+                          loc: str = "en") -> dict:
     """The clan's card. No opt-in buttons: a channel post is not one person's to
     decide, so the switch lives in group settings where an admin can reach it."""
     url = group_recap_url(target.group_id, target.period)
     embed = {
-        "title": f"{target.name} — {format_period(target.period)}",
+        "title": f"{target.name} — {format_period(target.period, loc)}",
         "url": url,
         "color": _GOLD,
         # Says what the default actually is: one card, unless a clan asks for
         # more. "Manage recaps" implied they were already subscribed.
         "footer": {
-            "text": "DropTracker.io · configure receiving recaps every month "
-                    "in your group settings"
+            "text": "DropTracker.io · " + tr(
+                "configure receiving recaps every month in your group settings", loc)
         },
     }
-    summary = _summary_line(payload)
+    summary = _summary_line(payload, loc)
     if summary:
         embed["description"] = summary
     if image_url:
@@ -1356,7 +1369,8 @@ def build_channel_message(target: GroupTarget, payload: dict, image_url: Optiona
         # A heading and nothing else. The card carries the story, and a channel
         # that already sees every drop doesn't need it narrated — the one line of
         # housekeeping (where to configure this) stays in the embed footer.
-        "content": f"# {target.name} — {month_phrase(target.period)} in review",
+        "content": "# " + tr("{group} — {month} in review", loc, group=target.name,
+                             month=month_phrase(target.period, loc=loc)),
         "embeds": [embed],
         "components": [
             {"type": 1, "components": [
@@ -1364,10 +1378,10 @@ def build_channel_message(target: GroupTarget, payload: dict, image_url: Optiona
                 # for the top five, and a channel doesn't need everyone's answer
                 # posted in it. Handled by services/recap_buttons.py.
                 {
-                    "type": 2, "style": 2, "label": "Monthly leaderboard",
+                    "type": 2, "style": 2, "label": tr("Monthly leaderboard", loc),
                     "custom_id": f"recap_lb:{target.group_id}:{target.period}",
                 },
-                {"type": 2, "style": 5, "label": "View on the site", "url": url},
+                {"type": 2, "style": 5, "label": tr("View on the site", loc), "url": url},
             ]}
         ],
     }
@@ -1548,10 +1562,17 @@ async def deliver_one(
     kind = DELIVERY_CHANNEL if is_group else DELIVERY_DM
     user_id = None if is_group else target.user_id
 
+    # A clan post is read by the whole server (group language); a DM by one
+    # person (their own language).
+    try:
+        loc = (group_locale(session, target.group_id) if is_group
+               else user_locale(session, user_id=target.user_id))
+    except Exception:
+        loc = "en"
     message = (
-        build_channel_message(target, payload, image_url)
+        build_channel_message(target, payload, image_url, loc)
         if is_group
-        else build_dm_message(target, payload, image_url)
+        else build_dm_message(target, payload, image_url, loc)
     )
     if test_discord_id:
         message = with_test_banner(message, _describe(target))
@@ -1911,30 +1932,33 @@ def collect_review_targets(
 
 
 def build_review_message(group_id: int, group_name: str, period: str, mode: str,
-                         payload: dict, post_at: Optional[datetime]) -> dict:
-    """The DM an admin gets when their clan's card is ready."""
+                         payload: dict, post_at: Optional[datetime], loc: str = "en") -> dict:
+    """The DM an admin gets when their clan's card is ready (in that admin's language)."""
     when = (
-        f"<t:{int(post_at.timestamp())}:F>" if post_at is not None else "the scheduled time"
+        f"<t:{int(post_at.timestamp())}:F>" if post_at is not None
+        else tr("the scheduled time", loc)
     )
     if mode == REVIEW_APPROVE:
-        status = (
+        status = tr(
             "It will **not** be posted until an admin approves it. "
-            "Once approved it goes out at " + when + ", or within 15 minutes if that has passed."
+            "Once approved it goes out at {when}, or within 15 minutes if that has passed.",
+            loc, when=when,
         )
     else:
-        status = f"It will be posted at {when}. You can still change it until then."
+        status = tr("It will be posted at {when}. You can still change it until then.", loc, when=when)
     lines = [
-        f"The **{month_phrase(period)}** recap for **{group_name}** is ready.",
-        _summary_line(payload),
+        tr("The **{month}** recap for **{group}** is ready.", loc,
+           month=month_phrase(period, loc=loc), group=group_name),
+        _summary_line(payload, loc),
         "",
-        "Choose what it shows, reorder it, add a message from the clan, "
-        "or hide members from the rankings.",
+        tr("Choose what it shows, reorder it, add a message from the clan, "
+           "or hide members from the rankings.", loc),
         "",
         status,
     ]
     return {
         "embeds": [{
-            "title": f"{group_name}: your recap is ready to review",
+            "title": tr("{group}: your recap is ready to review", loc, group=group_name),
             "url": group_design_url(group_id, period),
             "description": "\n".join(line for line in lines if line is not None),
             "color": _GOLD,
@@ -1942,9 +1966,9 @@ def build_review_message(group_id: int, group_name: str, period: str, mode: str,
         "components": [{
             "type": 1,
             "components": [
-                {"type": 2, "style": 5, "label": "Review and customize",
+                {"type": 2, "style": 5, "label": tr("Review and customize", loc),
                  "url": group_design_url(group_id, period)},
-                {"type": 2, "style": 5, "label": "View the card",
+                {"type": 2, "style": 5, "label": tr("View the card", loc),
                  "url": group_recap_url(group_id, period)},
             ],
         }],
@@ -1993,8 +2017,17 @@ async def send_review_notices(
                 post_at = due_at_utc(period, cfg.get((gid, CFG_TIMEZONE)), hour)
             except Exception:
                 post_at = None
-            message = build_review_message(gid, name, period, mode, payload, post_at)
+            by_locale: dict = {}
             for user_id, discord_id in admins:
+                # A DM to one admin: in that admin's language.
+                try:
+                    admin_loc = user_locale(session, user_id=user_id)
+                except Exception:
+                    admin_loc = "en"
+                if admin_loc not in by_locale:
+                    by_locale[admin_loc] = build_review_message(
+                        gid, name, period, mode, payload, post_at, admin_loc)
+                message = by_locale[admin_loc]
                 to = test_discord_id or discord_id
                 msg = with_test_banner(message, f"review for {name} -> user {user_id}") \
                     if test_discord_id else message

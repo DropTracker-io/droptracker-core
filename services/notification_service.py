@@ -50,6 +50,7 @@ from utils.wiseoldman import fetch_group_members
 from services.redis_updates import get_player_list_loot_sum, loot_tracker
 from services import event_alerts
 from services import notification_text
+from utils.i18n import msg, normalize_locale, tr, group_locale, user_locale
 from db.models.video_upload import VideoUpload
 from utils.video_storage import (
     VIDEO_LOCAL_DELETE_AFTER_NOTIFY,
@@ -114,6 +115,12 @@ SUBMISSION_DM_TYPES = frozenset({
 # Which message gets posted, and how it renders — pings stripped again at send
 # time so a legacy or hand-edited row can never ping — is db/member_messages.py.
 DEATH_MESSAGE_MAX_ENTRY_LENGTH = 200
+
+# {month_name} in drop embeds, in the group's language.
+MONTH_NAMES = (
+    msg("January"), msg("February"), msg("March"), msg("April"), msg("May"), msg("June"),
+    msg("July"), msg("August"), msg("September"), msg("October"), msg("November"), msg("December"),
+)
 
 
 def parse_death_variants(raw: str | None) -> list[str]:
@@ -451,7 +458,8 @@ class NotificationService:
             return "", "", False
 
     def _custom_line_values(self, db_session, message_type, group_id, player_id,
-                            values: dict, line_values: dict, formatted_name, video_url):
+                            values: dict, line_values: dict, formatted_name, video_url,
+                            loc="en"):
         """Pick this notification's custom message and publish it as a token.
 
         ``line_values`` are the member-facing placeholders (db.member_messages)
@@ -471,7 +479,7 @@ class NotificationService:
             db_session, message_type, group_id, player_id, replacements, content_replacements
         )
         values["{" + message_type + "_message}"] = embed_line or notification_text.plain_content(
-            message_type, values, f"**{values.get('{player_name}') or ''}**"
+            message_type, values, f"**{values.get('{player_name}') or ''}**", loc
         ) or ""
         return embed_line, content_line, as_embed
 
@@ -531,11 +539,12 @@ class NotificationService:
         except Exception:
             return ""
 
-    def _build_default_quest_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "") -> interactions.Embed:
+    def _build_default_quest_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "",
+                                 loc: str = "en") -> interactions.Embed:
         """
         Build a default quest embed when no DB-backed template exists.
         """
-        quest_name = str(data.get("quest_name") or "Unknown quest")
+        quest_name = str(data.get("quest_name") or tr("Unknown quest", loc))
         quests_completed = self._coerce_int(data.get("quests_completed"))
         total_quests = self._coerce_int(data.get("total_quests"))
         completion_percentage = str(data.get("completion_percentage") or "N/A")
@@ -545,22 +554,23 @@ class NotificationService:
         submitted_at = self._coerce_int(data.get("timestamp"))
 
         embed = interactions.Embed(
-            title="Quest Completed",
-            description=f"{player_link(player_name, player_id)} completed **{quest_name}**.",
+            title=tr("Quest Completed", loc),
+            description=tr("{player} completed **{quest}**.", loc,
+                           player=player_link(player_name, player_id), quest=quest_name),
             color="#5A8DEE",
         )
         embed.add_field(
-            name="Quest Progress",
+            name=tr("Quest Progress", loc),
             value=f"`{quests_completed if quests_completed is not None else '?'}`/`{total_quests if total_quests is not None else '?'}` ({completion_percentage})",
             inline=True,
         )
         embed.add_field(
-            name="Quest Points",
+            name=tr("Quest Points", loc),
             value=f"`{quest_points if quest_points is not None else '?'}`/`{total_quest_points if total_quest_points is not None else '?'}` ({qp_percentage})",
             inline=True,
         )
         if video_url:
-            embed.add_field(name="Video", value=f"[Watch clip]({video_url})", inline=False)
+            embed.add_field(name=tr("Video", loc), value=tr("[Watch clip]({url})", loc, url=video_url), inline=False)
         embed.set_footer(global_footer)
         return embed
 
@@ -575,7 +585,8 @@ class NotificationService:
         coerced = NotificationService._coerce_int(value)
         return format_number(coerced) if coerced is not None else ""
 
-    def _build_default_death_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "") -> interactions.Embed:
+    def _build_default_death_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "",
+                                 loc: str = "en") -> interactions.Embed:
         """
         Build a default death embed when no DB-backed template exists.
         """
@@ -585,107 +596,119 @@ class NotificationService:
         value_lost = self._death_value_text(data.get("value_lost"))
 
         embed = interactions.Embed(
-            title="Player Death",
-            description=f"{player_link(player_name, player_id)} has died.",
+            title=tr("Player Death", loc),
+            description=tr("{player} has died.", loc, player=player_link(player_name, player_id)),
             color="#B23B3B",
         )
         if source:
-            embed.add_field(name="Killed By", value=source, inline=True)
+            embed.add_field(name=tr("Killed By", loc), value=source, inline=True)
         if location:
-            embed.add_field(name="Location", value=location, inline=True)
+            embed.add_field(name=tr("Location", loc), value=location, inline=True)
         elif region_id is not None:
-            embed.add_field(name="Region", value=f"`{region_id}`", inline=True)
+            embed.add_field(name=tr("Region", loc), value=f"`{region_id}`", inline=True)
         if value_lost:
             # Only shown when the client actually sent a value; see
             # _death_value_text for why a missing one is not rendered as 0.
-            embed.add_field(name="Value Lost", value=f"`{value_lost}`", inline=True)
+            embed.add_field(name=tr("Value Lost", loc), value=f"`{value_lost}`", inline=True)
         if video_url:
-            embed.add_field(name="Video", value=f"[Watch clip]({video_url})", inline=False)
+            embed.add_field(name=tr("Video", loc), value=tr("[Watch clip]({url})", loc, url=video_url), inline=False)
         embed.set_footer(global_footer)
         return embed
 
     @staticmethod
-    def _ordinal(value: int) -> str:
-        """1 -> '1st', 2 -> '2nd', 1000 -> '1,000th' — for KC milestones."""
+    def _ordinal(value: int, loc: str = "en") -> str:
+        """1 -> '1st', 2 -> '2nd', 1000 -> '1,000th' — for KC milestones.
+
+        Dutch writes every ordinal with an "e": '1e', '1,000e'.
+        """
+        if normalize_locale(loc) == "nl":
+            return f"{value:,}e"
         if 10 <= value % 100 <= 20:
             suffix = "th"
         else:
             suffix = {1: "st", 2: "nd", 3: "rd"}.get(value % 10, "th")
         return f"{value:,}{suffix}"
 
-    def _kc_achievement_text(self, data: dict) -> str:
+    def _kc_achievement_text(self, data: dict, loc: str = "en") -> str:
         """The milestone spelled out: 'First Zulrah kill' / '1,000th Zulrah kill'."""
-        npc_name = str(data.get("npc_name") or "Unknown boss")
+        npc_name = str(data.get("npc_name") or tr("Unknown boss", loc))
         if data.get("is_first_kill"):
-            return f"First {npc_name} kill"
+            return tr("First {npc_name} kill", loc, npc_name=npc_name)
         milestone = self._coerce_int(data.get("milestone"))
         if milestone is not None:
-            return f"{self._ordinal(milestone)} {npc_name} kill"
-        return f"{npc_name} kill count milestone"
+            return tr("{ordinal} {npc_name} kill", loc,
+                      ordinal=self._ordinal(milestone, loc), npc_name=npc_name)
+        return tr("{npc_name} kill count milestone", loc, npc_name=npc_name)
 
-    def _build_default_kc_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "") -> interactions.Embed:
+    def _build_default_kc_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "",
+                                 loc: str = "en") -> interactions.Embed:
         """
         Build a default KC milestone embed when no DB-backed template exists.
         """
         kill_count = self._coerce_int(data.get("kill_count"))
 
         embed = interactions.Embed(
-            title="Kill Count Milestone",
-            description=f"{player_link(player_name, player_id)} reached **{self._kc_achievement_text(data)}**!",
+            title=tr("Kill Count Milestone", loc),
+            description=tr("{player} reached **{achievement}**!", loc,
+                           player=player_link(player_name, player_id),
+                           achievement=self._kc_achievement_text(data, loc)),
             color="#c8aa6e",
         )
         if kill_count is not None:
-            embed.add_field(name="Kill Count", value=f"`{kill_count:,}`", inline=True)
+            embed.add_field(name=tr("Kill Count", loc), value=f"`{kill_count:,}`", inline=True)
         if video_url:
-            embed.add_field(name="Video", value=f"[Watch clip]({video_url})", inline=False)
+            embed.add_field(name=tr("Video", loc), value=tr("[Watch clip]({url})", loc, url=video_url), inline=False)
         embed.set_footer(global_footer)
         return embed
 
-    def _build_default_rank_embed(self, data: dict, player_name: str, player_id: int) -> interactions.Embed:
+    def _build_default_rank_embed(self, data: dict, player_name: str, player_id: int,
+                                 loc: str = "en") -> interactions.Embed:
         """
         Build a default hiscores-rank milestone embed when no DB-backed
         template exists.
         """
-        metric_label = str(data.get("metric_label") or data.get("metric") or "a hiscore")
+        metric_label = str(data.get("metric_label") or data.get("metric") or tr("a hiscore", loc))
         threshold = self._coerce_int(data.get("threshold"))
         rank = self._coerce_int(data.get("rank"))
         value = self._coerce_int(data.get("value"))
         metric_kind = str(data.get("metric_kind") or "")
 
-        threshold_text = f"top {threshold:,}" if threshold is not None else "a new rank bracket"
+        threshold_text = (tr("top {threshold}", loc, threshold=f"{threshold:,}")
+                          if threshold is not None else tr("a new rank bracket", loc))
         embed = interactions.Embed(
-            title="Hiscores Rank Milestone",
-            description=(
-                f"{player_link(player_name, player_id)} entered the "
-                f"**{threshold_text}** on **{metric_label}**!"
-            ),
+            title=tr("Hiscores Rank Milestone", loc),
+            description=tr("{player} entered the **{bracket}** on **{metric}**!", loc,
+                           player=player_link(player_name, player_id),
+                           bracket=threshold_text, metric=metric_label),
             color="#c8aa6e",
         )
         if rank is not None:
-            embed.add_field(name="Rank", value=f"`{rank:,}`", inline=True)
+            embed.add_field(name=tr("Rank", loc), value=f"`{rank:,}`", inline=True)
         if value is not None:
-            value_label = {"boss": "Kill Count", "skill": "XP", "clue": "Completions"}.get(
-                metric_kind, "Score"
-            )
+            value_label = tr({"boss": msg("Kill Count"), "skill": msg("XP"), "clue": msg("Completions")}.get(
+                metric_kind, msg("Score")
+            ), loc)
             embed.add_field(name=value_label, value=f"`{value:,}`", inline=True)
         embed.set_footer(global_footer)
         return embed
 
-    def _build_default_diary_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "") -> interactions.Embed:
+    def _build_default_diary_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "",
+                                 loc: str = "en") -> interactions.Embed:
         """
         Build a default achievement diary embed when no DB-backed template exists.
         """
-        diary_name = str(data.get("diary_name") or "Unknown area")
+        diary_name = str(data.get("diary_name") or tr("Unknown area", loc))
         diary_tier = str(data.get("diary_tier") or "").strip()
         diary_label = f"{diary_tier} {diary_name}".strip()
 
         embed = interactions.Embed(
-            title="Achievement Diary Completed",
-            description=f"{player_link(player_name, player_id)} completed the **{diary_label}** diary.",
+            title=tr("Achievement Diary Completed", loc),
+            description=tr("{player} completed the **{diary}** diary.", loc,
+                           player=player_link(player_name, player_id), diary=diary_label),
             color="#5A8DEE",
         )
         if video_url:
-            embed.add_field(name="Video", value=f"[Watch clip]({video_url})", inline=False)
+            embed.add_field(name=tr("Video", loc), value=tr("[Watch clip]({url})", loc, url=video_url), inline=False)
         embed.set_footer(global_footer)
         return embed
 
@@ -718,7 +741,7 @@ class NotificationService:
         }
 
     @classmethod
-    def _pvp_placeholder_map(cls, data: dict) -> dict:
+    def _pvp_placeholder_map(cls, data: dict, loc: str = "en") -> dict:
         """The PvP placeholders, shared by the embed template, the components
         layout and the code-built defaults, for both pvp_kill and pvp_death.
 
@@ -740,7 +763,7 @@ class NotificationService:
         if not victim and data.get("loot_key"):
             # A loot key matched to no kill (data/submissions/pvp.py): say
             # where the loot came from rather than leave a blank.
-            victim = "a loot key"
+            victim = tr("a loot key", loc)
         victim_id = cls._coerce_int(data.get("victim_player_id"))
         top_item_id = cls._coerce_int(data.get("top_item_id"))
         rank = cls._coerce_int(data.get("pvp_rank"))
@@ -766,59 +789,63 @@ class NotificationService:
         }
 
     def _build_default_pvp_embed(self, notification_type: str, data: dict, player_name: str,
-                                 player_id: int, video_url: str = "") -> interactions.Embed:
+                                 player_id: int, video_url: str = "", loc: str = "en") -> interactions.Embed:
         """The default PvP kill / death embed when the group has no template.
 
         Mirrored as templates by BUILTIN_EMBEDS["pvp_kill"/"pvp_death"]
         (web_api/routes/notification_defaults.py) and as components layouts
         by DEFAULT_LAYOUTS; test_pvp keeps the pairs together.
         """
-        values = self._pvp_placeholder_map(data)
+        values = self._pvp_placeholder_map(data, loc)
         if notification_type == "pvp_death":
-            killer = values["{killer_name}"] or "another player"
+            killer = values["{killer_name}"] or tr("another player", loc)
             embed = interactions.Embed(
-                title="Killed in PvP",
-                description=f"{player_link(player_name, player_id)} was killed by **{killer}**.",
+                title=tr("Killed in PvP", loc),
+                description=tr("{player} was killed by **{killer}**.", loc,
+                               player=player_link(player_name, player_id), killer=killer),
                 color=PVP_DEATH_COLOR,
             )
             fields = (
-                ("Killer level", "{killer_combat_level}"),
-                ("Location", "{location}"),
-                ("Value lost", "{value_lost}"),
+                (msg("Killer level"), "{killer_combat_level}"),
+                (msg("Location"), "{location}"),
+                (msg("Value lost"), "{value_lost}"),
             )
         else:
-            victim = values["{victim_name}"] or "a player"
+            victim = values["{victim_name}"] or tr("a player", loc)
             if data.get("loot_key") and not str(data.get("victim_name") or "").strip():
-                description = (f"{player_link(player_name, player_id)} opened a loot key worth "
-                               f"**{values['{pvp_value}'] or '0'}**.")
+                description = tr("{player} opened a loot key worth **{value}**.", loc,
+                                 player=player_link(player_name, player_id),
+                                 value=values['{pvp_value}'] or '0')
             else:
-                description = (f"{player_link(player_name, player_id)} killed {victim} and took "
-                               f"**{values['{pvp_value}'] or '0'}** in loot.")
+                description = tr("{player} killed {victim} and took **{value}** in loot.", loc,
+                                 player=player_link(player_name, player_id), victim=victim,
+                                 value=values['{pvp_value}'] or '0')
             embed = interactions.Embed(
-                title="PvP Kill",
+                title=tr("PvP Kill", loc),
                 description=description,
                 color=PVP_KILL_COLOR,
             )
             if values["{item_icon}"]:
                 embed.set_thumbnail(values["{item_icon}"])
             if values["{pvp_items}"]:
-                embed.add_field(name="Loot", value=values["{pvp_items}"], inline=False)
+                embed.add_field(name=tr("Loot", loc), value=values["{pvp_items}"], inline=False)
             fields = (
-                ("Victim level", "{victim_combat_level}"),
-                ("Wilderness level", "{wilderness_level}"),
-                ("World", "{world}"),
-                ("Kills this month", "{pvp_kills_month}"),
-                ("PvP rank", "{pvp_rank}"),
+                (msg("Victim level"), "{victim_combat_level}"),
+                (msg("Wilderness level"), "{wilderness_level}"),
+                (msg("World"), "{world}"),
+                (msg("Kills this month"), "{pvp_kills_month}"),
+                (msg("PvP rank"), "{pvp_rank}"),
             )
         for name, token in fields:
             if values[token]:
-                embed.add_field(name=name, value=values[token], inline=True)
+                embed.add_field(name=tr(name, loc), value=values[token], inline=True)
         if video_url:
-            embed.add_field(name="Video", value=f"[Watch clip]({video_url})", inline=False)
+            embed.add_field(name=tr("Video", loc), value=tr("[Watch clip]({url})", loc, url=video_url), inline=False)
         embed.set_footer(global_footer)
         return embed
 
-    def _build_default_slayer_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "") -> interactions.Embed:
+    def _build_default_slayer_embed(self, data: dict, player_name: str, player_id: int, video_url: str = "",
+                                 loc: str = "en") -> interactions.Embed:
         """
         Build the default slayer task embed when no DB-backed template exists.
 
@@ -828,26 +855,27 @@ class NotificationService:
         the first pair together.
         """
         values = self._slayer_placeholder_map(data)
-        task = values["{slayer_task}"] or "a slayer task"
+        task = values["{slayer_task}"] or tr("a slayer task", loc)
         kills = values["{slayer_kills}"]
         killed = f"{kills} {task}" if kills else task
 
         embed = interactions.Embed(
-            title="Slayer Task Completed",
-            description=f"{player_link(player_name, player_id)} killed **{killed}**.",
+            title=tr("Slayer Task Completed", loc),
+            description=tr("{player} killed **{killed}**.", loc,
+                           player=player_link(player_name, player_id), killed=killed),
             color=SLAYER_COLOR,
         )
         embed.set_thumbnail(SLAYER_ICON_URL)
         for name, token in (
-            ("Master", "{slayer_master}"),
-            ("Task streak", "{slayer_streak}"),
-            ("Points earned", "{slayer_points}"),
-            ("Slayer XP", "{slayer_xp}"),
+            (msg("Master"), "{slayer_master}"),
+            (msg("Task streak"), "{slayer_streak}"),
+            (msg("Points earned"), "{slayer_points}"),
+            (msg("Slayer XP"), "{slayer_xp}"),
         ):
             if values[token]:
-                embed.add_field(name=name, value=values[token], inline=True)
+                embed.add_field(name=tr(name, loc), value=values[token], inline=True)
         if video_url:
-            embed.add_field(name="Video", value=f"[Watch clip]({video_url})", inline=False)
+            embed.add_field(name=tr("Video", loc), value=tr("[Watch clip]({url})", loc, url=video_url), inline=False)
         embed.set_footer(global_footer)
         return embed
 
@@ -1097,15 +1125,27 @@ class NotificationService:
             return False
         return created_ms < started_ms - slack_ms
 
+    async def _group_embed(self, embed_type, group_id, loc="en"):
+        """``db_ops.get_group_embed`` with the template group's text in ``loc``.
+
+        The locale is only passed when it is not English, so an English send
+        calls the lookup exactly as before.
+        """
+        if loc and normalize_locale(loc) != "en":
+            return await self.db_ops.get_group_embed(embed_type, group_id, locale=loc)
+        return await self.db_ops.get_group_embed(embed_type, group_id)
+
     def _message_text(self, group_id, embed_type, values, formatted_name, *,
                       custom_embeds, fallback=None, own_type=None, line=None,
-                      line_in_embed=False, prefer_fallback=False):
+                      line_in_embed=False, prefer_fallback=False, loc="en"):
         """The text sent above a notification embed.
 
         The group's own text (needs ``custom_embeds``) or the template group's,
         rendered with the type's placeholders plus ``{player_mention}``; else
         ``fallback``, the sender's built-in line (``DEFAULT_CONTENT`` when not
-        given). None means send no text.
+        given). None means send no text. Defaults (the built-in lines and the
+        template group's text) are in ``loc``, the group's language; the
+        group's own text and a picked custom line go out as written.
 
         ``line`` is the member's or group's picked custom message, rendered
         for content. It is the text unless the group wrote its own, or the
@@ -1127,9 +1167,9 @@ class NotificationService:
                 return notification_text.render_content(own, values, formatted_name)
             if line:
                 return line
-            return notification_text.plain_content(embed_type, values, formatted_name)
+            return notification_text.plain_content(embed_type, values, formatted_name, loc)
         if fallback is None:
-            fallback = notification_text.default_content(embed_type, formatted_name)
+            fallback = notification_text.default_content(embed_type, formatted_name, loc)
         if prefer_fallback and notification_text.own_content_template(
             group_id, embed_type, bool(custom_embeds), own_type=own_type
         ) is None:
@@ -1138,7 +1178,7 @@ class NotificationService:
             # only a group's own written text still wins (suggestion #238).
             return fallback
         template = notification_text.content_template(
-            group_id, embed_type, bool(custom_embeds), own_type=own_type
+            group_id, embed_type, bool(custom_embeds), own_type=own_type, locale=loc
         )
         if template is None:
             return fallback
@@ -2162,13 +2202,16 @@ class NotificationService:
                             # DM had never once been delivered (bug #126).
                             discord_user = await self.bot.fetch_user(
                                 user_id=user.discord_id)
-                            await discord_user.send(
-                                f"Hey, <@{discord_user.id}>!\n"
-                                f"We just tried to post a `{notification_type}` notification for your group, "
-                                f"but <@{self.bot.user.id}> isn't allowed to post in the channel you configured.\n\n"
-                                f"In that channel's settings, give the DropTracker bot **View Channel**, "
-                                f"**Send Messages**, **Embed Links** and **Attach Files** — "
-                                f"notifications resume automatically once it can post.")
+                            admin_loc = user_locale(db_session, user_id=getattr(user, "user_id", None))
+                            await discord_user.send(tr(
+                                "Hey, {user}!\n"
+                                "We just tried to post a `{type}` notification for your group, "
+                                "but {bot} isn't allowed to post in the channel you configured.\n\n"
+                                "In that channel's settings, give the DropTracker bot **View Channel**, "
+                                "**Send Messages**, **Embed Links** and **Attach Files** — "
+                                "notifications resume automatically once it can post.",
+                                admin_loc, user=f"<@{discord_user.id}>", type=notification_type,
+                                bot=f"<@{self.bot.user.id}>"))
                         except Exception as e:
                             print("Couldn't DM server admin about failed notification (bot permissions in server)...")
             print(f"Forbidden access error attempting to send a notification to {group_id}")
@@ -2231,6 +2274,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             # Dedicated levels channel, falling back to the loot channel (the
@@ -2261,9 +2305,9 @@ class NotificationService:
             # Get embed template
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('level_up', group_id)
+                embed_template = await self._group_embed('level_up', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('level_up', 1)
+                embed_template = await self._group_embed('level_up', 1, loc)
 
             if not embed_template:
                 notification.status = 'failed'
@@ -2317,7 +2361,7 @@ class NotificationService:
                 embed = await self.remove_group_field(embed)
 
             content = self._message_text(group_id, "level_up", replacements, formatted_name,
-                                         custom_embeds=upgrade_active)
+                                         custom_embeds=upgrade_active, loc=loc)
             notification_text.apply_footer(embed, group_id, "level_up", replacements)
 
             if image_url:
@@ -2354,6 +2398,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             # Dedicated levels channel, falling back to the loot channel.
@@ -2382,9 +2427,9 @@ class NotificationService:
 
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('level_up', group_id)
+                embed_template = await self._group_embed('level_up', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('level_up', 1)
+                embed_template = await self._group_embed('level_up', 1, loc)
 
             if not embed_template:
                 notification.status = 'failed'
@@ -2434,12 +2479,14 @@ class NotificationService:
             if notification.notification_type == 'total_level_milestone':
                 milestone_label = str(data.get("total_level") or "")
                 content = (
-                    f"{formatted_name} reached total level {milestone_label}!"
+                    tr("{player} reached total level {level}!", loc,
+                       player=formatted_name, level=milestone_label)
                     if milestone_label
-                    else f"{formatted_name} reached a total level milestone!"
+                    else tr("{player} reached a total level milestone!", loc, player=formatted_name)
                 )
             else:
-                content = f"{formatted_name} reached an XP milestone: {with_skill_icons(skills_text)}"
+                content = tr("{player} reached an XP milestone: {skills}", loc,
+                             player=formatted_name, skills=with_skill_icons(skills_text))
             # The level-up design, but not the level-up text: "levelled-up:"
             # would misdescribe a milestone, so these keep their own line.
             notification_text.apply_footer(embed, group_id, "xp_milestone", replacements)
@@ -2480,6 +2527,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             # Dedicated KC channel, falling back to the loot channel — the
@@ -2502,16 +2550,16 @@ class NotificationService:
 
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('kc', group_id)
+                embed_template = await self._group_embed('kc', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('kc', 1)
+                embed_template = await self._group_embed('kc', 1, loc)
 
             player_name = data.get("player_name") or ""
             npc_name = str(data.get("npc_name") or "")
             image_url = data.get("image_url") or ""
             kill_count = self._coerce_int(data.get("kill_count"))
             milestone = self._coerce_int(data.get("milestone"))
-            achievement_text = self._kc_achievement_text(data)
+            achievement_text = self._kc_achievement_text(data, loc)
 
             formatted_name = get_formatted_name(player_name, group_id, db_session, player_id=player_id)
             replacements = {
@@ -2543,9 +2591,11 @@ class NotificationService:
                     data=data,
                     player_name=player_name,
                     player_id=player_id,
+                    loc=loc,
                 )
 
-            content = f"{formatted_name} reached {achievement_text}!"
+            content = tr("{player} reached {achievement}!", loc,
+                         player=formatted_name, achievement=achievement_text)
             notification_text.apply_footer(embed, group_id, "kc", replacements)
 
             if image_url:
@@ -2583,6 +2633,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             channel_id_value = self._resolve_group_channel_id(
@@ -2603,9 +2654,9 @@ class NotificationService:
 
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('rank', group_id)
+                embed_template = await self._group_embed('rank', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('rank', 1)
+                embed_template = await self._group_embed('rank', 1, loc)
 
             player_name = data.get("player_name") or ""
             metric_label = str(data.get("metric_label") or data.get("metric") or "")
@@ -2644,10 +2695,13 @@ class NotificationService:
                     data=data,
                     player_name=player_name,
                     player_id=player_id,
+                    loc=loc,
                 )
 
-            threshold_text = f"top {threshold:,}" if threshold is not None else "a new rank bracket"
-            content = f"{formatted_name} entered the {threshold_text} on {metric_label}!"
+            threshold_text = (tr("top {threshold}", loc, threshold=f"{threshold:,}")
+                              if threshold is not None else tr("a new rank bracket", loc))
+            content = tr("{player} entered the {bracket} on {metric}!", loc,
+                         player=formatted_name, bracket=threshold_text, metric=metric_label)
             notification_text.apply_footer(embed, group_id, "rank", replacements)
 
             await self._send(channel, content, embed=embed)
@@ -2667,6 +2721,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             # Channel config (inferred). Fallback to loot channel.
@@ -2695,9 +2750,9 @@ class NotificationService:
             # Embed template
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('quest', group_id)
+                embed_template = await self._group_embed('quest', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('quest', 1)
+                embed_template = await self._group_embed('quest', 1, loc)
 
             player_name = data.get("player_name") or ""
             quest_name = data.get("quest_name") or ""
@@ -2741,11 +2796,12 @@ class NotificationService:
                     data=data,
                     player_name=player_name,
                     player_id=player_id,
+                    loc=loc,
                     video_url=video_url,
                 )
 
             content = self._message_text(group_id, "quest", replacements, formatted_name,
-                                         custom_embeds=upgrade_active)
+                                         custom_embeds=upgrade_active, loc=loc)
             notification_text.apply_footer(embed, group_id, "quest", replacements)
 
             # Prefer attaching MP4 if available; otherwise attach screenshot if present.
@@ -2794,6 +2850,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             # Channel config. Fallback to loot channel.
@@ -2822,9 +2879,9 @@ class NotificationService:
             # Embed template (optional; default embed is used when none exists)
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('death', group_id)
+                embed_template = await self._group_embed('death', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('death', 1)
+                embed_template = await self._group_embed('death', 1, loc)
 
             player_name = data.get("player_name") or ""
             source = data.get("source") or ""
@@ -2883,8 +2940,8 @@ class NotificationService:
                 # No template, or one that sanitized down to nothing. Bold, as
                 # the default components layout's headline always was.
                 line_template = None
-                embed_line = f"**{replacements['{player_name}']}** has died!"
-                content_line = f"{formatted_name} has died!"
+                embed_line = tr("{player} has died!", loc, player=f"**{replacements['{player_name}']}**")
+                content_line = tr("{player} has died!", loc, player=formatted_name)
             # Added last, so no later substitution can reach into the rendered line.
             replacements["{death_message}"] = embed_line
 
@@ -2907,10 +2964,11 @@ class NotificationService:
                     data=data,
                     player_name=player_name,
                     player_id=player_id,
+                    loc=loc,
                     video_url=video_url,
                 )
 
-            content = f"{formatted_name} has died!"
+            content = tr("{player} has died!", loc, player=formatted_name)
             if line_template:
                 if as_embed_description:
                     # The picked message wins over the template's description:
@@ -2922,7 +2980,7 @@ class NotificationService:
             # A group's own text replaces all of the above; the picked line is
             # still there for it as {death_message}.
             content = self._message_text(group_id, "death", replacements, formatted_name,
-                                         custom_embeds=upgrade_active, fallback=content,
+                                         custom_embeds=upgrade_active, loc=loc, fallback=content,
                                          line=content_line if line_template else None,
                                          line_in_embed=as_embed_description or embed_places_line)
             notification_text.apply_footer(embed, group_id, "death", replacements)
@@ -2973,6 +3031,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             # Channel config. Fallback to loot channel.
@@ -3001,9 +3060,9 @@ class NotificationService:
             # Embed template (optional; default embed is used when none exists)
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('diary', group_id)
+                embed_template = await self._group_embed('diary', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('diary', 1)
+                embed_template = await self._group_embed('diary', 1, loc)
 
             player_name = data.get("player_name") or ""
             diary_name = data.get("diary_name") or ""
@@ -3043,11 +3102,12 @@ class NotificationService:
                     data=data,
                     player_name=player_name,
                     player_id=player_id,
+                    loc=loc,
                     video_url=video_url,
                 )
 
             content = self._message_text(group_id, "diary", replacements, formatted_name,
-                                         custom_embeds=upgrade_active)
+                                         custom_embeds=upgrade_active, loc=loc)
             notification_text.apply_footer(embed, group_id, "diary", replacements)
 
             # Prefer attaching MP4 if available; otherwise attach screenshot if present.
@@ -3102,6 +3162,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
 
             # Dedicated slayer channel, falling back to the drops channel: the
@@ -3123,9 +3184,9 @@ class NotificationService:
                 return
 
             if has_custom_embeds(group_id):
-                embed_template = await self.db_ops.get_group_embed('slayer', group_id)
+                embed_template = await self._group_embed('slayer', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('slayer', 1)
+                embed_template = await self._group_embed('slayer', 1, loc)
 
             player_name = data.get("player_name") or ""
             image_url = data.get("image_url") or ""
@@ -3158,11 +3219,12 @@ class NotificationService:
                     data=data,
                     player_name=player_name,
                     player_id=player_id,
+                    loc=loc,
                     video_url=video_url,
                 )
 
             content = self._message_text(group_id, "slayer", replacements, formatted_name,
-                                         custom_embeds=has_custom_embeds(group_id))
+                                         custom_embeds=has_custom_embeds(group_id), loc=loc)
             notification_text.apply_footer(embed, group_id, "slayer", replacements)
 
             # Prefer attaching MP4 if available; otherwise attach screenshot if present.
@@ -3217,6 +3279,7 @@ class NotificationService:
         db_session.commit()
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
             kind = notification.notification_type
 
@@ -3237,9 +3300,9 @@ class NotificationService:
                 return
 
             if has_custom_embeds(group_id):
-                embed_template = await self.db_ops.get_group_embed(kind, group_id)
+                embed_template = await self._group_embed(kind, group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed(kind, 1)
+                embed_template = await self._group_embed(kind, 1, loc)
 
             player_name = data.get("player_name") or ""
             image_url = data.get("image_url") or ""
@@ -3253,7 +3316,7 @@ class NotificationService:
                 "{video_link}": f"[Video]({video_url})" if video_url else "",
                 "{image_url}": video_url or image_url or "",
             }
-            replacements.update(self._pvp_placeholder_map(data))
+            replacements.update(self._pvp_placeholder_map(data, loc))
             replacements.update(self._plugin_version_placeholder_map(data))
 
             # One literal call per type, each paired with its finish:
@@ -3277,11 +3340,11 @@ class NotificationService:
             else:
                 embed = self._build_default_pvp_embed(
                     kind, data=data, player_name=player_name, player_id=player_id,
-                    video_url=video_url,
+                    video_url=video_url, loc=loc,
                 )
 
             content = self._message_text(group_id, kind, replacements, formatted_name,
-                                         custom_embeds=has_custom_embeds(group_id))
+                                         custom_embeds=has_custom_embeds(group_id), loc=loc)
             notification_text.apply_footer(embed, group_id, kind, replacements)
 
             video_attachment, video_local_path = (None, None)
@@ -3743,31 +3806,38 @@ class NotificationService:
 
             # The interactive "Sign up" prompt carries a button that opens the
             # in-Discord signup flow (services/event_signup_discord.py).
-            extra_rows = []
-            if notification_type == "event_signup_prompt":
-                try:
-                    extra_rows.append(interactions.ActionRow(interactions.Button(
-                        style=interactions.ButtonStyle.PRIMARY,
-                        label="Sign up",
-                        emoji="\U0001F4DD",
-                        custom_id=f"evtsignup:{event.id}",
-                    )))
-                except Exception:
-                    extra_rows = []  # never let a component error drop the post
-            # Review buttons on "awaiting review" cards (suggestion #198):
-            # services/review_buttons_discord.py answers them and checks the
-            # clicker. Staff-hosted events (no group) review on the site only.
-            if notification_type == "event_pending" and event.group_id:
-                try:
-                    cid = int(data.get("completion_id"))
-                    extra_rows.append(interactions.ActionRow(
-                        interactions.Button(style=interactions.ButtonStyle.GREEN,
-                                            label="Approve", custom_id=f"dtrv:e:a:{cid}"),
-                        interactions.Button(style=interactions.ButtonStyle.RED,
-                                            label="Reject", custom_id=f"dtrv:e:r:{cid}"),
-                    ))
-                except Exception:
-                    pass  # no completion id / component error: links still work
+            # Button labels follow the reader's language: built per
+            # destination, since a multi-clan event posts to several groups.
+            def _extra_rows_for(event_loc):
+                extra_rows = []
+                if notification_type == "event_signup_prompt":
+                    try:
+                        extra_rows.append(interactions.ActionRow(interactions.Button(
+                            style=interactions.ButtonStyle.PRIMARY,
+                            label=tr("Sign up", event_loc),
+                            emoji="\U0001F4DD",
+                            custom_id=f"evtsignup:{event.id}",
+                        )))
+                    except Exception:
+                        extra_rows = []  # never let a component error drop the post
+                # Review buttons on "awaiting review" cards (suggestion #198):
+                # services/review_buttons_discord.py answers them and checks the
+                # clicker. Staff-hosted events (no group) review on the site only.
+                if notification_type == "event_pending" and event.group_id:
+                    try:
+                        cid = int(data.get("completion_id"))
+                        extra_rows.append(interactions.ActionRow(
+                            interactions.Button(style=interactions.ButtonStyle.GREEN,
+                                                label=tr("Approve", event_loc), custom_id=f"dtrv:e:a:{cid}"),
+                            interactions.Button(style=interactions.ButtonStyle.RED,
+                                                label=tr("Reject", event_loc), custom_id=f"dtrv:e:r:{cid}"),
+                        ))
+                    except Exception:
+                        pass  # no completion id / component error: links still work
+                return extra_rows
+
+            event_loc = group_locale(db_session, event.group_id)
+            extra_rows = _extra_rows_for(event_loc)
 
             # Configured role pings (web_events.ping_config). Components V2
             # forbids content= alongside components, so mentions render as
@@ -3777,7 +3847,7 @@ class NotificationService:
                 event_ping_role_ids(getattr(event, "ping_config", None), notification_type)
             )
 
-            async def _send_to(channel, ping_text):
+            async def _send_to(channel, ping_text, loc=None):
                 """One destination: Components-V2 layout, embed fallback.
 
                 Returns the sent message so the caller can remember it (the
@@ -3795,16 +3865,21 @@ class NotificationService:
                         render_event_components,
                     )
 
+                    loc = loc or event_loc
+                    dest_rows = extra_rows if loc == event_loc else _extra_rows_for(loc)
                     components = render_event_components(
                         db_session, event.group_id, notification_type,
-                        notification_context(notification_type, data),
+                        notification_context(notification_type, data, locale=loc),
                         standings=standings, ping_text=ping_text,
-                        extra_rows=extra_rows,
+                        extra_rows=dest_rows,
                         # Threads/announcement channels can't launch the
                         # Activity — render the URL button instead of a dead
                         # launch button.
                         allow_launch=channel_supports_launch(channel),
                         image_ref=image_ref,
+                        # The destination group's language (multi-clan events
+                        # post to several groups), not the host's.
+                        locale=loc,
                     )
                     send_kwargs = {"files": image_attachment} if image_attachment else {}
                     if allowed:
@@ -3820,9 +3895,11 @@ class NotificationService:
                                    app_name="notification_service",
                                    description="send_event_notification")
                     from utils.embeds import build_event_embed
+                    loc = loc or event_loc
+                    dest_rows = extra_rows if loc == event_loc else _extra_rows_for(loc)
                     embed = build_event_embed(notification_type, data, standings=standings,
-                                              image_attachment_ref=image_ref)
-                    send_kwargs = {"components": extra_rows} if extra_rows else {}
+                                              image_attachment_ref=image_ref, loc=loc)
+                    send_kwargs = {"components": dest_rows} if dest_rows else {}
                     if image_attachment:
                         send_kwargs["files"] = image_attachment
                     if ping_text:
@@ -3855,7 +3932,9 @@ class NotificationService:
                         dest_ping = f"<@&{dest['team_role']}>"
                     else:
                         dest_ping = None
-                    sent_message = await _send_to(channel, dest_ping)
+                    dest_loc = (group_locale(db_session, dest["group_id"])
+                                if dest.get("group_id") else event_loc)
+                    sent_message = await _send_to(channel, dest_ping, dest_loc)
                     sent_count += 1
                     # Remember the sign-up prompt so the bot can come back and
                     # retire its button when sign-ups close (web70a) — without
@@ -3987,17 +4066,19 @@ class NotificationService:
                     channel = guild.public_updates_channel
                 global_channel = await bot.fetch_channel(1373331322709479485)
                 if channel:
+                    loc = group_locale(db_session, group_id)
                     match status:
                         case 'added':
                             group_embed = interactions.Embed(
-                                title=f"{app_emoji('supporter')} Your group has been upgraded!",
-                                description=f"<@{user.discord_id}> has upgraded {group.group_name} to unlock premium features, such as customizable embeds!",
+                                title=tr("{emoji} Your group has been upgraded!", loc, emoji=app_emoji('supporter')),
+                                description=tr("{user} has upgraded {group} to unlock premium features, such as customizable embeds!", loc,
+                                               user=f"<@{user.discord_id}>", group=group.group_name),
                                 color="#00f0f0"
                             )
                             group_embed.set_thumbnail("https://www.droptracker.io/img/droptracker-small.gif")
                             group_embed.add_field(
-                                name="Thank you for your support!",
-                                value="Developing and maintaining a project like this takes lots of time and effort. We're extremely grateful for your continued support!"
+                                name=tr("Thank you for your support!", loc),
+                                value=tr("Developing and maintaining a project like this takes lots of time and effort. We're extremely grateful for your continued support!", loc)
                             )
                             group_embed.set_footer(global_footer)
                             global_embed = interactions.Embed(
@@ -4018,14 +4099,14 @@ class NotificationService:
                                 await guild_member.add_role(role=premium_role)
                         case 'expired':
                             group_embed = interactions.Embed(
-                                title=f"{app_emoji('supporter')} Your group has been downgraded!",
-                                description=f"Your group upgrade has now expired.",
+                                title=tr("{emoji} Your group has been downgraded!", loc, emoji=app_emoji('supporter')),
+                                description=tr("Your group upgrade has now expired.", loc),
                                 color="#f00000"
                             )
                             group_embed.set_thumbnail("https://www.droptracker.io/img/droptracker-small.gif")
                             group_embed.add_field(
-                                name="Thank you for your support!",
-                                value="Developing and maintaining a project like this takes lots of time and effort. We're extremely grateful for any support you provided."
+                                name=tr("Thank you for your support!", loc),
+                                value=tr("Developing and maintaining a project like this takes lots of time and effort. We're extremely grateful for any support you provided.", loc)
                             )
                             group_embed.set_footer(global_footer)
                             global_guild = await bot.fetch_guild(1172737525069135962)
@@ -4052,7 +4133,7 @@ class NotificationService:
                                                 if authed_user:
                                                     if status == 'expired':
                                                         group_embed.add_field(
-                                                        name=f"Original Supporter:",
+                                                        name=tr("Original Supporter:", loc),
                                                         value=f"<@{user.discord_id}>",
                                                         inline=False
                                                     )
@@ -4106,19 +4187,20 @@ class NotificationService:
             if db_user:
                 bot: interactions.Client = self.bot
                 user = await bot.fetch_user(db_user.discord_id)
+                loc = user_locale(db_session, user_id=db_user.user_id)
                 if user:
                     match status:
                         case 'added':
                             embed = interactions.Embed(
-                                title=f"{app_emoji('droptracker')} Thank you for your support!",
-                                description=f"Your account upgrade has been successfully processed.",
+                                title=tr("{emoji} Thank you for your support!", loc, emoji=app_emoji('droptracker')),
+                                description=tr("Your account upgrade has been successfully processed.", loc),
                                 color="#00f0f0"
                             )
                             embed.add_field(
-                                name="What's next?",
-                                value=f"You can now [select a group]({WEBSITE_URL}/dashboard)" +
-                                " to use your premium features on.\n\n" + 
-                                "If you have any questions, [feel free to reach out in our Discord](https://discord.gg/droptracker)"
+                                name=tr("What's next?", loc),
+                                value=tr("You can now [select a group]({url}) to use your premium features on.\n\n"
+                                         "If you have any questions, [feel free to reach out in our Discord](https://discord.gg/droptracker)",
+                                         loc, url=f"{WEBSITE_URL}/dashboard")
                             )
                             embed.set_thumbnail("https://www.droptracker.io/img/droptracker-small.gif")
                             embed.set_footer(global_footer)
@@ -4129,10 +4211,11 @@ class NotificationService:
                             return
                         case 'expired':
                             embed = interactions.Embed(
-                                title="We're sorry to see you go!",
-                                description=f"Your account upgrade has expired.\n" +
-                                f"Please consider [re-upgrading your account]({PREMIUM_URL}) to continue supporting the project," +
-                                " and to retain access to your group's premium features.",
+                                title=tr("We're sorry to see you go!", loc),
+                                description=tr("Your account upgrade has expired.\n"
+                                               "Please consider [re-upgrading your account]({url}) to continue supporting the project,"
+                                               " and to retain access to your group's premium features.",
+                                               loc, url=PREMIUM_URL),
                                 color="#f00000"
                             )
                             embed.set_thumbnail("https://www.droptracker.io/img/droptracker-small.gif")
@@ -4219,20 +4302,23 @@ class NotificationService:
 
             # 2) Thank-you DM to the contributor
             if user and user.discord_id:
+                dm_loc = user_locale(db_session, user_id=user.user_id)
                 if group:
-                    dm_description = f"Your **{per}** contribution toward **{group.group_name}**'s premium subscription has been received."
+                    dm_description = tr("Your **{amount}** contribution toward **{group}**'s premium subscription has been received.",
+                                        dm_loc, amount=per, group=group.group_name)
                     manage_url = f"https://www.droptracker.io/groups/{group.group_id}/subscription"
                 else:
-                    dm_description = f"Your **{per}** supporter subscription is now active."
+                    dm_description = tr("Your **{amount}** supporter subscription is now active.", dm_loc, amount=per)
                     manage_url = "https://www.droptracker.io/premium"
                 dm_embed = interactions.Embed(
-                    title=f"{app_emoji('droptracker')} Thank you for your support!",
+                    title=tr("{emoji} Thank you for your support!", dm_loc, emoji=app_emoji('droptracker')),
                     description=dm_description,
                     color=CONTRIBUTION_COLOR,
                 )
                 dm_embed.add_field(
-                    name="Manage your subscription",
-                    value=f"[View or change it any time]({manage_url}) — and if you have questions, [reach out in our Discord](https://discord.gg/droptracker).",
+                    name=tr("Manage your subscription", dm_loc),
+                    value=tr("[View or change it any time]({url}) — and if you have questions, [reach out in our Discord](https://discord.gg/droptracker).",
+                             dm_loc, url=manage_url),
                 )
                 dm_embed.set_thumbnail(BRAND_THUMBNAIL)
                 dm_embed.set_footer(global_footer)
@@ -4247,9 +4333,12 @@ class NotificationService:
 
             # 3) The group's own Discord (group contributions only)
             if group and group.guild_id:
+                group_loc = group_locale(db_session, group.group_id)
                 group_embed = interactions.Embed(
-                    title=f"{app_emoji('supporter')} {group.group_name} received a contribution!",
-                    description=f"{mention or supporter_text} contributed **{per}** toward the group's premium subscription — keeping premium perks unlocked for everyone.",
+                    title=tr("{emoji} {group} received a contribution!", group_loc,
+                             emoji=app_emoji('supporter'), group=group.group_name),
+                    description=tr("{supporter} contributed **{amount}** toward the group's premium subscription — keeping premium perks unlocked for everyone.",
+                                   group_loc, supporter=mention or supporter_text, amount=per),
                     color=CONTRIBUTION_COLOR,
                 )
                 group_embed.set_thumbnail(BRAND_THUMBNAIL)
@@ -4278,7 +4367,7 @@ class NotificationService:
             app_logger.log(log_type="error", data=f"Error sending contribution notification: {e}", app_name="notification_service", description="send_contribution_notification")
             raise
 
-    def _nitro_pick_components(self, context: dict):
+    def _nitro_pick_components(self, context: dict, loc: str = "en"):
         """Clan-picker select for a booster in >1 group; empty otherwise."""
         groups = context.get("groups") or []
         if len(groups) < 2:
@@ -4295,7 +4384,7 @@ class NotificationService:
                 interactions.StringSelectMenu(
                     options,
                     custom_id="nitro_pick",
-                    placeholder="Choose which clan your boost supports",
+                    placeholder=tr("Choose which clan your boost supports", loc),
                     min_values=1,
                     max_values=1,
                 )
@@ -4323,9 +4412,10 @@ class NotificationService:
                 try:
                     discord_user = await self.bot.fetch_user(discord_id)
                     if discord_user:
+                        booster_loc = user_locale(db_session, discord_id=discord_id)
                         await discord_user.send(
-                            content=nitro_attribution.nitro_boost_dm_text(context),
-                            components=self._nitro_pick_components(context),
+                            content=nitro_attribution.nitro_boost_dm_text(context, loc=booster_loc),
+                            components=self._nitro_pick_components(context, booster_loc),
                         )
                         sent_any = True
                 except Exception as e:
@@ -4407,6 +4497,7 @@ class NotificationService:
         from db.models import NotifiedSubmission
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
             #print(f"Got raw drop notification data: {data}")
             drop_id = data.get('drop_id')
@@ -4510,9 +4601,9 @@ class NotificationService:
             # Get embed template
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('drop', group_id)
+                embed_template = await self._group_embed('drop', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('drop', 1)
+                embed_template = await self._group_embed('drop', 1, loc)
             #print(f"Debug - embed_template: {embed_template}")
             
             if not embed_template:
@@ -4599,7 +4690,7 @@ class NotificationService:
             values = {
                 "{item_name}": item_name,
                 "{item_emoji}": item_emoji,
-                "{month_name}": datetime.now().strftime("%B"),
+                "{month_name}": tr(MONTH_NAMES[datetime.now().month - 1], loc),
                 "{player_total_month}": "`" + player_month_total + "`",
                 "{global_rank}": global_rank_str,
                 "{group_rank}": group_rank_str,
@@ -4634,7 +4725,7 @@ class NotificationService:
                     "{quantity}": str(quantity),
                     "{kill_count}": self._kc_text(kill_count),
                 },
-                formatted_name, video_url,
+                formatted_name, video_url, loc=loc,
             )
 
             component_message = await self._try_send_component_layout(
@@ -4667,13 +4758,14 @@ class NotificationService:
                 embed, embed_template, "{drop_message}", drop_line, drop_line_as_embed
             )
             content = self._message_text(group_id, "drop", values, formatted_name,
-                                         custom_embeds=upgrade_active,
+                                         custom_embeds=upgrade_active, loc=loc,
                                          line=drop_content_line or None,
                                          line_in_embed=drop_line_in_embed)
             if data.get("test"):
                 # ::dttest (suggestion #221): the real embed, clearly labelled.
-                content = (f"🧪 **Test notification** requested by {formatted_name} with `::dttest` "
-                           f"— nothing was recorded.\n{content or ''}").rstrip()
+                content = (tr("🧪 **Test notification** requested by {player} with `::dttest` "
+                              "— nothing was recorded.", loc, player=formatted_name)
+                           + f"\n{content or ''}").rstrip()
             notification_text.apply_footer(embed, group_id, "drop", values)
             # (The old second attach pass lived here; _resolve_image_attachment
             # above already covers both hosted and remote URLs.)
@@ -4827,7 +4919,8 @@ class NotificationService:
             if total_value < min_value:
                 return _skip(f"skipped: below dm_min_value ({total_value} < {min_value})")
 
-        embed = self._build_submission_dm_embed(ntype, data, db_session)
+        embed = self._build_submission_dm_embed(
+            ntype, data, db_session, user_locale(db_session, user_id=user.user_id))
         if embed is None:
             return _skip(f"skipped: no DM format for {ntype}")
 
@@ -4867,127 +4960,141 @@ class NotificationService:
         except Exception:
             pass
 
-    def _build_submission_dm_embed(self, ntype: str, data: dict, db_session):
-        """Small personal embed per submission type; None for unknown types."""
-        player_name = data.get('player_name', 'your account')
+    def _build_submission_dm_embed(self, ntype: str, data: dict, db_session, loc: str = "en"):
+        """Small personal embed per submission type; None for unknown types.
+
+        ``loc`` is the recipient's language (the DM is theirs alone).
+        """
+        player_name = data.get('player_name') or tr('your account', loc)
         embed = None
         thumb = None
 
         if ntype == 'dm_drop':
-            item_name = data.get('item_name', 'Unknown item')
+            item_name = data.get('item_name') or tr('Unknown item', loc)
             quantity = data.get('quantity') or 1
-            npc_name = data.get('npc_name', 'Unknown source')
+            npc_name = data.get('npc_name') or tr('Unknown source', loc)
             total_value = data.get('total_value') or 0
             qty_text = f" x{quantity}" if str(quantity) not in ("1", "None") else ""
             embed = interactions.Embed(
-                title="You received a drop!",
-                description=f"**{item_name}**{qty_text} from **{npc_name}** ({format_number(total_value)} gp)",
+                title=tr("You received a drop!", loc),
+                description=tr("**{item}**{quantity} from **{source}** ({value} gp)", loc,
+                               item=item_name, quantity=qty_text, source=npc_name,
+                               value=format_number(total_value)),
                 color="#FFD700",
             )
             if data.get('kill_count'):
-                embed.add_field(name="Kill count", value=str(data['kill_count']), inline=True)
+                embed.add_field(name=tr("Kill count", loc), value=str(data['kill_count']), inline=True)
             item = db_session.query(ItemList).filter(ItemList.item_name == item_name).first()
             if item:
                 thumb = f"https://www.droptracker.io/img/itemdb/{item.item_id}.png"
         elif ntype == 'dm_pb':
-            boss_name = data.get('boss_name', 'Unknown boss')
+            boss_name = data.get('boss_name') or tr('Unknown boss', loc)
             time_ms = data.get('kill_time_ms') or data.get('time_ms')
             time_text = convert_from_ms(time_ms) if time_ms else "?"
             embed = interactions.Embed(
-                title="New personal best!",
-                description=f"**{boss_name}** in **{time_text}**",
+                title=tr("New personal best!", loc),
+                description=tr("**{boss}** in **{time}**", loc, boss=boss_name, time=time_text),
                 color="#00f0f0",
             )
             if data.get('team_size'):
-                embed.add_field(name="Team size", value=str(data['team_size']), inline=True)
+                embed.add_field(name=tr("Team size", loc), value=str(data['team_size']), inline=True)
             old_ms = data.get('old_time_ms')
             if old_ms:
-                embed.add_field(name="Previous best", value=convert_from_ms(old_ms), inline=True)
+                embed.add_field(name=tr("Previous best", loc), value=convert_from_ms(old_ms), inline=True)
         elif ntype == 'dm_ca':
             embed = interactions.Embed(
-                title="Combat achievement completed!",
-                description=f"**{data.get('task_name', 'Unknown task')}** ({data.get('tier', '?')} tier)",
+                title=tr("Combat achievement completed!", loc),
+                description=tr("**{task}** ({tier} tier)", loc,
+                               task=data.get('task_name') or tr('Unknown task', loc),
+                               tier=data.get('tier') or '?'),
                 color="#E67E22",
             )
             if data.get('points_total'):
-                embed.add_field(name="Total points", value=str(data['points_total']), inline=True)
+                embed.add_field(name=tr("Total points", loc), value=str(data['points_total']), inline=True)
             if data.get('completed_tier'):
-                embed.add_field(name="Tier completed", value=str(data['completed_tier']), inline=True)
+                embed.add_field(name=tr("Tier completed", loc), value=str(data['completed_tier']), inline=True)
         elif ntype == 'dm_clog':
-            item_name = data.get('item_name', 'Unknown item')
+            item_name = data.get('item_name') or tr('Unknown item', loc)
             embed = interactions.Embed(
-                title="New collection log slot!",
-                description=f"**{item_name}** from **{data.get('npc_name', 'Unknown source')}**",
+                title=tr("New collection log slot!", loc),
+                description=tr("**{item}** from **{source}**", loc, item=item_name,
+                               source=data.get('npc_name') or tr('Unknown source', loc)),
                 color="#9B59B6",
             )
             if data.get('kc_received'):
-                embed.add_field(name="Kill count", value=str(data['kc_received']), inline=True)
+                embed.add_field(name=tr("Kill count", loc), value=str(data['kc_received']), inline=True)
             if data.get('item_id'):
                 thumb = f"https://www.droptracker.io/img/itemdb/{data['item_id']}.png"
         elif ntype == 'dm_pet':
-            source = data.get('npc_name') or data.get('source') or 'Unknown source'
+            source = data.get('npc_name') or data.get('source') or tr('Unknown source', loc)
             embed = interactions.Embed(
-                title="You got a pet!",
-                description=f"**{data.get('pet_name', 'A pet')}** from **{source}**",
+                title=tr("You got a pet!", loc),
+                description=tr("**{pet}** from **{source}**", loc,
+                               pet=data.get('pet_name') or tr('A pet', loc), source=source),
                 color="#2ECC71",
             )
             if data.get('killcount'):
-                embed.add_field(name="Kill count", value=str(data['killcount']), inline=True)
+                embed.add_field(name=tr("Kill count", loc), value=str(data['killcount']), inline=True)
             if data.get('duplicate'):
-                embed.add_field(name="Duplicate", value="Yes", inline=True)
+                embed.add_field(name=tr("Duplicate", loc), value=tr("Yes", loc), inline=True)
         elif ntype == 'dm_quest':
             embed = interactions.Embed(
-                title="Quest completed!",
-                description=f"**{data.get('quest_name', 'Unknown quest')}**",
+                title=tr("Quest completed!", loc),
+                description=f"**{data.get('quest_name') or tr('Unknown quest', loc)}**",
                 color="#3498DB",
             )
             if data.get('quests_completed') and data.get('total_quests'):
                 embed.add_field(
-                    name="Progress",
-                    value=f"{data['quests_completed']}/{data['total_quests']} quests",
+                    name=tr("Progress", loc),
+                    value=tr("{done}/{total} quests", loc, done=data['quests_completed'],
+                             total=data['total_quests']),
                     inline=True,
                 )
             if data.get('total_quest_points'):
-                embed.add_field(name="Quest points", value=str(data['total_quest_points']), inline=True)
+                embed.add_field(name=tr("Quest points", loc), value=str(data['total_quest_points']), inline=True)
         elif ntype == 'dm_death':
-            source = data.get('source') or 'Unknown cause'
+            source = data.get('source') or tr('Unknown cause', loc)
             location = data.get('location')
-            loc_text = f" at **{location}**" if location else ""
             embed = interactions.Embed(
-                title="You died...",
+                title=tr("You died...", loc),
                 # The member's own death message, when they have written one.
                 description=(
                     self._member_death_dm_line(db_session, data)
-                    or f"**{player_name}** died to **{source}**{loc_text}"
+                    or (tr("**{player}** died to **{source}** at **{location}**", loc,
+                           player=player_name, source=source, location=location)
+                        if location else
+                        tr("**{player}** died to **{source}**", loc, player=player_name, source=source))
                 ),
                 color="#E74C3C",
             )
         elif ntype == 'dm_diary':
             embed = interactions.Embed(
-                title="Achievement diary completed!",
-                description=f"**{data.get('diary_name', 'Unknown diary')}** ({data.get('diary_tier', '?')})",
+                title=tr("Achievement diary completed!", loc),
+                description=f"**{data.get('diary_name') or tr('Unknown diary', loc)}** ({data.get('diary_tier', '?')})",
                 color="#1ABC9C",
             )
         elif ntype == 'dm_level_up':
-            skills_text = data.get('skills_text') or data.get('skill_name') or 'a skill'
+            skills_text = data.get('skills_text') or data.get('skill_name') or tr('a skill', loc)
             embed = interactions.Embed(
-                title="Level up!",
-                description=f"**{player_name}** advanced: {with_skill_icons(skills_text)}",
+                title=tr("Level up!", loc),
+                description=tr("**{player}** advanced: {skills}", loc, player=player_name,
+                               skills=with_skill_icons(skills_text)),
                 color="#F1C40F",
             )
             if data.get('total_level'):
-                embed.add_field(name="Total level", value=str(data['total_level']), inline=True)
+                embed.add_field(name=tr("Total level", loc), value=str(data['total_level']), inline=True)
             if data.get('combat_level'):
-                embed.add_field(name="Combat level", value=str(data['combat_level']), inline=True)
+                embed.add_field(name=tr("Combat level", loc), value=str(data['combat_level']), inline=True)
         elif ntype == 'dm_name_change':
             embed = interactions.Embed(
-                title="Name change detected:",
-                description=f"Your account, {data.get('old_name')}, has changed names to {player_name}.",
+                title=tr("Name change detected:", loc),
+                description=tr("Your account, {old_name}, has changed names to {new_name}.", loc,
+                               old_name=data.get('old_name') or '', new_name=player_name),
                 color="#00f0f0",
             )
             embed.add_field(
-                name="Is this a mistake?",
-                value="Reach out in [our discord](https://discord.gg/droptracker)",
+                name=tr("Is this a mistake?", loc),
+                value=tr("Reach out in [our discord](https://discord.gg/droptracker)", loc),
             )
 
         if embed is None:
@@ -5019,6 +5126,7 @@ class NotificationService:
         from db.models import NotifiedSubmission
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
             
             # Dedicated PB channel, falling back to the loot channel (the
@@ -5078,9 +5186,9 @@ class NotificationService:
             # Get embed template
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('pb', group_id)
+                embed_template = await self._group_embed('pb', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('pb', 1)
+                embed_template = await self._group_embed('pb', 1, loc)
             if group_id == 2:
                 embed_template = await self.remove_group_field(embed_template)
             
@@ -5184,7 +5292,7 @@ class NotificationService:
                     "{boss}": boss_name or "",
                     "{time}": time_formatted or "",
                 },
-                formatted_name, video_url,
+                formatted_name, video_url, loc=loc,
             )
 
             # Components V2, when this group has an active layout for personal
@@ -5203,7 +5311,7 @@ class NotificationService:
 
             # Send message
             content = self._message_text(group_id, "pb", replacements, formatted_name,
-                                         custom_embeds=upgrade_active,
+                                         custom_embeds=upgrade_active, loc=loc,
                                          line=pb_content_line or None,
                                          line_in_embed=pb_line_in_embed)
             notification_text.apply_footer(embed, group_id, "pb", replacements)
@@ -5257,7 +5365,7 @@ class NotificationService:
             is not None
         )
 
-    async def _pet_embed_template(self, db_session, group_id, custom_embeds, is_duplicate):
+    async def _pet_embed_template(self, db_session, group_id, custom_embeds, is_duplicate, loc="en"):
         """``(embed, own_dupe_embed)`` for a pet notification.
 
         A new pet uses the pet design. A duplicate uses the first design that
@@ -5269,7 +5377,7 @@ class NotificationService:
         ``own_dupe_embed`` is True when the group's own duplicate design won.
         """
         if not is_duplicate:
-            return await self.db_ops.get_group_embed('pet', group_id if custom_embeds else 1), False
+            return await self._group_embed('pet', group_id if custom_embeds else 1, loc), False
         candidates = []
         if custom_embeds:
             candidates += [(PET_DUPE_TYPE, group_id), ('pet', group_id)]
@@ -5281,11 +5389,11 @@ class NotificationService:
                 print(f"Couldn't look up the {embed_type} embed for group {gid}: {e}")
                 exists = False
             if exists:
-                embed = await self.db_ops.get_group_embed(embed_type, gid)
+                embed = await self._group_embed(embed_type, gid, loc)
                 if embed:
                     return embed, (embed_type == PET_DUPE_TYPE and gid == group_id)
         # Lookups failed: the pet design is still better than no message.
-        return await self.db_ops.get_group_embed('pet', 1), False
+        return await self._group_embed('pet', 1, loc), False
 
     async def send_pet_notification_with_session(self, notification: NotificationQueue, data: dict, db_session):
         """Send a pet notification to Discord with session"""
@@ -5313,8 +5421,9 @@ class NotificationService:
             is_duplicate = is_new_pet is False
         is_duplicate = bool(is_duplicate)
         update_active = has_custom_embeds(group_id)
+        loc = group_locale(db_session, group_id)
         embed_template, own_dupe_embed = await self._pet_embed_template(
-            db_session, group_id, update_active, is_duplicate
+            db_session, group_id, update_active, is_duplicate, loc
         )
         
         if not embed_template:
@@ -5383,7 +5492,7 @@ class NotificationService:
                 pet_type = PET_DUPE_TYPE if is_duplicate else "pet"
                 content = self._message_text(
                     group_id, pet_type, value_dict, formatted_name,
-                    custom_embeds=update_active,
+                    custom_embeds=update_active, loc=loc,
                     own_type=pet_type if (own_dupe_embed or not is_duplicate) else "pet",
                 )
                 notification_text.apply_footer(embed, group_id, pet_type, value_dict)
@@ -5440,6 +5549,7 @@ class NotificationService:
         from db.models import NotifiedSubmission
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
             #print("Got raw CA data:", data)
             
@@ -5501,9 +5611,9 @@ class NotificationService:
             # Get embed template
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('ca', group_id)
+                embed_template = await self._group_embed('ca', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('ca', 1)
+                embed_template = await self._group_embed('ca', 1, loc)
             
             # Tier + progress off one cached threshold table. Fetching it per
             # notification (twice, uncached) meant a flaky wiki call rendered
@@ -5551,9 +5661,9 @@ class NotificationService:
             formatted_name = get_formatted_name(player_name, group_id, db_session, player_id=player_id)
             completed_tier = data.get('completed_tier')
             content = self._message_text(group_id, "ca", value_dict, formatted_name,
-                                         custom_embeds=upgrade_active,
+                                         custom_embeds=upgrade_active, loc=loc,
                                          fallback=(notification_text.completed_ca_tier_content(
-                                             str(completed_tier), formatted_name)
+                                             str(completed_tier), formatted_name, loc)
                                                    if completed_tier else None),
                                          prefer_fallback=bool(completed_tier))
             notification_text.apply_footer(embed, group_id, "ca", value_dict)
@@ -5603,6 +5713,7 @@ class NotificationService:
         from db.models import NotifiedSubmission
         try:
             group_id = notification.group_id
+            loc = group_locale(db_session, group_id)
             player_id = notification.player_id
             #print(f"Found a collection log notification to send in {group_id}")
 
@@ -5653,9 +5764,9 @@ class NotificationService:
             # Get embed template
             upgrade_active = has_custom_embeds(group_id)
             if upgrade_active:
-                embed_template = await self.db_ops.get_group_embed('clog', group_id)
+                embed_template = await self._group_embed('clog', group_id, loc)
             else:
-                embed_template = await self.db_ops.get_group_embed('clog', 1)
+                embed_template = await self._group_embed('clog', 1, loc)
             
             if group_id == 2:
                 embed_template = await self.remove_group_field(embed_template)
@@ -5699,7 +5810,7 @@ class NotificationService:
                     "{source}": npc_name or "",
                     "{kill_count}": self._kc_text(kc),
                 },
-                formatted_name, video_url,
+                formatted_name, video_url, loc=loc,
             )
 
             if await self._try_send_component_layout(
@@ -5717,8 +5828,8 @@ class NotificationService:
             # Send message
             completed = data.get('completed_collection')
             content = self._message_text(group_id, "clog", replacements, formatted_name,
-                                         custom_embeds=upgrade_active,
-                                         fallback=(notification_text.completed_clog_content(completed, formatted_name)
+                                         custom_embeds=upgrade_active, loc=loc,
+                                         fallback=(notification_text.completed_clog_content(completed, formatted_name, loc)
                                                    if completed else None),
                                          prefer_fallback=bool(completed),
                                          line=clog_content_line or None,

@@ -47,6 +47,8 @@ import time
 from datetime import datetime, timedelta
 from typing import Iterable, List, Optional, Sequence, Tuple
 
+from utils.i18n import group_locale, tr
+
 IMG_ROOT = "/store/droptracker/disc/static/assets/img"
 
 # Env switch. Off by default — see the module docstring.
@@ -431,18 +433,20 @@ def _draw_team_header(bg_img, draw, title: str, total_loot: int, *,
     """``generator.draw_headers`` centred title, with the team/event name in
     place of the group name (draw_headers resolves the group from the DB and
     has no way to say "this is a team")."""
-    from lootboard.generator import black, main_font, yellow
+    from lootboard.generator import black, header_font_for, yellow
     from utils.dynamic_handling import get_dynamic_color, get_value_color
     from utils.format import format_number
 
     prefix = f"{title} - "
     value_text = format_number(total_loot)
+    bg_img_w, _ = bg_img.size
+    # Shrinks only when the line would not fit the image.
+    main_font = header_font_for(draw, prefix + value_text, bg_img_w - 20)
     prefix_bbox = draw.textbbox((0, 0), prefix, font=main_font)
     prefix_width = prefix_bbox[2] - prefix_bbox[0]
     value_bbox = draw.textbbox((0, 0), value_text, font=main_font)
     value_width = value_bbox[2] - value_bbox[0]
 
-    bg_img_w, _ = bg_img.size
     head_loc_x = int((bg_img_w - (prefix_width + value_width)) / 2)
     head_loc_y = 20
     text_color = get_dynamic_color(bg_img) if dynamic_colors else yellow
@@ -454,9 +458,9 @@ def _draw_team_header(bg_img, draw, title: str, total_loot: int, *,
     return bg_img
 
 
-def board_title(event, team) -> str:
-    name = (getattr(team, "name", None) or "Team").strip()
-    event_name = (getattr(event, "name", None) or "Event").strip()
+def board_title(event, team, loc: str = "en") -> str:
+    name = (getattr(team, "name", None) or tr("Team", loc)).strip()
+    event_name = (getattr(event, "name", None) or tr("Event", loc)).strip()
     return f"{name} | {event_name}"
 
 
@@ -524,12 +528,13 @@ async def render_team_board(session, event, team, *, force: bool = False,
         board_data = await FlexibleBoardGenerator()._aggregate_player_data(
             player_ids, partitions, granularity, board_filter)
 
+    board_loc = group_locale(session, group_id)  # the whole server reads the board
     bg_img, draw = _background(session, config)
     bg_img = await draw_drops_on_image(
         bg_img, draw, board_data.group_items, group_id,
         dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
     bg_img = _draw_team_header(
-        bg_img, draw, board_title(event, team), board_data.total_loot,
+        bg_img, draw, board_title(event, team, board_loc), board_data.total_loot,
         dynamic_colors=use_dynamic_colors)
     bg_img = await draw_recent_drops(
         bg_img, draw, board_data.recent_drops, min_value=minimum_value,
@@ -537,7 +542,7 @@ async def render_team_board(session, event, team, *, force: bool = False,
     bg_img = await draw_leaderboard(
         bg_img, draw, board_data.player_totals,
         dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors,
-        session_to_use=session)
+        session_to_use=session, loc=board_loc)
 
     _ensure_public_dir(team_board_dir(group_id, event.id, team.id))
     # Both service accounts regenerate into this tree; _save_public_image

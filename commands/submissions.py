@@ -106,6 +106,7 @@ from data.submissions.manual_proof import (
 )
 from db.models import Player, User, session
 from utils.download import download_player_image
+from utils.i18n import ctx_locale, ldesc, msg, tr, user_locale
 from utils.format import get_command_id, pick_player_by_rsn
 from utils.npc_names import npc_match_key
 from utils.redis import redis_client
@@ -125,12 +126,12 @@ _COLOR_ERROR = 0xE74C3C
 _COLOR_PROOF_PROMPT = 0x3498DB
 _COLOR_QUESTION = 0x3498DB
 
-_TYPE_LABELS = {
-    "drop": "Drop",
-    "clog": "Collection log",
-    "pb": "Personal best",
-    "ca": "Combat achievement",
-    "pet": "Pet",
+_SUBMITTED_TITLES = {
+    "drop": msg("Drop submitted"),
+    "clog": msg("Collection log submitted"),
+    "pb": msg("Personal best submitted"),
+    "ca": msg("Combat achievement submitted"),
+    "pet": msg("Pet submitted"),
 }
 
 # Same catalog queries as the website search (web_api/routes/search.py):
@@ -188,10 +189,10 @@ def _exact_item_name(name: str):
     return row[0] if row else None
 
 
-def resolve_pet_field(raw: str, source: str | None):
+def resolve_pet_field(raw: str, source: str | None, loc: str = "en"):
     """``(pet_name, error, candidates)``: see manual_discord.resolve_pet_input."""
     return resolve_pet_input(raw, source, recorded=recorded_pet_names(),
-                             exact_item=_exact_item_name)
+                             exact_item=_exact_item_name, loc=loc)
 
 
 # ── typed item / NPC names (data/submissions/manual_names.py) ───────────────
@@ -285,7 +286,7 @@ def stash_name_pick(discord_id, surface: str, field: str, raw: str, candidates, 
 def _account_option(required: bool = False):
     return slash_option(
         name="account",
-        description="Which of your claimed accounts this is for (optional if you only have one)",
+        description=ldesc("Which of your claimed accounts this is for (optional if you only have one)"),
         opt_type=OptionType.STRING,
         required=required,
         autocomplete=True,
@@ -300,7 +301,7 @@ def _proof_option():
     picker shows — and an optional option may not precede a required one."""
     return slash_option(
         name="proof",
-        description="Screenshot of it — needed if this counts towards an event (PNG/JPEG/WebP/GIF, 10 MB)",
+        description=ldesc("Screenshot of it — needed if this counts towards an event (PNG/JPEG/WebP/GIF, 10 MB)"),
         opt_type=OptionType.ATTACHMENT,
         required=False,
     )
@@ -309,13 +310,13 @@ def _proof_option():
 # Shared plumbing, module-level so the Submit button (services/submit_panel_discord.py,
 # suggestion #198) goes through exactly the checks /submit does.
 
-def claimed_players(discord_id):
+def claimed_players(discord_id, loc: str = "en"):
     """(players, error_message): every RSN this Discord account has claimed."""
     user = session.query(User).filter(User.discord_id == str(discord_id)).first()
     if user is None:
-        return [], (
+        return [], tr(
             "You don't have a DropTracker account yet. Claim your RuneScape "
-            "account with `/claim-rsn` first, then try again."
+            "account with `/claim-rsn` first, then try again.", loc
         )
     players = (
         session.query(Player)
@@ -324,9 +325,9 @@ def claimed_players(discord_id):
         .all()
     )
     if not players:
-        return [], (
+        return [], tr(
             "You haven't claimed any RuneScape accounts yet. Claim one with "
-            "`/claim-rsn` first — manual submissions only count for accounts you own."
+            "`/claim-rsn` first — manual submissions only count for accounts you own.", loc
         )
     return players, None
 
@@ -345,7 +346,7 @@ def rate_limited(user_id: int) -> bool:
         return False
 
 
-def policy_notices(player) -> list[str]:
+def policy_notices(player, loc: str = "en") -> list[str]:
     """Per-group heads-up lines for groups that hold/exclude this player's
     manual submissions (same preflight the web submit page shows)."""
     try:
@@ -355,8 +356,8 @@ def policy_notices(player) -> list[str]:
         gid_name = {g.group_id: g.group_name for g in groups}
         moderation = manual_moderation_for_player(session, player, list(gid_name))
         lines = [
-            f"**{gid_name.get(gid, f'Group {gid}')}**: this submission "
-            f"{POLICY_NOTICE.get(policy, POLICY_NOTICE_FALLBACK)}."
+            tr(POLICY_NOTICE.get(policy, POLICY_NOTICE_FALLBACK), loc,
+               group=gid_name.get(gid) or tr("Group {id}", loc, id=gid))
             for gid, (_status, policy) in sorted(
                 moderation.items(),
                 key=lambda kv: (gid_name.get(kv[0]) or "").lower(),
@@ -368,11 +369,11 @@ def policy_notices(player) -> list[str]:
         return []
 
 
-async def forward_to_intake(payload: dict, image: tuple | None):
+async def forward_to_intake(payload: dict, image: tuple | None, loc: str = "en"):
     """POST to the intake /manual-submit endpoint. Returns (ok, data|str)."""
     key = (os.getenv("MANUAL_SUBMIT_KEY") or "").strip()
     if not key:
-        return False, "Manual submissions aren't configured on the server right now."
+        return False, tr("Manual submissions aren't configured on the server right now.", loc)
     headers = {MANUAL_SUBMIT_KEY_HEADER: key}
     url = f"{INTAKE_API_URL}/manual-submit"
     try:
@@ -388,7 +389,7 @@ async def forward_to_intake(payload: dict, image: tuple | None):
             else:
                 resp = await client.post(url, json=payload, headers=headers)
     except Exception:
-        return False, "The submission pipeline is unavailable right now — try again shortly."
+        return False, tr("The submission pipeline is unavailable right now — try again shortly.", loc)
     try:
         data = resp.json()
     except Exception:
@@ -401,7 +402,9 @@ async def forward_to_intake(payload: dict, image: tuple | None):
         # written for logs, not for the person who submitted.
         return False, friendly_rejection(
             data,
-            fallback=f"The submission service returned an error ({resp.status_code}).",
+            fallback=tr("The submission service returned an error ({status}).", loc,
+                        status=resp.status_code),
+            loc=loc,
         )
     return True, data
 
@@ -426,18 +429,18 @@ class SubmissionCommands(Extension):
     # Shared plumbing
     # ------------------------------------------------------------------
 
-    def _claimed_players(self, discord_id):
+    def _claimed_players(self, discord_id, loc: str = "en"):
         """(players, error_message): every RSN this Discord account has claimed."""
-        return claimed_players(discord_id)
+        return claimed_players(discord_id, loc)
 
-    def _resolve_player(self, ctx: SlashContext, account: str | None):
+    def _resolve_player(self, ctx: SlashContext, account: str | None, loc: str = "en"):
         """(player, error_message): the claimed player this submission is for.
 
         Mirrors the web rule: you can only submit for accounts you own. With
         one claimed account it's implicit; with several the account option
         (autocompleted) picks one.
         """
-        players, err = self._claimed_players(ctx.author.id)
+        players, err = self._claimed_players(ctx.author.id, loc)
         if err:
             return None, err
         if account:
@@ -445,24 +448,25 @@ class SubmissionCommands(Extension):
             if player is not None:
                 return player, None
             names = ", ".join(f"`{p.player_name}`" for p in players[:10])
-            return None, (
-                f"`{account}` isn't one of your claimed accounts. Yours: {names}."
+            return None, tr(
+                "`{account}` isn't one of your claimed accounts. Yours: {names}.", loc,
+                account=account, names=names,
             )
         if len(players) == 1:
             return players[0], None
         names = ", ".join(f"`{p.player_name}`" for p in players[:10])
-        return None, (
-            f"You have multiple claimed accounts ({names}) — pick one with the "
-            "`account` option."
+        return None, tr(
+            "You have multiple claimed accounts ({names}) — pick one with the "
+            "`account` option.", loc, names=names,
         )
 
     def _rate_limited(self, user_id: int) -> bool:
         return rate_limited(user_id)
 
-    def _policy_notices(self, player) -> list[str]:
-        return policy_notices(player)
+    def _policy_notices(self, player, loc: str = "en") -> list[str]:
+        return policy_notices(player, loc)
 
-    async def _fetch_proof(self, proof: Attachment):
+    async def _fetch_proof(self, proof: Attachment, loc: str = "en"):
         """(bytes | None, content_type, filename, error | warning).
 
         A bad attachment type/size is a hard error (4th element set, bytes
@@ -471,11 +475,11 @@ class SubmissionCommands(Extension):
         """
         content_type = (proof.content_type or "").split(";")[0].strip().lower()
         if content_type not in PROOF_CONTENT_TYPES:
-            return None, None, None, (
-                "That proof file type isn't supported — attach a PNG, JPEG, WebP or GIF image."
+            return None, None, None, tr(
+                "That proof file type isn't supported — attach a PNG, JPEG, WebP or GIF image.", loc
             )
         if (proof.size or 0) > PROOF_MAX_BYTES:
-            return None, None, None, "Proof screenshots are capped at 10 MB."
+            return None, None, None, tr("Proof screenshots are capped at 10 MB.", loc)
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
                 resp = await client.get(proof.url)
@@ -484,9 +488,9 @@ class SubmissionCommands(Extension):
         except Exception:
             return None, None, None, None  # degrade: submit without proof
 
-    async def _forward_to_intake(self, payload: dict, image: tuple | None):
+    async def _forward_to_intake(self, payload: dict, image: tuple | None, loc: str = "en"):
         """POST to the intake /manual-submit endpoint. Returns (ok, data|str)."""
-        return await forward_to_intake(payload, image)
+        return await forward_to_intake(payload, image, loc)
 
     async def _handle_submission(
         self,
@@ -518,13 +522,15 @@ class SubmissionCommands(Extension):
         after the reply is on screen (the proof nudge).
         """
         fields = dict(fields)
-        player, err = self._resolve_player(ctx, account)
+        loc = ctx_locale(ctx)
+        player, err = self._resolve_player(ctx, account, loc)
         if err:
-            return self._error_embed(err), [], None
+            return self._error_embed(err, loc=loc), [], None
 
         if self._rate_limited(player.user_id):
             return self._error_embed(
-                "You're submitting too fast — wait a minute and try again."), [], None
+                tr("You're submitting too fast — wait a minute and try again.", loc),
+                loc=loc), [], None
 
         def ask(field, raw, candidates, text_, allow_as_typed=True):
             async def finish(pick_ctx, chosen):
@@ -535,56 +541,56 @@ class SubmissionCommands(Extension):
                     pick_ctx, sub_type, account, proof, again, confirmed | {field})
 
             token = stash_name_pick(ctx.author.id, "slash", field, raw, candidates, finish)
-            embed = Embed(title="Did you mean…?", description=text_, color=_COLOR_QUESTION)
+            embed = Embed(title=tr("Did you mean…?", loc), description=text_, color=_COLOR_QUESTION)
             return embed, pick_components(token, candidates,
-                                          allow_as_typed=allow_as_typed), None
+                                          allow_as_typed=allow_as_typed, loc=loc), None
 
         if sub_type == "pet" and fields.get("item_name") and "item_name" not in confirmed:
             pet_name, pet_err, candidates = resolve_pet_field(
-                fields["item_name"], fields.get("npc_name"))
+                fields["item_name"], fields.get("npc_name"), loc)
             if pet_err:
                 if 0 < len(candidates) <= 5:
                     # The processor refuses a pet it can't place, so "keep
                     # what I typed" would only fail a second time.
                     return ask("item_name", fields["item_name"], candidates,
-                               f"{pet_err} Nothing has been submitted yet.",
+                               tr("{error} Nothing has been submitted yet.", loc, error=pet_err),
                                allow_as_typed=False)
-                return self._error_embed(pet_err), [], None
+                return self._error_embed(pet_err, loc=loc), [], None
             fields["item_name"] = pet_name
 
         fields, corrections, question = resolve_typed_names(sub_type, fields, confirmed)
         if question:
             return ask(question["field"], question["raw"], question["candidates"],
-                       question_text(question))
+                       question_text(question, loc))
 
         try:
-            payload = build_manual_payload(sub_type, player.player_name, **fields)
+            payload = build_manual_payload(sub_type, player.player_name, **fields, loc=loc)
         except ValueError as e:
-            return self._error_embed(str(e)), [], None
+            return self._error_embed(str(e), loc=loc), [], None
 
         image = None
         proof_warning = None
         if proof is not None:
-            content, content_type, filename, err = await self._fetch_proof(proof)
+            content, content_type, filename, err = await self._fetch_proof(proof, loc)
             if err:
-                return self._error_embed(err), [], None
+                return self._error_embed(err, loc=loc), [], None
             if content is not None:
                 image = (filename, content, content_type)
             else:
-                proof_warning = (
+                proof_warning = tr(
                     "Couldn't fetch your attachment from Discord — the submission "
-                    "was sent **without** proof."
+                    "was sent **without** proof.", loc
                 )
 
-        policy_lines = self._policy_notices(player)
+        policy_lines = self._policy_notices(player, loc)
 
-        ok, result = await self._forward_to_intake(payload, image)
+        ok, result = await self._forward_to_intake(payload, image, loc)
         if not ok:
-            return self._error_embed(result, title="Submission not accepted"), [], None
+            return self._error_embed(result, title=tr("Submission not accepted", loc)), [], None
 
-        summary = summarize_submission(sub_type, payload)
-        lines = [f"{summary} for `{player.player_name}`."]
-        lines.extend(correction_lines(corrections))
+        summary = summarize_submission(sub_type, payload, loc)
+        lines = [tr("{summary} for `{player}`.", loc, summary=summary, player=player.player_name)]
+        lines.extend(correction_lines(corrections, loc))
         message = (result.get("message") or "").strip()
         if message:
             lines.append(message)
@@ -595,15 +601,15 @@ class SubmissionCommands(Extension):
             lines.append(f"⚠️ {proof_warning}")
         if policy_lines:
             lines.append("")
-            lines.append("**Heads up about your groups:**")
+            lines.append(tr("**Heads up about your groups:**", loc))
             lines.extend(policy_lines)
 
         embed = Embed(
-            title=f"{_TYPE_LABELS[sub_type]} submitted",
+            title=tr(_SUBMITTED_TITLES[sub_type], loc),
             description="\n".join(lines),
             color=_COLOR_SUCCESS,
         )
-        embed.set_footer(text="Manual submission • notifications post shortly if it was accepted")
+        embed.set_footer(text=tr("Manual submission • notifications post shortly if it was accepted", loc))
         if image is not None and proof is not None:
             embed.set_thumbnail(url=proof.url)
         followup = None
@@ -623,20 +629,21 @@ class SubmissionCommands(Extension):
         if parsed is None:
             return
         token, choice = parsed
+        loc = ctx_locale(ctx)
         try:
             pending = _PENDING_NAME_PICKS.get(token)
             if pending is None or pending[0] < time.monotonic():
                 _PENDING_NAME_PICKS.pop(token, None)
                 return await ctx.edit_origin(
-                    embeds=[Embed(title="That expired",
-                                  description="Nothing was submitted. Send it again.",
+                    embeds=[Embed(title=tr("That expired", loc),
+                                  description=tr("Nothing was submitted. Send it again.", loc),
                                   color=_COLOR_ERROR)],
                     components=[])
             _expires, discord_id, surface, field, raw, candidates, finish = pending
             if str(ctx.author.id) != discord_id:
-                return await ctx.send("That button isn't for you.", ephemeral=True)
+                return await ctx.send(tr("That button isn't for you.", loc), ephemeral=True)
             if isinstance(choice, int) and choice >= len(candidates):
-                return await ctx.send("That option is no longer available.", ephemeral=True)
+                return await ctx.send(tr("That option is no longer available.", loc), ephemeral=True)
             # One submission per question, however many times it's tapped.
             _PENDING_NAME_PICKS.pop(token, None)
             conn = getattr(redis_client, "client", None)
@@ -644,7 +651,8 @@ class SubmissionCommands(Extension):
                 log_resolution(conn, surface=surface, kind=field, raw=raw,
                                outcome="cancelled", candidates=candidates)
                 return await ctx.edit_origin(
-                    embeds=[Embed(title="Cancelled", description="Nothing was submitted.",
+                    embeds=[Embed(title=tr("Cancelled", loc),
+                                  description=tr("Nothing was submitted.", loc),
                                   color=_COLOR_ERROR)],
                     components=[])
             chosen = None if choice == PICK_AS_TYPED else candidates[choice]
@@ -660,11 +668,13 @@ class SubmissionCommands(Extension):
         except Exception as e:
             print(f"[submit] name pick failed: {e}")
             try:
-                await ctx.send("Something went wrong. Please try again.", ephemeral=True)
+                await ctx.send(tr("Something went wrong. Please try again.", loc), ephemeral=True)
             except Exception:
                 pass
 
-    def _error_embed(self, message: str, title: str = "Couldn't submit that") -> Embed:
+    def _error_embed(self, message: str, title: str | None = None, loc: str = "en") -> Embed:
+        if title is None:
+            title = tr("Couldn't submit that", loc)
         return Embed(title=title, description=message, color=_COLOR_ERROR)
 
     # ------------------------------------------------------------------
@@ -706,8 +716,9 @@ class SubmissionCommands(Extension):
             channel_id=getattr(ctx, "channel_id", None), summary=summary,
         )
         embed = Embed(
-            title="📸 One screenshot away",
-            description=proof_prompt_text(summary, rows, await self._proof_command_hint()),
+            title=tr("📸 One screenshot away", ctx_locale(ctx)),
+            description=proof_prompt_text(summary, rows, await self._proof_command_hint(),
+                                          loc=ctx_locale(ctx)),
             color=_COLOR_PROOF_PROMPT,
         )
         try:
@@ -746,12 +757,13 @@ class SubmissionCommands(Extension):
             print(f"[submit] proof upload failed: {e}")
             return None
 
-    async def _attach_proof(self, discord_id, proof: Attachment, players, registry):
+    async def _attach_proof(self, discord_id, proof: Attachment, players, registry,
+                            loc: str = "en"):
         """Attach ``proof`` to the caller's still-pending completions and return
         the reply embed. Shared by `/submit proof` and the DM upload path."""
-        err = proof_attachment_error(proof.content_type, proof.size)
+        err = proof_attachment_error(proof.content_type, proof.size, loc)
         if err:
-            return self._error_embed(err, title="Couldn't use that screenshot")
+            return self._error_embed(err, title=tr("Couldn't use that screenshot", loc))
 
         player_ids = [p.player_id for p in players]
         try:
@@ -766,10 +778,10 @@ class SubmissionCommands(Extension):
         targets = [r for r in rows if r["id"] in wanted] or latest_batch(rows)
         if not targets:
             return self._error_embed(
-                "Nothing of yours is waiting on a screenshot right now. Attach one "
-                "with the `proof` option when you submit — or if an admin already "
-                "reviewed it, ask them to take another look.",
-                title="Nothing to attach it to",
+                tr("Nothing of yours is waiting on a screenshot right now. Attach one "
+                   "with the `proof` option when you submit — or if an admin already "
+                   "reviewed it, ask them to take another look.", loc),
+                title=tr("Nothing to attach it to", loc),
             )
 
         by_id = {p.player_id: p for p in players}
@@ -777,8 +789,8 @@ class SubmissionCommands(Extension):
         url = await self._host_proof(owner, proof, targets[0]["id"])
         if url is None:
             return self._error_embed(
-                "Couldn't save that screenshot — try again in a moment.",
-                title="Couldn't attach it",
+                tr("Couldn't save that screenshot — try again in a moment.", loc),
+                title=tr("Couldn't attach it", loc),
             )
         try:
             updated = attach_proof_url(session, [t["id"] for t in targets], player_ids, url)
@@ -789,18 +801,18 @@ class SubmissionCommands(Extension):
             except Exception:
                 pass
             return self._error_embed(
-                "Couldn't save that screenshot — try again in a moment.",
-                title="Couldn't attach it",
+                tr("Couldn't save that screenshot — try again in a moment.", loc),
+                title=tr("Couldn't attach it", loc),
             )
 
         clear_awaiting_proof(getattr(redis_client, "client", None), discord_id)
         if updated <= 0:
             return self._error_embed(
-                attached_summary_text(targets, updated), title="Nothing to attach it to"
+                attached_summary_text(targets, updated, loc), title=tr("Nothing to attach it to", loc)
             )
         embed = Embed(
-            title="Screenshot attached",
-            description=attached_summary_text(targets, updated),
+            title=tr("Screenshot attached", loc),
+            description=attached_summary_text(targets, updated, loc),
             color=_COLOR_SUCCESS,
         )
         embed.set_thumbnail(url=url)
@@ -812,13 +824,13 @@ class SubmissionCommands(Extension):
 
     @slash_command(
         name="submit",
-        description="Manually submit something you received to the DropTracker",
+        description=ldesc("Manually submit something you received to the DropTracker"),
         sub_cmd_name="drop",
-        sub_cmd_description="Submit a drop you received from an NPC or boss — screenshot proof recommended",
+        sub_cmd_description=ldesc("Submit a drop you received from an NPC or boss — screenshot proof recommended"),
     )
     @slash_option(
         name="item",
-        description="The item you received (start typing to search)",
+        description=ldesc("The item you received (start typing to search)"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
@@ -826,7 +838,7 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="npc",
-        description="The NPC or boss it came from (start typing to search)",
+        description=ldesc("The NPC or boss it came from (start typing to search)"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
@@ -836,7 +848,7 @@ class SubmissionCommands(Extension):
     @_account_option()
     @slash_option(
         name="quantity",
-        description="How many you received (default 1)",
+        description=ldesc("How many you received (default 1)"),
         opt_type=OptionType.INTEGER,
         required=False,
         min_value=1,
@@ -844,21 +856,21 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="value",
-        description="GP value of ONE item — leave blank to use the GE price",
+        description=ldesc("GP value of ONE item — leave blank to use the GE price"),
         opt_type=OptionType.INTEGER,
         required=False,
         min_value=0,
     )
     @slash_option(
         name="split_with",
-        description="Others you split it with, comma-separated (RSNs)",
+        description=ldesc("Others you split it with, comma-separated (RSNs)"),
         opt_type=OptionType.STRING,
         required=False,
         max_length=300,
     )
     @slash_option(
         name="split_size",
-        description="How many people it was split between INCLUDING you (for untracked members)",
+        description=ldesc("How many people it was split between INCLUDING you (for untracked members)"),
         opt_type=OptionType.INTEGER,
         required=False,
         min_value=2,
@@ -866,13 +878,13 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="raid_solo",
-        description="Raid loot only: set True if you did the raid on your own",
+        description=ldesc("Raid loot only: set True if you did the raid on your own"),
         opt_type=OptionType.BOOLEAN,
         required=False,
     )
     @slash_option(
         name="vestige_itself",
-        description="DT2 vestiges only: True if it was the vestige itself, not a Gold ring",
+        description=ldesc("DT2 vestiges only: True if it was the vestige itself, not a Gold ring"),
         opt_type=OptionType.BOOLEAN,
         required=False,
     )
@@ -909,13 +921,13 @@ class SubmissionCommands(Extension):
 
     @slash_command(
         name="submit",
-        description="Manually submit something you received to the DropTracker",
+        description=ldesc("Manually submit something you received to the DropTracker"),
         sub_cmd_name="clog",
-        sub_cmd_description="Submit a new collection log unlock — screenshot proof recommended",
+        sub_cmd_description=ldesc("Submit a new collection log unlock — screenshot proof recommended"),
     )
     @slash_option(
         name="item",
-        description="The collection log item you unlocked (start typing to search)",
+        description=ldesc("The collection log item you unlocked (start typing to search)"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
@@ -925,7 +937,7 @@ class SubmissionCommands(Extension):
     @_account_option()
     @slash_option(
         name="source",
-        description="The NPC or boss it came from (optional)",
+        description=ldesc("The NPC or boss it came from (optional)"),
         opt_type=OptionType.STRING,
         required=False,
         autocomplete=True,
@@ -933,7 +945,7 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="kc",
-        description="Your kill count when it dropped (optional)",
+        description=ldesc("Your kill count when it dropped (optional)"),
         opt_type=OptionType.INTEGER,
         required=False,
         min_value=0,
@@ -959,13 +971,13 @@ class SubmissionCommands(Extension):
 
     @slash_command(
         name="submit",
-        description="Manually submit something you received to the DropTracker",
+        description=ldesc("Manually submit something you received to the DropTracker"),
         sub_cmd_name="pb",
-        sub_cmd_description="Submit a new personal best kill time — screenshot proof recommended",
+        sub_cmd_description=ldesc("Submit a new personal best kill time — screenshot proof recommended"),
     )
     @slash_option(
         name="boss",
-        description="The boss the personal best is for (start typing to search)",
+        description=ldesc("The boss the personal best is for (start typing to search)"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
@@ -973,7 +985,7 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="time",
-        description="The kill time, e.g. 1:23.40 (minutes:seconds, decimals allowed)",
+        description=ldesc("The kill time, e.g. 1:23.40 (minutes:seconds, decimals allowed)"),
         opt_type=OptionType.STRING,
         required=True,
         max_length=20,
@@ -982,7 +994,7 @@ class SubmissionCommands(Extension):
     @_account_option()
     @slash_option(
         name="team_size",
-        description="Team size (leave blank for solo)",
+        description=ldesc("Team size (leave blank for solo)"),
         opt_type=OptionType.INTEGER,
         required=False,
         min_value=1,
@@ -999,10 +1011,12 @@ class SubmissionCommands(Extension):
     ):
         time_ms = parse_kill_time_ms(time)
         if time_ms is None:
+            loc = ctx_locale(ctx)
             return await ctx.send(
                 embed=self._error_embed(
-                    f"`{time}` doesn't look like a kill time — try a format like "
-                    "`1:23.40` (minutes:seconds) or `45.6` (seconds)."
+                    tr("`{time}` doesn't look like a kill time — try a format like "
+                       "`1:23.40` (minutes:seconds) or `45.6` (seconds).", loc, time=time),
+                    loc=loc,
                 ),
                 ephemeral=True,
             )
@@ -1017,13 +1031,13 @@ class SubmissionCommands(Extension):
 
     @slash_command(
         name="submit",
-        description="Manually submit something you received to the DropTracker",
+        description=ldesc("Manually submit something you received to the DropTracker"),
         sub_cmd_name="ca",
-        sub_cmd_description="Submit a completed combat achievement task — screenshot proof recommended",
+        sub_cmd_description=ldesc("Submit a completed combat achievement task — screenshot proof recommended"),
     )
     @slash_option(
         name="task",
-        description="The combat achievement task name, e.g. Perfect Zulrah",
+        description=ldesc("The combat achievement task name, e.g. Perfect Zulrah"),
         opt_type=OptionType.STRING,
         required=True,
         min_length=3,
@@ -1031,7 +1045,7 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="tier",
-        description="The task's tier",
+        description=ldesc("The task's tier"),
         opt_type=OptionType.STRING,
         required=True,
         choices=[SlashCommandChoice(name=t.capitalize(), value=t) for t in CA_TIERS],
@@ -1056,13 +1070,13 @@ class SubmissionCommands(Extension):
 
     @slash_command(
         name="submit",
-        description="Manually submit something you received to the DropTracker",
+        description=ldesc("Manually submit something you received to the DropTracker"),
         sub_cmd_name="pet",
-        sub_cmd_description="Submit a pet drop — screenshot proof recommended",
+        sub_cmd_description=ldesc("Submit a pet drop — screenshot proof recommended"),
     )
     @slash_option(
         name="pet",
-        description="The pet you received (start typing to search, e.g. Vorki)",
+        description=ldesc("The pet you received (start typing to search, e.g. Vorki)"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
@@ -1072,7 +1086,7 @@ class SubmissionCommands(Extension):
     @_account_option()
     @slash_option(
         name="source",
-        description="The NPC or boss it came from (optional)",
+        description=ldesc("The NPC or boss it came from (optional)"),
         opt_type=OptionType.STRING,
         required=False,
         autocomplete=True,
@@ -1080,7 +1094,7 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="kc",
-        description="Your kill count when it dropped (optional)",
+        description=ldesc("Your kill count when it dropped (optional)"),
         opt_type=OptionType.INTEGER,
         required=False,
         min_value=0,
@@ -1106,13 +1120,13 @@ class SubmissionCommands(Extension):
 
     @slash_command(
         name="submit",
-        description="Manually submit something you received to the DropTracker",
+        description=ldesc("Manually submit something you received to the DropTracker"),
         sub_cmd_name="proof",
-        sub_cmd_description="Add a screenshot to a submission of yours that is waiting for an admin to review it",
+        sub_cmd_description=ldesc("Add a screenshot to a submission of yours that is waiting for an admin to review it"),
     )
     @slash_option(
         name="screenshot",
-        description="The screenshot proving the submission you already made (PNG/JPEG/WebP/GIF, max 10 MB)",
+        description=ldesc("The screenshot proving the submission you already made (PNG/JPEG/WebP/GIF, max 10 MB)"),
         opt_type=OptionType.ATTACHMENT,
         required=True,
     )
@@ -1125,13 +1139,14 @@ class SubmissionCommands(Extension):
         a specific held submission, so the explicit command stays."""
         await ctx.defer(ephemeral=True)
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
-        players, err = self._claimed_players(ctx.author.id)
+        players, err = self._claimed_players(ctx.author.id, loc)
         if err:
-            return await ctx.send(embed=self._error_embed(err), ephemeral=True)
+            return await ctx.send(embed=self._error_embed(err, loc=loc), ephemeral=True)
 
         registry = load_awaiting_proof(getattr(redis_client, "client", None), ctx.author.id)
-        embed = await self._attach_proof(ctx.author.id, screenshot, players, registry)
+        embed = await self._attach_proof(ctx.author.id, screenshot, players, registry, loc)
         return await ctx.send(embed=embed, ephemeral=True)
 
     # ------------------------------------------------------------------
@@ -1140,13 +1155,13 @@ class SubmissionCommands(Extension):
 
     @slash_command(
         name="submit",
-        description="Manually submit something you received to the DropTracker",
+        description=ldesc("Manually submit something you received to the DropTracker"),
         sub_cmd_name="event-task",
-        sub_cmd_description="Send proof for a manual (custom) event task so an organizer can approve it",
+        sub_cmd_description=ldesc("Send proof for a manual (custom) event task so an organizer can approve it"),
     )
     @slash_option(
         name="task",
-        description="The event task (start typing — lists the manual tasks of events you're in)",
+        description=ldesc("The event task (start typing — lists the manual tasks of events you're in)"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
@@ -1154,13 +1169,13 @@ class SubmissionCommands(Extension):
     )
     @slash_option(
         name="screenshot",
-        description="Proof that you did it (PNG/JPEG/WebP/GIF, max 10 MB)",
+        description=ldesc("Proof that you did it (PNG/JPEG/WebP/GIF, max 10 MB)"),
         opt_type=OptionType.ATTACHMENT,
         required=True,
     )
     @slash_option(
         name="note",
-        description="Anything the organizer should know, e.g. which skill you rolled",
+        description=ldesc("Anything the organizer should know, e.g. which skill you rolled"),
         opt_type=OptionType.STRING,
         required=False,
         max_length=NOTE_MAX,
@@ -1179,33 +1194,35 @@ class SubmissionCommands(Extension):
 
     async def _run_event_task_claim(self, ctx, task: str, screenshot: Attachment,
                                     note: str | None) -> Embed:
-        players, err = self._claimed_players(ctx.author.id)
+        loc = ctx_locale(ctx)
+        players, err = self._claimed_players(ctx.author.id, loc)
         if err:
-            return self._error_embed(err)
+            return self._error_embed(err, loc=loc)
         user = session.query(User).filter(User.discord_id == str(ctx.author.id)).first()
         if user is not None and self._rate_limited(user.user_id):
             return self._error_embed(
-                "You're submitting too quickly — wait a minute and try again.")
+                tr("You're submitting too quickly — wait a minute and try again.", loc), loc=loc)
 
-        err = proof_attachment_error(screenshot.content_type, screenshot.size)
+        err = proof_attachment_error(screenshot.content_type, screenshot.size, loc)
         if err:
-            return self._error_embed(err, title="Couldn't use that screenshot")
+            return self._error_embed(err, title=tr("Couldn't use that screenshot", loc))
 
         try:
-            tasks = eligible_event_tasks(session, [p.player_id for p in players])
+            tasks = eligible_event_tasks(session, [p.player_id for p in players], loc)
         except Exception as e:
             print(f"[submit event-task] eligibility lookup failed: {e}")
             try:
                 session.rollback()
             except Exception:
                 pass
-            return self._error_embed("Couldn't load your events — try again in a moment.")
+            return self._error_embed(
+                tr("Couldn't load your events — try again in a moment.", loc), loc=loc)
         if not tasks:
             return self._error_embed(
-                "None of your accounts is on a team in a running event with a "
-                "manual task left to complete. Tasks that track drops, kills or "
-                "XP count by themselves — use `/submit drop` (etc.) for those.",
-                title="No manual event tasks for you",
+                tr("None of your accounts is on a team in a running event with a "
+                   "manual task left to complete. Tasks that track drops, kills or "
+                   "XP count by themselves — use `/submit drop` (etc.) for those.", loc),
+                title=tr("No manual event tasks for you", loc),
             )
 
         picked = parse_event_task_choice(task)
@@ -1217,15 +1234,16 @@ class SubmissionCommands(Extension):
             matches = match_typed_event_task(tasks, task)
         if not matches:
             return self._error_embed(
-                f"`{task[:100]}` isn't a manual task you can submit for. Pick one "
-                "from the list that appears as you type.",
-                title="Task not found",
+                tr("`{task}` isn't a manual task you can submit for. Pick one "
+                   "from the list that appears as you type.", loc, task=task[:100]),
+                title=tr("Task not found", loc),
             )
         if len(matches) > 1:
             listed = "\n".join(f"• {m.choice_name(True)}" for m in matches[:10])
             return self._error_embed(
-                f"That matches more than one task — pick one from the list:\n{listed}",
-                title="Which task?",
+                tr("That matches more than one task — pick one from the list:\n{listed}",
+                   loc, listed=listed),
+                title=tr("Which task?", loc),
             )
         claim = matches[0]
 
@@ -1233,8 +1251,8 @@ class SubmissionCommands(Extension):
         url = await self._host_event_task_proof(owner, screenshot, claim)
         if url is None:
             return self._error_embed(
-                "Couldn't save that screenshot — try again in a moment.",
-                title="Couldn't submit that")
+                tr("Couldn't save that screenshot — try again in a moment.", loc),
+                title=tr("Couldn't submit that", loc))
         try:
             completion_id = file_event_task_claim(
                 session, claim, proof_url=url, note=note,
@@ -1244,27 +1262,29 @@ class SubmissionCommands(Extension):
                 session.rollback()
             except Exception:
                 pass
-            return self._error_embed(str(e))
+            return self._error_embed(e.text(loc), loc=loc)
         except Exception as e:
             print(f"[submit event-task] claim failed: {e}")
             try:
                 session.rollback()
             except Exception:
                 pass
-            return self._error_embed("Couldn't submit that — try again in a moment.")
+            return self._error_embed(
+                tr("Couldn't submit that — try again in a moment.", loc), loc=loc)
 
         lines = [
-            f"**{claim.task_label}** for **{claim.team_name}** in **{claim.event_name}**"
-            f" (as `{claim.player_name}`).",
-            "An event organizer will review your screenshot — the tile counts once "
-            "they approve it.",
+            tr("**{task}** for **{team}** in **{event}** (as `{player}`).", loc,
+               task=claim.task_label, team=claim.team_name, event=claim.event_name,
+               player=claim.player_name),
+            tr("An event organizer will review your screenshot — the tile counts once "
+               "they approve it.", loc),
         ]
         if note:
-            lines.append(f"-# Note: {note.strip()[:NOTE_MAX]}")
-        embed = Embed(title="Sent for review", description="\n".join(lines),
+            lines.append(tr("-# Note: {note}", loc, note=note.strip()[:NOTE_MAX]))
+        embed = Embed(title=tr("Sent for review", loc), description="\n".join(lines),
                       color=_COLOR_SUCCESS)
         embed.set_thumbnail(url=url)
-        embed.set_footer(text=f"Submission #{completion_id}")
+        embed.set_footer(text=tr("Submission #{id}", loc, id=completion_id))
         return embed
 
     async def _host_event_task_proof(self, player, proof: Attachment, claim):
@@ -1314,10 +1334,11 @@ class SubmissionCommands(Extension):
             if registry is None:
                 return
             self._refresh_session()
-            players, err = self._claimed_players(author.id)
+            loc = user_locale(session, discord_id=author.id)
+            players, err = self._claimed_players(author.id, loc)
             if err:
                 return
-            embed = await self._attach_proof(author.id, attachments[0], players, registry)
+            embed = await self._attach_proof(author.id, attachments[0], players, registry, loc)
             await message.reply(embed=embed)
         except Exception as e:
             print(f"[submit] proof DM handling failed: {e}")
@@ -1392,7 +1413,7 @@ class SubmissionCommands(Extension):
             if err:
                 return await ctx.send(choices=[])
             tasks = filter_event_tasks(
-                eligible_event_tasks(session, [p.player_id for p in players]),
+                eligible_event_tasks(session, [p.player_id for p in players], ctx_locale(ctx)),
                 ctx.input_text or "")
             show_player = len({t.player_id for t in tasks}) > 1
             choices = [{"name": t.choice_name(show_player), "value": t.value}

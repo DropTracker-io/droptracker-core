@@ -256,14 +256,18 @@ def resolve_emoji_refs(keys: Sequence[str]) -> Dict[str, str]:
     return out
 
 
-def common_tokens(directory_url: Optional[str]) -> Dict[str, str]:
-    """Tokens that are the same for every boss in a pass."""
+def common_tokens(directory_url: Optional[str], loc: str = "en") -> Dict[str, str]:
+    """Tokens that are the same for every boss in a pass. ``{month_name}`` is
+    in ``loc`` (the group's language)."""
+    from utils.hof import MONTH_NAMES
+    from utils.i18n import tr
+
     return {
         "{site_url}": WEBSITE_URL,
         "{pbs_url}": f"{WEBSITE_URL}/personal-bests",
         "{directory_url}": directory_url or "",
         "{coins_emoji}": coins_emoji(),
-        "{month_name}": datetime.datetime.now().strftime("%B"),
+        "{month_name}": tr(MONTH_NAMES[datetime.datetime.now().month - 1], loc),
     }
 
 

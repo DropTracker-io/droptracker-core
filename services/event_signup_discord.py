@@ -34,6 +34,7 @@ from interactions.api.events import Component
 
 from db.models import Event, EventTeam, Player, User, session
 from services import event_signup as sus
+from utils.i18n import ctx_locale, tr
 
 log = logging.getLogger("event_signup_discord")
 
@@ -69,10 +70,10 @@ def _load_event(event_id: int):
     return session.query(Event).filter(Event.id == event_id).first()
 
 
-async def _need_account_link(ctx) -> None:
+async def _need_account_link(ctx, loc: str = "en") -> None:
     await ctx.send(
-        "You don't have an OSRS account linked yet. Sign in at "
-        "https://www.droptracker.io and link an account, then try again.",
+        tr("You don't have an OSRS account linked yet. Sign in at "
+           "https://www.droptracker.io and link an account, then try again.", loc),
         ephemeral=True,
     )
 
@@ -90,17 +91,22 @@ class EventSignupButtons(Extension):
         relay integration's bot forwards (services/discord_relay.py), whose
         ``ctx`` is a ``RelayComponentContext`` answering through the token."""
         custom_id = getattr(ctx, "custom_id", "") or ""
+        if not custom_id.startswith((_PROMPT, _ACCT, _TEAM)):
+            return
+        # Every step is an ephemeral reply only the clicker sees.
+        loc = ctx_locale(ctx)
         try:
             if custom_id.startswith(_PROMPT):
-                await self._start(ctx, int(custom_id[len(_PROMPT):]))
+                await self._start(ctx, int(custom_id[len(_PROMPT):]), loc)
             elif custom_id.startswith(_ACCT):
-                await self._pick_account(ctx, int(custom_id[len(_ACCT):]))
+                await self._pick_account(ctx, int(custom_id[len(_ACCT):]), loc)
             elif custom_id.startswith(_TEAM):
                 _, rest = custom_id.split(":", 1)
                 event_id_s, player_id_s = rest.split(":", 1)
-                await self._finalize(ctx, int(event_id_s), int(player_id_s))
+                await self._finalize(ctx, int(event_id_s), int(player_id_s), loc)
         except sus.SignupError as exc:
-            await self._reply(ctx, f"⚠️ {exc.detail}")
+            # SignupError details are English keys (msg() in event_signup).
+            await self._reply(ctx, f"⚠️ {tr(exc.detail, loc)}")
         except IntegrityError:
             # web59a unique backstop: a double click raced its twin and lost —
             # from the player's point of view the sign-up WORKED. Don't show
@@ -110,21 +116,21 @@ class EventSignupButtons(Extension):
             except Exception:
                 pass
             await self._reply(
-                ctx, "✅ You're already signed up — your team placement is set.")
+                ctx, "✅ " + tr("You're already signed up — your team placement is set.", loc))
         except Exception:
             log.exception("event signup component failed: %s", custom_id)
             try:
-                await self._reply(ctx, "Something went wrong — please try again.")
+                await self._reply(ctx, tr("Something went wrong — please try again.", loc))
             except Exception:
                 pass
 
     # -- step 1: the Sign up button -> account picker ----------------------- #
-    async def _start(self, ctx, event_id: int):
+    async def _start(self, ctx, event_id: int, loc: str = "en"):
         await ctx.defer(ephemeral=True)
         session.expire_all()
         ev = _load_event(event_id)
         if not ev or not sus.is_self_signup_mode(ev):
-            await self._reply(ctx, "Sign-ups for this event aren't open.")
+            await self._reply(ctx, tr("Sign-ups for this event aren't open.", loc))
             return
         # The prompt is a Discord message that outlives the sign-up window: the
         # retire sweep normally strips this button the moment the event begins,
@@ -132,32 +138,32 @@ class EventSignupButtons(Extension):
         # must not still take entries. Re-check here, always.
         closed = sus.signups_closed(ev)
         if closed:
-            await self._reply(ctx, f"\U0001F512 **{ev.name}** — {closed}")
+            await self._reply(ctx, f"\U0001F512 **{ev.name}** — {tr(closed, loc)}")
             return
         players = _linked_players(ctx.user.id)
         if not players:
-            await _need_account_link(ctx)
+            await _need_account_link(ctx, loc)
             return
         # A single account: skip the picker and go straight to team/finalize.
         if len(players) == 1:
-            await self._route_after_account(ctx, ev, players[0][0])
+            await self._route_after_account(ctx, ev, players[0][0], loc)
             return
         options = [
             StringSelectOption(label=name[:100], value=str(pid))
             for pid, name in players[:25]
         ]
         await ctx.send(
-            content=f"**Sign up for {ev.name}** — you can enter with **one** account. "
-                    "Which one?",
+            content=tr("**Sign up for {event}** — you can enter with **one** account. "
+                       "Which one?", loc, event=ev.name),
             components=[ActionRow(StringSelectMenu(
-                *options, placeholder="Choose your account…",
+                *options, placeholder=tr("Choose your account…", loc),
                 custom_id=f"{_ACCT}{event_id}",
             ))],
             ephemeral=True,
         )
 
     # -- step 2: account chosen -> team picker or finalize ------------------ #
-    async def _pick_account(self, ctx, event_id: int):
+    async def _pick_account(self, ctx, event_id: int, loc: str = "en"):
         values = list(getattr(ctx, "values", None) or [])
         if not values:
             return
@@ -169,15 +175,15 @@ class EventSignupButtons(Extension):
         session.expire_all()
         ev = _load_event(event_id)
         if not ev:
-            await self._reply(ctx, "That event no longer exists.")
+            await self._reply(ctx, tr("That event no longer exists.", loc))
             return
-        await self._route_after_account(ctx, ev, int(values[0]))
+        await self._route_after_account(ctx, ev, int(values[0]), loc)
 
-    async def _route_after_account(self, ctx, ev, player_id: int):
+    async def _route_after_account(self, ctx, ev, player_id: int, loc: str = "en"):
         """self_join with a real choice → show teams; otherwise finalize."""
         player = self._owned_player(ctx, player_id)
         if player is None:
-            await self._reply(ctx, "That account isn't linked to your Discord.")
+            await self._reply(ctx, tr("That account isn't linked to your Discord.", loc))
             return
         formation = getattr(ev, "formation_mode", None) or "admin_assign"
         if formation == "self_join":
@@ -185,9 +191,10 @@ class EventSignupButtons(Extension):
             if len(teams) > 1:
                 options = [StringSelectOption(label=t.name[:100], value=str(t.id))
                            for t in teams[:25]]
-                content = f"Which team should **{player.player_name}** join?"
+                content = tr("Which team should **{player}** join?", loc,
+                             player=player.player_name)
                 components = [ActionRow(StringSelectMenu(
-                    *options, placeholder="Choose a team…",
+                    *options, placeholder=tr("Choose a team…", loc),
                     custom_id=f"{_TEAM}{ev.id}:{player_id}",
                 ))]
                 # Edit the ephemeral picker in place when we came from a select
@@ -198,10 +205,10 @@ class EventSignupButtons(Extension):
                     await ctx.send(content=content, components=components, ephemeral=True)
                 return
         # auto_assign / signup_pool / self_join-with-one-team → finalize now.
-        await self._commit_signup(ctx, ev, player, team_id=None)
+        await self._commit_signup(ctx, ev, player, team_id=None, loc=loc)
 
     # -- step 3: team chosen -> finalize ------------------------------------ #
-    async def _finalize(self, ctx, event_id: int, player_id: int):
+    async def _finalize(self, ctx, event_id: int, player_id: int, loc: str = "en"):
         values = list(getattr(ctx, "values", None) or [])
         if not values:
             return
@@ -209,15 +216,15 @@ class EventSignupButtons(Extension):
         session.expire_all()
         ev = _load_event(event_id)
         if not ev:
-            await self._reply(ctx, "That event no longer exists.")
+            await self._reply(ctx, tr("That event no longer exists.", loc))
             return
         player = self._owned_player(ctx, player_id)
         if player is None:
-            await self._reply(ctx, "That account isn't linked to your Discord.")
+            await self._reply(ctx, tr("That account isn't linked to your Discord.", loc))
             return
-        await self._commit_signup(ctx, ev, player, team_id=int(values[0]))
+        await self._commit_signup(ctx, ev, player, team_id=int(values[0]), loc=loc)
 
-    async def _commit_signup(self, ctx, ev, player, team_id):
+    async def _commit_signup(self, ctx, ev, player, team_id, loc: str = "en"):
         try:
             result = sus.perform_signup(
                 session, ev, player, self._user_id(ctx),
@@ -232,15 +239,18 @@ class EventSignupButtons(Extension):
             raise
         self._bump(ev.id)
         if result.get("pooled"):
-            msg = (f"✅ **{player.player_name}** is in the sign-up pool for "
-                   f"**{ev.name}**. Team assignments come later — watch this channel!")
+            msg = "✅ " + tr("**{player}** is in the sign-up pool for **{event}**. "
+                             "Team assignments come later — watch this channel!", loc,
+                             player=player.player_name, event=ev.name)
         elif sus.is_solo(ev):
-            msg = (f"✅ **{player.player_name}** entered **{ev.name}** — it's a "
-                   f"free-for-all, so you're competing on your own. Good luck!")
+            msg = "✅ " + tr("**{player}** entered **{event}** — it's a free-for-all, "
+                             "so you're competing on your own. Good luck!", loc,
+                             player=player.player_name, event=ev.name)
         else:
             team = session.query(EventTeam).filter(EventTeam.id == result["team_id"]).first()
-            tname = team.name if team else "your team"
-            msg = f"✅ **{player.player_name}** joined **{tname}** for **{ev.name}**. Good luck!"
+            tname = team.name if team else tr("your team", loc)
+            msg = "✅ " + tr("**{player}** joined **{team}** for **{event}**. Good luck!", loc,
+                             player=player.player_name, team=tname, event=ev.name)
         await self._reply(ctx, msg)
 
     # -- helpers ------------------------------------------------------------ #

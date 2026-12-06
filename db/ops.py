@@ -335,7 +335,7 @@ class DatabaseOperations:
         finally:
             return True
         
-    async def get_group_embed(self, embed_type: str, group_id: int):
+    async def get_group_embed(self, embed_type: str, group_id: int, locale: str = "en"):
         """
         Retrieve a custom embed configuration for a specific group and embed type.
         
@@ -375,13 +375,23 @@ class DatabaseOperations:
                     stored_embed = db_session.query(GroupEmbed).filter(GroupEmbed.group_id == 1,
                                                                     GroupEmbed.embed_type == embed_type).first()
                 if stored_embed:
+                    # Only the template group's design is a default, so only its
+                    # text is translated (by exact English, placeholders kept for
+                    # replace_placeholders). A group's own design goes out as written.
+                    from utils.i18n import tr_default
+
+                    is_default = stored_embed.group_id == 1
+
+                    def _t(text):
+                        return tr_default(text, locale) if is_default and text else text
+
                     # `url` is what makes the title clickable — markdown in a
                     # title never renders. replace_placeholders resolves any
                     # placeholders in it and falls back to the wiki auto-link
                     # when it is NULL.
-                    embed = Embed(title=stored_embed.title,
+                    embed = Embed(title=_t(stored_embed.title),
                                   url=stored_embed.url or None,
-                                  description=stored_embed.description,
+                                  description=_t(stored_embed.description),
                                   color=stored_embed.color)
                     current_time = datetime.now()
                     if stored_embed.timestamp:
@@ -399,8 +409,8 @@ class DatabaseOperations:
                             field_value = str(field.field_value)
                             field_name.replace("{next_refresh}", f"<t:{refresh_unix}:R>")
                             field_value.replace("{next_refresh}", f"<t:{refresh_unix}:R>")
-                            embed.add_field(name=field_name,
-                                            value=field.field_value,
+                            embed.add_field(name=_t(field_name),
+                                            value=_t(field.field_value),
                                             inline=field.inline)
                     return embed
                 else:

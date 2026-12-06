@@ -59,6 +59,7 @@ from services.component_layout import (
     TYPE_TEXT_DISPLAY,
     _render_block,
     _substitute_line,
+    localize_default_layout,
     parse_accent,
     validate_layout as _validate_component_blocks,
 )
@@ -285,7 +286,17 @@ DEFAULT_LAYOUT: Dict[str, Any] = {
 
 
 def default_layout() -> Dict[str, Any]:
+    """The default, in English: what the website's editor starts from."""
     return _deep_copy(DEFAULT_LAYOUT)
+
+
+def localized_default_layout(locale: Optional[str] = "en") -> Dict[str, Any]:
+    """The default as posted in a group's channel, worded in its language.
+
+    Each text is translated whole by its English (``tr_default``); a group's
+    own layout is never translated.
+    """
+    return localize_default_layout(_deep_copy(DEFAULT_LAYOUT), locale)
 
 
 def _deep_copy(value):
@@ -679,8 +690,12 @@ def within_limits(payload: Dict[str, Any]) -> bool:
 
 def render_entry(layout: Optional[Dict[str, Any]], entry: HofEntry, common: Dict[str, str],
                  pb_default_count: int, emojis: Optional[Dict[str, str]] = None,
-                 log: Optional[Callable[[str], None]] = None) -> Tuple[Optional[Dict[str, Any]], bool]:
+                 log: Optional[Callable[[str], None]] = None,
+                 locale: Optional[str] = "en") -> Tuple[Optional[Dict[str, Any]], bool]:
     """Render with the group's layout, shrinking and falling back as needed.
+
+    ``locale`` words the DEFAULT layout (the group's language); a group's own
+    layout is rendered exactly as written.
 
     Returns ``(payload, used_default)``. Tries the layout at full size, then
     with every leaderboard shortened; if it still does not fit (or renders to
@@ -690,7 +705,7 @@ def render_entry(layout: Optional[Dict[str, Any]], entry: HofEntry, common: Dict
     attempts: List[Tuple[Dict[str, Any], bool]] = []
     if layout is not None:
         attempts.append((layout, False))
-    attempts.append((DEFAULT_LAYOUT, True))
+    attempts.append((localized_default_layout(locale), True))
     for candidate, is_default in attempts:
         for cap in _ROW_CAPS:
             payload = render_layout(candidate, entry, common, pb_default_count, emojis, row_cap=cap)

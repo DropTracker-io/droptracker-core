@@ -27,6 +27,7 @@ from interactions import Extension, listen
 from interactions.api.events import RawGatewayEvent
 
 from services import review_buttons_core as core
+from utils.i18n import group_locale, msg, normalize_locale, tr, user_locale
 
 log = logging.getLogger("review_buttons")
 
@@ -34,7 +35,7 @@ _INTERACTION_COMPONENT = 3
 _CALLBACK_DEFERRED_UPDATE = 6
 _FLAG_EPHEMERAL = 64
 
-_NOT_ALLOWED = ("You can't review submissions for this group. Group admins can, and "
+_NOT_ALLOWED = msg("You can't review submissions for this group. Group admins can, and "
                 "so can anyone with the review staff role set in the group's settings.")
 
 
@@ -49,6 +50,8 @@ def _facts(data: dict) -> dict:
         "guild_id": data.get("guild_id"),
         "permissions": member.get("permissions"),
         "roles": member.get("roles") or [],
+        # The clicker's Discord client language (their stored choice wins, see decide()).
+        "locale": data.get("locale"),
     }
 
 
@@ -120,7 +123,23 @@ def _pending_drop_count(s, group_id: int):
         return None
 
 
-def _decide_drop(s, parsed: dict, facts: dict):
+class _ClientLocale:
+    """Just enough of an interaction context for ``user_locale``."""
+
+    def __init__(self, locale):
+        self.locale = locale
+
+
+def _clicker_locale(s, facts: dict) -> str:
+    """Language for replies only the clicker sees."""
+    try:
+        return user_locale(s, discord_id=facts.get("discord_id") or None,
+                           ctx=_ClientLocale(facts.get("locale")))
+    except Exception:
+        return normalize_locale(facts.get("locale"))
+
+
+def _decide_drop(s, parsed: dict, facts: dict, loc: str = "en"):
     """``(ok, status_line_or_error, undo_custom_id)`` for a held manual drop."""
     from db.models import AuditLog, Group
     from services.drop_moderation import (
@@ -133,14 +152,14 @@ def _decide_drop(s, parsed: dict, facts: dict):
     group_id, drop_id, action = parsed["group_id"], parsed["drop_id"], parsed["action"]
     group = s.query(Group).filter(Group.group_id == group_id).first()
     if group is None:
-        return False, "That group no longer exists.", None
+        return False, tr("That group no longer exists.", loc), None
     user_id = _linked_user_id(s, facts["discord_id"])
     if not core.may_review(
             interaction_guild_id=facts["guild_id"], group_guild_id=group.guild_id,
             is_group_admin=_is_group_admin(s, user_id, [group_id]),
             member_permissions=facts["permissions"], member_role_ids=facts["roles"],
             review_role_id=_review_role(s, group_id)):
-        return False, _NOT_ALLOWED, None
+        return False, tr(_NOT_ALLOWED, loc), None
     handler = {"approve": approve_drop_for_group, "reject": reject_drop_for_group,
                "undo": undo_review_for_group}[action]
     try:
@@ -169,18 +188,20 @@ def _decide_drop(s, parsed: dict, facts: dict):
         except Exception as e:
             print(f"[review_buttons] event mirror failed for drop {drop_id}: {e}")
     who = f"<@{facts['discord_id']}>"
+    # The card is public in the group's review channel: the group's language.
+    gloc = group_locale(s, group_id)
     # Counted after the commit above, so it reflects this decision.
     left = _pending_drop_count(s, group_id) if action != "undo" else None
     if action == "approve":
-        return (True, core.with_backlog(f"✅ Approved by {who}", left),
+        return (True, core.with_backlog(tr("✅ Approved by {who}", gloc, who=who), left, gloc),
                 core.drop_custom_id("undo", group_id, drop_id))
     if action == "reject":
-        return (True, core.with_backlog(f"❌ Rejected by {who}", left),
+        return (True, core.with_backlog(tr("❌ Rejected by {who}", gloc, who=who), left, gloc),
                 core.drop_custom_id("undo", group_id, drop_id))
-    return True, f"↩️ {who} took that back. It's waiting for review again.", None
+    return True, tr("↩️ {who} took that back. It's waiting for review again.", gloc, who=who), None
 
 
-def _decide_event(s, parsed: dict, facts: dict):
+def _decide_event(s, parsed: dict, facts: dict, loc: str = "en"):
     """``(ok, status_line_or_error, None)`` for a pending event completion."""
     from db.models import Event, EventCompletion, EventGroup, Group
     from services import event_review
@@ -188,12 +209,12 @@ def _decide_event(s, parsed: dict, facts: dict):
     comp = (s.query(EventCompletion)
             .filter(EventCompletion.id == parsed["completion_id"]).first())
     if comp is None:
-        return False, "That completion no longer exists.", None
+        return False, tr("That completion no longer exists.", loc), None
     ev = s.query(Event).filter(Event.id == comp.event_id).first()
     if ev is None:
-        return False, "That event no longer exists.", None
+        return False, tr("That event no longer exists.", loc), None
     if not ev.group_id:
-        return False, "Staff-run events are reviewed on the website.", None
+        return False, tr("Staff-run events are reviewed on the website.", loc), None
     # Clan-vs-clan: any accepted participating clan may co-manage, the same
     # rule as the website (web_api/routes/events._assert_event_admin).
     group_ids = {ev.group_id}
@@ -212,7 +233,7 @@ def _decide_event(s, parsed: dict, facts: dict):
             is_event_manager=_is_event_manager(s, user_id, group_ids),
             member_permissions=facts["permissions"], member_role_ids=facts["roles"],
             review_role_id=_review_role(s, here.group_id) if here else None):
-        return False, _NOT_ALLOWED, None
+        return False, tr(_NOT_ALLOWED, loc), None
     extra = {"via": "discord", "discord_user_id": facts["discord_id"]}
     try:
         if parsed["action"] == "approve":
@@ -227,12 +248,14 @@ def _decide_event(s, parsed: dict, facts: dict):
     # event_review.confirm/reject have committed by here, so this count
     # already excludes the row just decided.
     left = _pending_event_count(s, ev.id)
+    # Public card in the channel it was clicked in: that server's group.
+    gloc = group_locale(s, here.group_id if here else ev.group_id)
     if parsed["action"] == "approve":
-        return True, core.with_backlog(f"✅ Approved by {who}", left), None
-    return True, core.with_backlog(f"❌ Rejected by {who}", left), None
+        return True, core.with_backlog(tr("✅ Approved by {who}", gloc, who=who), left, gloc), None
+    return True, core.with_backlog(tr("❌ Rejected by {who}", gloc, who=who), left, gloc), None
 
 
-def _decide_hold(s, parsed: dict, facts: dict):
+def _decide_hold(s, parsed: dict, facts: dict, loc: str = "en"):
     """``(ok, status_line_or_error, undo_custom_id)`` for a held manual
     clog/pb/ca/pet notification (services/manual_hold_review). Same reviewers
     as a held drop."""
@@ -242,14 +265,14 @@ def _decide_hold(s, parsed: dict, facts: dict):
     group_id, notif_id, action = parsed["group_id"], parsed["notification_id"], parsed["action"]
     group = s.query(Group).filter(Group.group_id == group_id).first()
     if group is None:
-        return False, "That group no longer exists.", None
+        return False, tr("That group no longer exists.", loc), None
     user_id = _linked_user_id(s, facts["discord_id"])
     if not core.may_review(
             interaction_guild_id=facts["guild_id"], group_guild_id=group.guild_id,
             is_group_admin=_is_group_admin(s, user_id, [group_id]),
             member_permissions=facts["permissions"], member_role_ids=facts["roles"],
             review_role_id=_review_role(s, group_id)):
-        return False, _NOT_ALLOWED, None
+        return False, tr(_NOT_ALLOWED, loc), None
     handler = {"approve": mhr.approve, "reject": mhr.reject, "undo": mhr.undo}[action]
     try:
         result = handler(s, notif_id, group_id, reviewer_user_id=user_id)
@@ -267,11 +290,13 @@ def _decide_hold(s, parsed: dict, facts: dict):
     ))
     s.commit()
     who = f"<@{facts['discord_id']}>"
+    gloc = group_locale(s, group_id)
     if action == "approve":
-        return True, f"✅ Approved by {who} — posting it now.", core.hold_custom_id("undo", group_id, notif_id)
+        return (True, tr("✅ Approved by {who} — posting it now.", gloc, who=who),
+                core.hold_custom_id("undo", group_id, notif_id))
     if action == "reject":
-        return True, f"❌ Rejected by {who}", core.hold_custom_id("undo", group_id, notif_id)
-    return True, f"↩️ {who} took that back. It's waiting for review again.", None
+        return True, tr("❌ Rejected by {who}", gloc, who=who), core.hold_custom_id("undo", group_id, notif_id)
+    return True, tr("↩️ {who} took that back. It's waiting for review again.", gloc, who=who), None
 
 
 def decide(parsed: dict, facts: dict):
@@ -279,16 +304,31 @@ def decide(parsed: dict, facts: dict):
     from db.models.base import Session
 
     s = Session()
+    loc = normalize_locale(facts.get("locale"))
     try:
+        loc = _clicker_locale(s, facts)
         if parsed["kind"] == "drop":
-            return _decide_drop(s, parsed, facts)
+            return _decide_drop(s, parsed, facts, loc)
         if parsed["kind"] == "hold":
-            return _decide_hold(s, parsed, facts)
-        return _decide_event(s, parsed, facts)
+            return _decide_hold(s, parsed, facts, loc)
+        return _decide_event(s, parsed, facts, loc)
     except Exception:
         s.rollback()
         log.exception("[ReviewButtons] review failed: %s", parsed)
-        return False, "Something went wrong. Please try again, or review on the website.", None
+        return False, tr("Something went wrong. Please try again, or review on the website.", loc), None
+    finally:
+        s.close()
+
+
+def _group_card_locale(group_id) -> str:
+    """The group's language, in its own session (called in a worker thread)."""
+    from db.models.base import Session
+
+    s = Session()
+    try:
+        return group_locale(s, group_id)
+    except Exception:
+        return "en"
     finally:
         s.close()
 
@@ -346,14 +386,20 @@ class ReviewButtons(Extension):
             await responder.followup({"content": text, "flags": _FLAG_EPHEMERAL})
             return
         message = data.get("message") or {}
+        # The card is public in the group's review channel: its buttons in the
+        # group's language (event cards carry no Undo/Approve rows we add).
+        card_loc = "en"
+        if parsed["kind"] in ("drop", "hold") and parsed.get("group_id"):
+            card_loc = await asyncio.to_thread(_group_card_locale, parsed["group_id"])
         if parsed["action"] == "undo":
             if parsed["kind"] == "hold":
                 edit = core.undone_message(message, text, parsed["group_id"],
-                                           parsed["notification_id"], kind="hold")
+                                           parsed["notification_id"], kind="hold", loc=card_loc)
             else:
-                edit = core.undone_message(message, text, parsed["group_id"], parsed["drop_id"])
+                edit = core.undone_message(message, text, parsed["group_id"], parsed["drop_id"],
+                                           loc=card_loc)
         else:
-            edit = core.decided_message(message, text, undo_id)
+            edit = core.decided_message(message, text, undo_id, loc=card_loc)
         edit["allowed_mentions"] = {"parse": []}
         try:
             await responder.edit_original(edit)

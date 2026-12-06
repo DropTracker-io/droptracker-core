@@ -23,6 +23,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional, Sequence
 
+from utils.i18n import msg, tr
 from utils.site_urls import WEBSITE_URL, player_url
 
 #: Rows per board page. Ten keeps a page inside one screen on a phone.
@@ -34,18 +35,19 @@ PERIOD_SELECT_PREFIX = "gpts_period:"
 
 #: Slash-option choices and the first four rows of the period picker.
 PRESETS = (
-    ("all", "All-time"),
-    ("month", "This month"),
-    ("week", "This week"),
-    ("day", "Today"),
+    ("all", msg("All-time")),
+    ("month", msg("This month")),
+    ("week", msg("This week")),
+    ("day", msg("Today")),
 )
 
 #: A Discord select holds 25 options; the presets take four.
 MAX_SEASON_OPTIONS = 21
 
 _MONTHS = (
-    "January", "February", "March", "April", "May", "June", "July",
-    "August", "September", "October", "November", "December",
+    msg("January"), msg("February"), msg("March"), msg("April"), msg("May"), msg("June"),
+    msg("July"), msg("August"), msg("September"), msg("October"), msg("November"),
+    msg("December"),
 )
 
 
@@ -114,32 +116,33 @@ def season_id_of(period: str) -> Optional[int]:
         return None
 
 
-def period_label(token: str, seasons: Sequence[dict] = ()) -> str:
+def period_label(token: str, seasons: Sequence[dict] = (), loc: str = "en") -> str:
     """A resolved period token, the way a person would say it."""
     token = (token or "").strip()
     sid = season_id_of(token)
     if sid is not None:
         for season in seasons:
             if int(season.get("id", -1)) == sid:
-                return str(season.get("name") or f"Season {sid}")
-        return f"Season {sid}"
+                return str(season.get("name") or tr("Season {id}", loc, id=sid))
+        return tr("Season {id}", loc, id=sid)
     if token.lower() == "all":
-        return "All-time"
+        return tr("All-time", loc)
     if len(token) == 6 and token.isdigit():
         month = int(token[4:])
         if 1 <= month <= 12:
-            return f"{_MONTHS[month - 1]} {token[:4]}"
+            return tr("{month} {year}", loc, month=tr(_MONTHS[month - 1], loc), year=token[:4])
     if len(token) == 8 and token.isdigit():
         month = int(token[4:6])
         if 1 <= month <= 12:
-            return f"{int(token[6:])} {_MONTHS[month - 1]} {token[:4]}"
+            return tr("{day} {month} {year}", loc, day=int(token[6:]),
+                      month=tr(_MONTHS[month - 1], loc), year=token[:4])
     if len(token) == 7 and token[4] in "Ww":
-        return f"Week {int(token[5:])}, {token[:4]}"
-    return token or "All-time"
+        return tr("Week {week}, {year}", loc, week=int(token[5:]), year=token[:4])
+    return token or tr("All-time", loc)
 
 
 def period_options(seasons: Sequence[dict], current: str, *,
-                   now: Optional[datetime] = None) -> list:
+                   now: Optional[datetime] = None, loc: str = "en") -> list:
     """Rows for the period picker: the four presets, then the clan's seasons
     (newest first, as loaded). ``current`` is the resolved token being shown;
     a preset is marked selected when it resolves to that same token today."""
@@ -151,7 +154,7 @@ def period_options(seasons: Sequence[dict], current: str, *,
             resolved = resolve_period(value, now)[0]
         except ValueError:
             resolved = value
-        options.append({"label": label, "value": value, "default": resolved == current})
+        options.append({"label": tr(label, loc), "value": value, "default": resolved == current})
     for season in list(seasons)[:MAX_SEASON_OPTIONS]:
         value = f"season:{int(season['id'])}"
         options.append({
@@ -169,18 +172,18 @@ def leaderboard_url(group_id: int, period: str) -> str:
 # --------------------------------------------------------------------------- #
 # Board
 # --------------------------------------------------------------------------- #
-def _names(standing, limit: int = 3) -> str:
+def _names(standing, limit: int = 3, loc: str = "en") -> str:
     """The row's account names: `Main`, or `Alt` + `Main` on a combined row.
     Hidden accounts are never named (they still count towards the total)."""
     visible = list(standing.visible_accounts)
     shown = " + ".join(f"`{a.name}`" for a in visible[:limit])
     extra = len(visible) - limit
-    return f"{shown} +{extra} more" if extra > 0 else shown
+    return tr("{names} +{extra} more", loc, names=shown, extra=extra) if extra > 0 else shown
 
 
-def standing_line(standing, *, is_viewer: bool = False) -> str:
-    line = f"**{standing.rank}.** {_names(standing)} — **{standing.points:,}**"
-    return f"{line} ◀ you" if is_viewer else line
+def standing_line(standing, *, is_viewer: bool = False, loc: str = "en") -> str:
+    line = f"**{standing.rank}.** {_names(standing, loc=loc)} — **{standing.points:,}**"
+    return tr("{line} ◀ you", loc, line=line) if is_viewer else line
 
 
 def board_view(
@@ -194,6 +197,7 @@ def board_view(
     combined: bool = False,
     viewer_player_ids: Sequence[int] = (),
     page_size: int = PAGE_SIZE,
+    loc: str = "en",
 ) -> dict:
     """One page of a clan's board as a render spec.
 
@@ -214,29 +218,30 @@ def board_view(
     viewer = min(ranked, key=lambda s: s.rank) if ranked else None
 
     rows, page, pages = paginate(shown, page, page_size)
-    label = period_label(period, seasons)
+    label = period_label(period, seasons, loc)
     total_points = sum(s.points for s in standings)
 
-    header = f"**{label}** · {len(standings):,} ranked · {total_points:,} points"
+    header = tr("**{period}** · {ranked} ranked · {points} points", loc,
+                period=label, ranked=f"{len(standings):,}", points=f"{total_points:,}")
     if combined:
-        header += "\n-# RSNs claimed by the same Discord user are counted together."
+        header += "\n" + tr("-# RSNs claimed by the same Discord user are counted together.", loc)
     if rows:
         own_ranks = {s.rank for s in ranked}
-        body = "\n".join(standing_line(s, is_viewer=s.rank in own_ranks) for s in rows)
+        body = "\n".join(standing_line(s, is_viewer=s.rank in own_ranks, loc=loc) for s in rows)
     else:
-        body = "No points have been earned in this period yet."
+        body = tr("No points have been earned in this period yet.", loc)
 
     if viewer is not None:
-        you = f"You: #{viewer.rank} · {viewer.points:,} pts"
+        you = tr("You: #{rank} · {points} pts", loc, rank=viewer.rank, points=f"{viewer.points:,}")
     elif viewer_player_ids:
-        you = "You: not ranked in this period"
+        you = tr("You: not ranked in this period", loc)
     else:
-        you = "Claim your account with /claim-rsn to see your rank"
+        you = tr("Claim your account with /claim-rsn to see your rank", loc)
 
     return {
-        "title": f"{group_name} — Points",
+        "title": tr("{group} — Points", loc, group=group_name),
         "description": f"{header}\n\n{body}",
-        "footer": f"Page {page} of {pages} • {you}",
+        "footer": tr("Page {page} of {pages} • {you}", loc, page=page, pages=pages, you=you),
         "page": page,
         "pages": pages,
         "prev_id": nav_custom_id("prev", group_id, max(1, page - 1), period),
@@ -252,7 +257,7 @@ def board_view(
         "viewer_page": page_of(shown, viewer, page_size) if viewer is not None else None,
         "url": leaderboard_url(group_id, period),
         "period_select_id": period_select_id(group_id),
-        "period_options": period_options(seasons, period),
+        "period_options": period_options(seasons, period, loc=loc),
     }
 
 
@@ -277,9 +282,9 @@ def _unix(when) -> Optional[int]:
     return None
 
 
-def _award_line(award: dict, names: dict, *, show_account: bool) -> str:
+def _award_line(award: dict, names: dict, *, show_account: bool, loc: str = "en") -> str:
     amount = int(award.get("amount") or 0)
-    reason = " ".join(str(award.get("reason") or "").split()) or "award"
+    reason = " ".join(str(award.get("reason") or "").split()) or tr("award", loc)
     if len(reason) > 60:
         reason = reason[:57].rstrip() + "…"
     line = f"**{amount:+,}** · {reason}"
@@ -291,10 +296,12 @@ def _award_line(award: dict, names: dict, *, show_account: bool) -> str:
     return f"{line} · <t:{stamp}:R>" if stamp else line
 
 
-def _standing_sentence(label: str, standing, board_size: int) -> str:
+def _standing_sentence(label: str, standing, board_size: int, loc: str = "en") -> str:
+    """``label`` is already translated ("All-time" / "This month")."""
     if standing is None:
-        return f"{label}: not ranked"
-    return f"{label}: **#{standing.rank}** of {board_size:,} — **{standing.points:,}** pts"
+        return tr("{label}: not ranked", loc, label=label)
+    return tr("{label}: **#{rank}** of {size} — **{points}** pts", loc, label=label,
+              rank=standing.rank, size=f"{board_size:,}", points=f"{standing.points:,}")
 
 
 def player_card(
@@ -306,6 +313,7 @@ def player_card(
     card: Optional[dict] = None,
     other_groups: Sequence[tuple] = (),
     points_active: bool = True,
+    loc: str = "en",
 ) -> dict:
     """The /my-points and /lookup card as a render spec.
 
@@ -320,7 +328,13 @@ def player_card(
 
     names = {int(a["player_id"]): a["name"] for a in accounts}
     ordered = sorted(accounts, key=lambda a: str(a["name"]).lower())
-    who = "Your" if is_self else (f"{ordered[0]['name']}'s" if len(ordered) == 1 else "Their")
+    if is_self:
+        title = tr("Your points", loc)
+    elif len(ordered) == 1:
+        title = tr("{name}'s points", loc, name=ordered[0]["name"])
+    else:
+        title = tr("Their points", loc)
+    all_time_label, month_label = tr("All-time", loc), tr("This month", loc)
     lines: list = []
     fields: list = []
 
@@ -331,12 +345,12 @@ def player_card(
         outside = [a for a in ordered if int(a["player_id"]) not in members]
 
         if not points_active and not all_time:
-            lines.append(f"**{group_name}** doesn't use DropTracker clan points.")
+            lines.append(tr("**{group}** doesn't use DropTracker clan points.", loc, group=group_name))
         elif not in_clan:
-            lines.append(
-                f"None of these accounts are currently in **{group_name}**, so they "
-                "hold no place on its points board."
-            )
+            lines.append(tr(
+                "None of these accounts are currently in **{group}**, so they "
+                "hold no place on its points board.", loc, group=group_name,
+            ))
         elif card.get("combined"):
             # Every in-clan account shares one standing on a combined board.
             standing = next(
@@ -348,16 +362,18 @@ def player_card(
                 None,
             )
             lines.append(f"**{group_name}**")
-            lines.append(_standing_sentence("All-time", standing, len(all_time)))
-            lines.append(_standing_sentence("This month", month_standing, len(month)))
+            lines.append(_standing_sentence(all_time_label, standing, len(all_time), loc))
+            lines.append(_standing_sentence(month_label, month_standing, len(month), loc))
             if len(in_clan) > 1:
-                lines.append(f"-# Combined across {len(in_clan)} accounts on the same Discord user.")
+                lines.append(tr("-# Combined across {count} accounts on the same Discord user.",
+                                loc, count=len(in_clan)))
             if standing is not None and len(in_clan) > 1:
                 by_id = {acc.player_id: acc.points for acc in standing.accounts}
                 fields.append((
-                    "Accounts",
+                    tr("Accounts", loc),
                     "\n".join(
-                        f"`{a['name']}` — {by_id.get(int(a['player_id']), 0):,} pts"
+                        tr("`{name}` — {points} pts", loc, name=a["name"],
+                           points=f"{by_id.get(int(a['player_id']), 0):,}")
                         for a in sorted(in_clan, key=lambda a: -by_id.get(int(a["player_id"]), 0))
                     ),
                     False,
@@ -368,32 +384,34 @@ def player_card(
                 pid = int(account["player_id"])
                 prefix = f"`{account['name']}` — " if len(in_clan) > 1 else ""
                 lines.append(prefix + _standing_sentence(
-                    "All-time", find_standing(all_time, player_id=pid), len(all_time)))
+                    all_time_label, find_standing(all_time, player_id=pid), len(all_time), loc))
                 lines.append(prefix + _standing_sentence(
-                    "This month", find_standing(month, player_id=pid), len(month)))
+                    month_label, find_standing(month, player_id=pid), len(month), loc))
 
         if outside and in_clan:
             fields.append((
-                "Not in this clan",
+                tr("Not in this clan", loc),
                 ", ".join(f"`{a['name']}`" for a in outside)
-                + "\n-# Points only count while an account is a member.",
+                + "\n" + tr("-# Points only count while an account is a member.", loc),
                 False,
             ))
 
         recent = card.get("recent") or []
         if recent:
             fields.append((
-                "Recent awards",
-                "\n".join(_award_line(r, names, show_account=len(in_clan) > 1) for r in recent),
+                tr("Recent awards", loc),
+                "\n".join(_award_line(r, names, show_account=len(in_clan) > 1, loc=loc)
+                          for r in recent),
                 False,
             ))
     elif group_id is None:
-        lines.append("-# Use this inside your clan's Discord server to see clan standings.")
+        lines.append(tr("-# Use this inside your clan's Discord server to see clan standings.", loc))
 
     if other_groups:
         fields.append((
-            "Your other clans" if is_self else "Other clans",
-            "\n".join(f"`{name}` — **{int(points):,}** pts" for name, points in list(other_groups)[:8]),
+            tr("Your other clans", loc) if is_self else tr("Other clans", loc),
+            "\n".join(tr("`{name}` — **{points}** pts", loc, name=name, points=f"{int(points):,}")
+                      for name, points in list(other_groups)[:8]),
             False,
         ))
 
@@ -401,21 +419,21 @@ def player_card(
     for account in ordered:
         bits = []
         if account.get("month_loot"):
-            bits.append(f"{_short_gp(account['month_loot'])} loot this month")
+            bits.append(tr("{amount} loot this month", loc, amount=_short_gp(account["month_loot"])))
         if account.get("total_level"):
-            bits.append(f"total level {int(account['total_level']):,}")
+            bits.append(tr("total level {level}", loc, level=f"{int(account['total_level']):,}"))
         if account.get("log_slots"):
-            bits.append(f"{int(account['log_slots']):,} log slots")
+            bits.append(tr("{count} log slots", loc, count=f"{int(account['log_slots']):,}"))
         link = f"[{account['name']}]({player_url(account['player_id'])})"
         about.append(f"{link} — {' · '.join(bits)}" if bits else link)
     if about:
-        fields.append(("Accounts on DropTracker" if len(about) > 1 else "On DropTracker",
+        fields.append((tr("Accounts on DropTracker", loc) if len(about) > 1 else tr("On DropTracker", loc),
                        "\n".join(about[:10]), False))
 
     return {
-        "title": f"{who} points",
+        "title": title,
         "description": "\n".join(lines),
         "fields": fields,
         "url": player_url(ordered[0]["player_id"]) if len(ordered) == 1 else None,
-        "footer": "Only current clan members' points count • droptracker.io",
+        "footer": tr("Only current clan members' points count • droptracker.io", loc),
     }

@@ -13,6 +13,7 @@ from utils.redis import redis_client, calculate_global_overall_rank, calculate_r
 from utils.format import convert_from_ms, format_number
 import interactions
 from interactions import Embed
+from utils.i18n import group_locale, tr
 from dotenv import load_dotenv  
 
 load_dotenv()
@@ -23,7 +24,7 @@ DROPTRACKER_ICON = "https://www.droptracker.io/img/droptracker-small.gif"
 
 
 def build_event_embed(notification_type: str, data: dict, standings=None,
-                      image_attachment_ref: str = None) -> Embed:
+                      image_attachment_ref: str = None, loc: str = "en") -> Embed:
     """Discord embed for an event notification (Task 19).
 
     Content comes from the pure spec builder in
@@ -36,10 +37,12 @@ def build_event_embed(notification_type: str, data: dict, standings=None,
     proof screenshot the sender has already attached to the send — becomes
     the embed's big image (same treatment as the Components-V2 media gallery
     the primary render path uses), on top of the small thumbnail above.
+
+    ``loc`` is the language of the post: the destination group's.
     """
     from services.event_notifications import event_embed_spec, event_footer_line
 
-    spec = event_embed_spec(notification_type, data, standings=standings)
+    spec = event_embed_spec(notification_type, data, standings=standings, loc=loc)
     embed = Embed(
         title=spec.get("title"),
         url=spec.get("url"),
@@ -54,7 +57,7 @@ def build_event_embed(notification_type: str, data: dict, standings=None,
     # render <t:…> timestamps inside an embed footer, so it goes in a trailing
     # full-width field (whose value does render them) instead of set_footer.
     footer_line = event_footer_line(
-        data.get("event_name"), data.get("starts_at"), data.get("ends_at")
+        data.get("event_name"), data.get("starts_at"), data.get("ends_at"), loc=loc
     )
     if footer_line:
         embed.add_field(name="​", value=footer_line, inline=False)
@@ -117,10 +120,12 @@ async def create_boss_pb_embed(group_id, boss_name, max_entries, db_session=None
 
 
 async def _create_boss_pb_embed(db_session, group_id, boss_name, max_entries):
+    # Posted in the group's channel for the whole server: the group's language.
+    loc = group_locale(db_session, group_id)
     npc_id = db_session.query(NpcList.npc_id).filter(NpcList.npc_name == boss_name).first()
     npc_id = npc_id[0] if npc_id else None
     embed = Embed(
-        title=f"🏆 {boss_name} Leaderboards 🏆",
+        title=tr("🏆 {boss} Leaderboards 🏆", loc, boss=boss_name),
         description="━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
         color=0x9B0000  # Dark blood red color
     )
@@ -211,20 +216,23 @@ async def _create_boss_pb_embed(db_session, group_id, boss_name, max_entries):
         most_looted_total = 0
     # Summary section
     embed.add_field(
-        name="__📊 Summary__",
-        value=f"• **Total PBs Tracked:** `{total_pbs}`\n"
-              f"• **Fastest Time:** `{fastest_time_str}` ({team_size_text})\n"
-              f"  ↳ by {fastest_player_str}\n"
-              f"• **Most Loot:** `{format_number(most_looted_total)}` gp\n"
-              f"  ↳ by {most_looted_player_str}\n"
-              "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        name=tr("__📊 Summary__", loc),
+        value=tr("• **Total PBs Tracked:** `{total}`\n"
+                 "• **Fastest Time:** `{time}` ({team_size})\n"
+                 "  ↳ by {fastest_player}\n"
+                 "• **Most Loot:** `{loot}` gp\n"
+                 "  ↳ by {top_looter}", loc,
+                 total=total_pbs, time=fastest_time_str, team_size=team_size_text,
+                 fastest_player=fastest_player_str, loot=format_number(most_looted_total),
+                 top_looter=most_looted_player_str)
+              + "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
         inline=False
     )
     
     # Function to format a leaderboard for a team size
     def format_leaderboard(team_size_entries):
         if not team_size_entries:
-            return "━━━━━━━━━━━━━━━━\nNo entries yet\n━━━━━━━━━━━━━━━━"
+            return "━━━━━━━━━━━━━━━━\n" + tr("No entries yet", loc) + "\n━━━━━━━━━━━━━━━━"
             
         value = "━━━━━━━━━━━━━━━━\n"
         for i, pb in enumerate(team_size_entries):
@@ -291,7 +299,7 @@ async def _create_boss_pb_embed(db_session, group_id, boss_name, max_entries):
             embed.add_field(name="\u200b", value="\u200b", inline=False)
     
     # Footer
-    embed.set_footer(text="Powered by the DropTracker | https://www.droptracker.io")
+    embed.set_footer(text=tr("Powered by the DropTracker | https://www.droptracker.io", loc))
     
     return embed
 
@@ -398,6 +406,10 @@ async def _update_boss_pb_embed(db_session, bot: interactions.Client, group_id, 
     ).first()
     
     max_entries = int(max_entries.config_value) if max_entries else 3
+    loc = group_locale(db_session, group.group_id)
+    # The field is also how an existing message is recognised as refreshed,
+    # so it is matched in the group's language too.
+    last_updated = tr("Last updated:", loc)
     if existing_message:
         ## More delays :)
         await asyncio.sleep(3)
@@ -412,7 +424,7 @@ async def _update_boss_pb_embed(db_session, bot: interactions.Client, group_id, 
                 existing_embed = existing_message_obj.embeds[0]
                 has_refresh = False
                 for field in existing_embed.fields:
-                    if field.name == "Last updated:":
+                    if field.name == last_updated:
                         has_refresh = True
                 if embeds_are_equal(pb_embed, existing_embed) and has_refresh:
                     return True, False
@@ -421,15 +433,15 @@ async def _update_boss_pb_embed(db_session, bot: interactions.Client, group_id, 
                 now = datetime.now()
                 now_timestamp = int(time.mktime(now.timetuple()))
                 if not from_submission:
-                    pb_embed.add_field(name="Last updated:", value=f"<t:{now_timestamp}:R>", inline=False)
+                    pb_embed.add_field(name=last_updated, value=f"<t:{now_timestamp}:R>", inline=False)
                 else:
                     existing_embed = existing_message_obj.embeds[0]
                     refresh_value = None
                     for field in existing_embed.fields:
-                        if field.name == "Last updated:":
+                        if field.name == last_updated:
                             refresh_value = f"<t:{now_timestamp}:R>"
                     if refresh_value:
-                        pb_embed.add_field(name="Last updated:", value=refresh_value, inline=False)
+                        pb_embed.add_field(name=last_updated, value=refresh_value, inline=False)
                 await existing_message_obj.edit(embed=pb_embed)
                 existing_message.date_updated = datetime.now()
                 db_session.commit()

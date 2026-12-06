@@ -8,7 +8,8 @@ from utils.redis import redis_client
 from PIL import ImageFont
 import json
 from utils.dynamic_handling import get_dynamic_color, get_value_color
-from lootboard.generator import load_background_image, draw_headers, draw_recent_drops, draw_drops_on_image, save_image, generate_time_partitions
+from lootboard.generator import load_background_image, draw_headers, draw_recent_drops, draw_drops_on_image, save_image, generate_time_partitions, header_date_display, header_font_for
+from utils.i18n import group_locale, tr
 from utils.format import format_number
 
 yellow = (255, 255, 0)
@@ -99,11 +100,14 @@ async def generate_player_board(bot: interactions.Client, player_id: int, start_
     bg_img = await draw_drops_on_image(bg_img, draw, group_items, group_id, dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
     
     # Create a timeframe string for the header
-    timeframe_str = f"{player.player_name} - {start_time.strftime('%Y-%m-%d')} to {end_time.strftime('%Y-%m-%d')}"
+    # Drawn in the language of the group whose settings style the board.
+    board_loc = group_locale(session, group_id)
+    timeframe_str = tr("{player} - {start} to {end}", board_loc, player=player.player_name,
+                       start=start_time.strftime('%Y-%m-%d'), end=end_time.strftime('%Y-%m-%d'))
     
     # Draw headers with custom timeframe string
     bg_img = await draw_player_headers(bot, player.player_name, total_loot, bg_img, draw, timeframe_str, 
-                               dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors)
+                               dynamic_colors=use_dynamic_colors, use_gp=use_gp_colors, loc=board_loc)
     
     # Draw recent drops
     bg_img = await draw_recent_drops(bg_img, draw, recent_drops, min_value=minimum_value, 
@@ -119,37 +123,31 @@ async def generate_player_board(bot: interactions.Client, player_id: int, start_
     return image_path
 
 
-async def draw_player_headers(bot: interactions.Client, player_name, total_loot, bg_img, draw, partition=None, *, dynamic_colors, use_gp):
+async def draw_player_headers(bot: interactions.Client, player_name, total_loot, bg_img, draw, partition=None, *, dynamic_colors, use_gp, loc: str = "en"):
     """
     Draw headers on the image, including the title and total loot value.
     The total loot value is displayed using a dynamic color based on its numeric value.
     """
     # Determine if we're using a daily partition.
-    is_daily = partition and '-' in str(partition)
-    if is_daily:
-        try:
-            date_obj = datetime.strptime(partition, '%Y-%m-%d')
-            date_display = date_obj.strftime('%B %d, %Y')
-        except Exception:
-            date_display = partition
-    else:
-        current_month = datetime.now().month
-        date_display = calendar.month_name[current_month].capitalize()
+    date_display = header_date_display(partition, loc)
     
     # Format total loot for display and compute dynamic color using the numeric value.
     this_month_str = format_number(total_loot)
     value_text_color = get_value_color(total_loot) # (added BY Smoke)
     
-    prefix = f"{player_name}'s Tracked Drops - ({date_display}) - "
+    prefix = tr("{player}'s Tracked Drops - ({date}) - ", loc, player=player_name, date=date_display)
     
+    bg_img_w, _ = bg_img.size
+    # Shrinks only when the line would not fit the image.
+    header_font = header_font_for(draw, prefix + this_month_str, bg_img_w - 20, main_font, font_size)
+
     # Calculate widths for centering the entire header.
-    prefix_bbox = draw.textbbox((0, 0), prefix, font=main_font)
+    prefix_bbox = draw.textbbox((0, 0), prefix, font=header_font)
     prefix_width = prefix_bbox[2] - prefix_bbox[0]
-    value_bbox = draw.textbbox((0, 0), this_month_str, font=main_font)
+    value_bbox = draw.textbbox((0, 0), this_month_str, font=header_font)
     value_width = value_bbox[2] - value_bbox[0]
     total_width = prefix_width + value_width
 
-    bg_img_w, _ = bg_img.size
     head_loc_x = int((bg_img_w - total_width) / 2)
     head_loc_y = 20  # Adjust this if needed.
     if dynamic_colors:
@@ -157,10 +155,10 @@ async def draw_player_headers(bot: interactions.Client, player_name, total_loot,
     else:
         text_color = yellow
     # Draw the prefix with a fixed text color (e.g. yellow) and a thicker stroke. (color adjustments added BY Smoke)
-    draw.text((head_loc_x, head_loc_y), prefix, font=main_font,
+    draw.text((head_loc_x, head_loc_y), prefix, font=header_font,
               fill=text_color, stroke_width=2, stroke_fill=black)
     # Draw the total loot value using the dynamic value_text_color.
-    draw.text((head_loc_x + prefix_width, head_loc_y), this_month_str, font=main_font,
+    draw.text((head_loc_x + prefix_width, head_loc_y), this_month_str, font=header_font,
               fill=value_text_color, stroke_width=1, stroke_fill=black)
     return bg_img
 

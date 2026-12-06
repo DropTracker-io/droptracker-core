@@ -181,6 +181,9 @@ def _set_config_value(s, user_id: int, key: str, value: str) -> None:
         s.add(UserConfiguration(user_id=user_id, config_key=key, config_value=value))
 
 
+_LANGUAGE_KEY = "language"  # utils/i18n.LANGUAGE_KEY
+
+
 def _settings_dict(s, user: User) -> dict:
     from web_api.entitlements import resolve_user_entitlements
 
@@ -197,6 +200,9 @@ def _settings_dict(s, user: User) -> dict:
     out[_DM_DELIVERY_ISSUE_KEY] = _config_bool(s, user.user_id, _DM_DELIVERY_ISSUE_KEY)
     out[_RECAP_TIMEZONE_KEY] = _config_value(s, user.user_id, _RECAP_TIMEZONE_KEY) or ""
     out[_RECAP_ACCOUNTS_KEY] = _config_value(s, user.user_id, _RECAP_ACCOUNTS_KEY) or ""
+    # The website's language switch; the bot answers this user in it
+    # (utils/i18n.user_locale). Empty = never chosen (Discord's own language).
+    out[_LANGUAGE_KEY] = _config_value(s, user.user_id, _LANGUAGE_KEY) or ""
     out["supporter_entitlements"] = resolve_user_entitlements(s, user.user_id, user=user)
     out["players"] = [
         {"id": p.player_id, "name": p.player_name, "hidden": bool(p.hidden)}
@@ -441,6 +447,12 @@ async def patch_me():
                     "separated by commas.",
                 )
             updates[key] = value
+        elif key == _LANGUAGE_KEY:
+            from utils.i18n import LOCALES
+
+            if value not in LOCALES:
+                abort_problem(422, "Invalid value", f"'{key}' must be one of {', '.join(LOCALES)}.")
+            updates[key] = value
         else:
             abort_problem(422, "Unknown setting", f"'{key}' is not a settable field.")
 
@@ -452,7 +464,7 @@ async def patch_me():
             for key, value in updates.items():
                 if key == _DM_MIN_VALUE_KEY:
                     _set_config_value(s, user.user_id, key, str(value))
-                elif key == _RECAP_TIMEZONE_KEY:
+                elif key in (_RECAP_TIMEZONE_KEY, _LANGUAGE_KEY):
                     _set_config_value(s, user.user_id, key, value)
                 elif key == _RECAP_ACCOUNTS_KEY:
                     # Naming someone else's account would have the sender look

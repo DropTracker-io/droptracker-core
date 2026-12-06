@@ -55,6 +55,7 @@ from db.member_messages import (
     member_message_group_status,
     store_member_messages,
 )
+from utils.i18n import ctx_locale, ldesc, msg, tr, tr_default
 from db.models import (
     Player,
     PlayerNotificationPrefs,
@@ -72,18 +73,18 @@ SETTINGS_URL = "https://www.droptracker.io/settings"
 # (key, label, description, default_on). default_on: an absent row means
 # enabled — the opt-OUT shape (me.py _CONFIG_SETTINGS_DEFAULT_ON).
 DM_OPTIONS = (
-    ("dm_account_changes", "Account name changes", "When a claimed RSN changes names", False),
-    ("dm_monthly_recap", "Monthly recap", "Your recap card on the 1st of each month", False),
-    ("dm_clan_invites", "Clan event invites", "When another clan challenges yours", True),
-    ("dm_drops", "Drops (supporter)", "DM me my tracked drops", False),
-    ("dm_pbs", "Personal bests (supporter)", "DM me new personal bests", False),
-    ("dm_cas", "Combat achievements (supporter)", "DM me combat achievement unlocks", False),
-    ("dm_clogs", "Collection log (supporter)", "DM me new collection log slots", False),
-    ("dm_pets", "Pets (supporter)", "DM me pet drops", False),
-    ("dm_quests", "Quests (supporter)", "DM me quest completions", False),
-    ("dm_deaths", "Deaths (supporter)", "DM me my deaths", False),
-    ("dm_diaries", "Achievement diaries (supporter)", "DM me diary completions", False),
-    ("dm_levels", "Level ups (supporter)", "DM me level-ups", False),
+    ("dm_account_changes", msg("Account name changes"), msg("When a claimed RSN changes names"), False),
+    ("dm_monthly_recap", msg("Monthly recap"), msg("Your recap card on the 1st of each month"), False),
+    ("dm_clan_invites", msg("Clan event invites"), msg("When another clan challenges yours"), True),
+    ("dm_drops", msg("Drops (supporter)"), msg("DM me my tracked drops"), False),
+    ("dm_pbs", msg("Personal bests (supporter)"), msg("DM me new personal bests"), False),
+    ("dm_cas", msg("Combat achievements (supporter)"), msg("DM me combat achievement unlocks"), False),
+    ("dm_clogs", msg("Collection log (supporter)"), msg("DM me new collection log slots"), False),
+    ("dm_pets", msg("Pets (supporter)"), msg("DM me pet drops"), False),
+    ("dm_quests", msg("Quests (supporter)"), msg("DM me quest completions"), False),
+    ("dm_deaths", msg("Deaths (supporter)"), msg("DM me my deaths"), False),
+    ("dm_diaries", msg("Achievement diaries (supporter)"), msg("DM me diary completions"), False),
+    ("dm_levels", msg("Level ups (supporter)"), msg("DM me level-ups"), False),
 )
 DM_MIN_VALUE_KEY = "dm_min_value"
 DM_MIN_VALUE_MAX = 2_147_483_647
@@ -93,21 +94,21 @@ DM_MIN_VALUE_MAX = 2_147_483_647
 # web_api/routes/me.py _EVENT_PREF_LABELS (private there, so kept in sync by
 # hand). event_task_progress is deliberately absent — client-toggle-only.
 EVENT_PREF_LABELS = {
-    "event_completion": "Task completions",
-    "event_line": "Bingo line completions",
-    "event_blackout": "Bingo blackouts",
-    "event_board_turn": "Board rolls & moves",
-    "event_board_roll_prompt": "Roll-the-dice prompts",
-    "event_lead_change": "Lead changes",
-    "event_started": "Event started",
-    "event_ended": "Event ended",
-    "event_window_opened": "Scoring window opens",
-    "event_window_closed": "Scoring window closes",
+    "event_completion": msg("Task completions"),
+    "event_line": msg("Bingo line completions"),
+    "event_blackout": msg("Bingo blackouts"),
+    "event_board_turn": msg("Board rolls & moves"),
+    "event_board_roll_prompt": msg("Roll-the-dice prompts"),
+    "event_lead_change": msg("Lead changes"),
+    "event_started": msg("Event started"),
+    "event_ended": msg("Event ended"),
+    "event_window_opened": msg("Scoring window opens"),
+    "event_window_closed": msg("Scoring window closes"),
     # Not an event type: the routine "Drop processed" chat line. Plugin
     # 6.0.10+ has its own toggle, which overrides this one.
-    "drop_confirmation": "Drop processed confirmations",
+    "drop_confirmation": msg("Drop processed confirmations"),
     # Not an event type: a clan admin's announcement sent in game.
-    "clan_announcement": "Clan announcements",
+    "clan_announcement": msg("Clan announcements"),
 }
 
 
@@ -150,22 +151,22 @@ def display_death_message(text: str) -> str:
 _MAX_LISTED_GROUPS = 15
 
 
-def describe_death_message_groups(groups) -> str:
+def describe_death_message_groups(groups, loc: str = "en") -> str:
     """Where an account's message is posted, and why not everywhere."""
     if not groups:
-        return "no clans yet"
+        return tr("no clans yet", loc)
     parts = []
     for group in list(groups)[:_MAX_LISTED_GROUPS]:
-        name = group.get("name") or f"Group {group.get('id')}"
+        name = group.get("name") or tr("Group {id}", loc, id=group.get("id"))
         if group.get("blocked"):
-            parts.append(f"{name} (blocked by its leaders)")
+            parts.append(tr("{name} (blocked by its leaders)", loc, name=name))
         elif group.get("allowed"):
             parts.append(f"**{name}**")
         else:
-            parts.append(f"{name} (not switched on)")
+            parts.append(tr("{name} (not switched on)", loc, name=name))
     extra = len(groups) - _MAX_LISTED_GROUPS
     if extra > 0:
-        parts.append(f"and {extra} more")
+        parts.append(tr("and {count} more", loc, count=extra))
     return " · ".join(parts)
 
 
@@ -342,7 +343,7 @@ def _save_death_messages(user_id: int, player_id: int, messages: list,
                   .filter(Player.player_id == player_id,
                           Player.user_id == user_id).first())
         if not player:
-            return None, "That account isn't linked to you."
+            return None, msg("That account isn't linked to you.")
         try:
             saved = store_member_messages(
                 s, player_id, messages, via=VIA_DISCORD, user_id=user_id,
@@ -358,135 +359,143 @@ def _save_death_messages(user_id: int, player_id: int, messages: list,
 
 # ── Panel builders ───────────────────────────────────────────────────────────
 
-def _back_button() -> Button:
-    return Button(style=ButtonStyle.SECONDARY, label="← Back",
+def _back_button(loc: str = "en") -> Button:
+    return Button(style=ButtonStyle.SECONDARY, label=tr("← Back", loc),
                   custom_id=f"{PREFIX}home")
 
 
-def build_main_panel(saved: str = "") -> tuple[str, list]:
-    content = (
-        f"{saved}## ⚙️ DropTracker settings\n"
+def build_main_panel(saved: str = "", loc: str = "en") -> tuple[str, list]:
+    content = saved + tr(
+        "## ⚙️ DropTracker settings\n"
         "Configure your notifications and privacy right here — no website "
-        f"needed. (Everything is also on [the settings page]({SETTINGS_URL}).)"
+        "needed. (Everything is also on [the settings page]({url}).)",
+        loc, url=SETTINGS_URL,
     )
     row = ActionRow(
-        Button(style=ButtonStyle.PRIMARY, label="DM notifications",
+        Button(style=ButtonStyle.PRIMARY, label=tr("DM notifications", loc),
                emoji="🔔", custom_id=f"{PREFIX}dms"),
-        Button(style=ButtonStyle.PRIMARY, label="In-game notifications",
+        Button(style=ButtonStyle.PRIMARY, label=tr("In-game notifications", loc),
                emoji="🎮", custom_id=f"{PREFIX}ig"),
-        Button(style=ButtonStyle.PRIMARY, label="Pings & visibility",
+        Button(style=ButtonStyle.PRIMARY, label=tr("Pings & visibility", loc),
                emoji="👁️", custom_id=f"{PREFIX}pings"),
-        Button(style=ButtonStyle.PRIMARY, label="My messages",
+        Button(style=ButtonStyle.PRIMARY, label=tr("My messages", loc),
                emoji="💬", custom_id=f"{PREFIX}dmsg"),
     )
     return content, [row]
 
 
-def build_dms_panel(user_id: int, saved: str = "") -> tuple[str, list]:
+def build_dms_panel(user_id: int, saved: str = "", loc: str = "en") -> tuple[str, list]:
     state, min_value = _dm_state(user_id)
-    content = (
-        f"{saved}## 🔔 DM notifications\n"
+    content = saved + tr(
+        "## 🔔 DM notifications\n"
         "Tick the messages you want me to DM you. Submission DMs (drops, PBs, "
         "…) need an active **supporter** subscription to actually send — the "
-        "choices save either way.\n"
-        f"Minimum drop value for drop DMs: **{min_value:,} GP**"
-        + ("" if min_value else " (every tracked drop)")
+        "choices save either way.",
+        loc,
+    ) + "\n" + (
+        tr("Minimum drop value for drop DMs: **{value} GP**", loc, value=f"{min_value:,}")
+        if min_value else
+        tr("Minimum drop value for drop DMs: **0 GP** (every tracked drop)", loc)
     )
     select = StringSelectMenu(
         *[
-            StringSelectOption(label=label, value=key, description=desc,
+            StringSelectOption(label=tr(label, loc), value=key, description=tr(desc, loc),
                                default=state[key])
             for key, label, desc, _default in DM_OPTIONS
         ],
-        placeholder="Choose which DMs you receive…",
+        placeholder=tr("Choose which DMs you receive…", loc),
         min_values=0,
         max_values=len(DM_OPTIONS),
         custom_id=f"{PREFIX}dms:set",
     )
     buttons = ActionRow(
-        _back_button(),
-        Button(style=ButtonStyle.SECONDARY, label="Minimum drop value…",
+        _back_button(loc),
+        Button(style=ButtonStyle.SECONDARY, label=tr("Minimum drop value…", loc),
                emoji="💰", custom_id=f"{PREFIX}dms:minval"),
     )
     return content, [ActionRow(select), buttons]
 
 
-def build_ig_panel(user_id: int, player_id=None, saved: str = "") -> tuple[str, list]:
+def build_ig_panel(user_id: int, player_id=None, saved: str = "", loc: str = "en") -> tuple[str, list]:
     players = _players(user_id)
     if not players:
-        content = (
+        content = tr(
             "## 🎮 In-game notifications\n"
             "You haven't claimed a RuneScape account yet — use `/claim-rsn` "
-            "first, then come back here."
+            "first, then come back here.",
+            loc,
         )
-        return content, [ActionRow(_back_button())]
+        return content, [ActionRow(_back_button(loc))]
 
     if player_id is None and len(players) > 1:
-        content = (
-            f"{saved}## 🎮 In-game notifications\n"
-            "Which account do you want to configure?"
+        content = saved + tr(
+            "## 🎮 In-game notifications\n"
+            "Which account do you want to configure?",
+            loc,
         )
         select = StringSelectMenu(
             *[StringSelectOption(label=p["name"], value=str(p["id"]))
               for p in players[:25]],
-            placeholder="Pick an account…",
+            placeholder=tr("Pick an account…", loc),
             custom_id=f"{PREFIX}ig:acct",
         )
-        return content, [ActionRow(select), ActionRow(_back_button())]
+        return content, [ActionRow(select), ActionRow(_back_button(loc))]
 
     target = next((p for p in players if p["id"] == player_id), players[0])
     types = _event_pref_types()
     state = _event_prefs_state(target["id"], types)
-    content = (
-        f"{saved}## 🎮 In-game notifications — `{target['name']}`\n"
+    content = saved + tr(
+        "## 🎮 In-game notifications — `{account}`\n"
         "Which event notifications the RuneLite plugin shows you in-game, "
         "and whether you get the *Drop processed* chat line. "
         "Task-progress ticks are muted in the plugin's own settings "
         "(*Task progress notifications*), and a plugin that has its own "
-        "*Drop confirmations* setting uses that instead of this one."
+        "*Drop confirmations* setting uses that instead of this one.",
+        loc, account=target["name"],
     )
     select = StringSelectMenu(
         *[
-            StringSelectOption(label=EVENT_PREF_LABELS.get(t, t), value=t,
-                               default=state[t])
+            StringSelectOption(label=tr(EVENT_PREF_LABELS[t], loc) if t in EVENT_PREF_LABELS else t,
+                               value=t, default=state[t])
             for t in types
         ],
-        placeholder="Choose which in-game notifications you receive…",
+        placeholder=tr("Choose which in-game notifications you receive…", loc),
         min_values=0,
         max_values=len(types),
         custom_id=f"{PREFIX}ig:set:{target['id']}",
     )
-    return content, [ActionRow(select), ActionRow(_back_button())]
+    return content, [ActionRow(select), ActionRow(_back_button(loc))]
 
 
-def build_pings_panel(user_id: int, saved: str = "") -> tuple[str, list]:
+def build_pings_panel(user_id: int, saved: str = "", loc: str = "en") -> tuple[str, list]:
     state = _ping_state(user_id)
-    content = (
-        f"{saved}## 👁️ Pings & visibility\n"
+    content = saved + tr(
+        "## 👁️ Pings & visibility\n"
         "Whether I @mention you when your submissions post to Discord, and "
         "whether your accounts appear in global listings. Unticking both ping "
         "options means you're never pinged.\n"
-        "*(Hide a single account instead with `/hideme`.)*"
+        "*(Hide a single account instead with `/hideme`.)*",
+        loc,
     )
     select = StringSelectMenu(
         StringSelectOption(
-            label="Ping me in the global server", value="global",
-            description="Mentions on your submissions in the DropTracker server",
+            label=tr("Ping me in the global server", loc), value="global",
+            description=tr("Mentions on your submissions in the DropTracker server", loc),
             default=state["global_ping"] and not state["never_ping"]),
         StringSelectOption(
-            label="Ping me in my clan's server(s)", value="group",
-            description="Mentions on your submissions in clan servers",
+            label=tr("Ping me in my clan's server(s)", loc), value="group",
+            description=tr("Mentions on your submissions in clan servers", loc),
             default=state["group_ping"] and not state["never_ping"]),
         StringSelectOption(
-            label="Show my accounts in global listings", value="visible",
-            description="Leaderboards, the global server, search",
+            label=tr("Show my accounts in global listings", loc), value="visible",
+            description=tr("Leaderboards, the global server, search", loc),
             default=not state["hidden"]),
-        placeholder="Choose your ping & visibility options…",
+        placeholder=tr("Choose your ping & visibility options…", loc),
         min_values=0,
         max_values=3,
         custom_id=f"{PREFIX}pings:set",
     )
-    return content, [ActionRow(select), ActionRow(_back_button())]
+    return content, [ActionRow(select), ActionRow(_back_button(loc))]
 
 
 # The modal's custom_id carries the account it edits, like the component ids do:
@@ -496,11 +505,54 @@ DEATH_MESSAGE_MODAL_PREFIX = f"{PREFIX}dmsgsave:"
 
 # How each message type is titled in the panel.
 _MESSAGE_TITLES = {
-    "death": ("💀", "Death message", "What your clans see when you die."),
-    "clog": ("📖", "Collection log message", "What your clans see when you log a new collection log slot."),
-    "drop": ("💰", "Drop message", "What your clans see when you get a drop they announce."),
-    "pb": ("⏱️", "Personal best message", "What your clans see when you set a personal best."),
+    "death": ("💀", msg("Death message"), msg("What your clans see when you die.")),
+    "clog": ("📖", msg("Collection log message"), msg("What your clans see when you log a new collection log slot.")),
+    "drop": ("💰", msg("Drop message"), msg("What your clans see when you get a drop they announce.")),
+    "pb": ("⏱️", msg("Personal best message"), msg("What your clans see when you set a personal best.")),
 }
+
+# Whole sentences per message type (a translated noun can't be glued into a
+# Dutch sentence): (which account?, no messages yet, modal title, cleared note).
+_MESSAGE_SENTENCES = {
+    "death": (
+        msg("Which account's death message do you want to change?"),
+        msg("*No messages yet — your clans use their own death message.*"),
+        msg("Your death messages"),
+        msg("✅ **Cleared.** Your clans will use their own death message.\n"),
+    ),
+    "clog": (
+        msg("Which account's collection log message do you want to change?"),
+        msg("*No messages yet — your clans use their own collection log message.*"),
+        msg("Your collection log messages"),
+        msg("✅ **Cleared.** Your clans will use their own collection log message.\n"),
+    ),
+    "drop": (
+        msg("Which account's drop message do you want to change?"),
+        msg("*No messages yet — your clans use their own drop message.*"),
+        msg("Your drop messages"),
+        msg("✅ **Cleared.** Your clans will use their own drop message.\n"),
+    ),
+    "pb": (
+        msg("Which account's personal best message do you want to change?"),
+        msg("*No messages yet — your clans use their own personal best message.*"),
+        msg("Your personal best messages"),
+        msg("✅ **Cleared.** Your clans will use their own personal best message.\n"),
+    ),
+}
+
+
+def _message_sentence(message_type: str, index: int, loc: str) -> str:
+    sentences = _MESSAGE_SENTENCES.get(message_type)
+    if sentences is not None:
+        return tr(sentences[index], loc)
+    # A message type added to db.member_messages without sentences here yet.
+    noun = MESSAGE_KINDS[message_type].noun
+    return (
+        f"Which account's {noun} message do you want to change?",
+        f"*No messages yet — your clans use their own {noun} message.*",
+        f"Your {noun} messages",
+        f"✅ **Cleared.** Your clans will use their own {noun} message.\n",
+    )[index]
 
 
 def _msg_action(message_type: str, rest: str = "") -> str:
@@ -544,47 +596,49 @@ def parse_modal_id(custom_id: str):
         return None
 
 
-def _type_picker(message_type: str, player_id) -> StringSelectMenu:
+def _type_picker(message_type: str, player_id, loc: str = "en") -> StringSelectMenu:
     """Switch between message types, staying on the same account."""
     return StringSelectMenu(
         *[
             StringSelectOption(
-                label=_MESSAGE_TITLES[t][1], value=t, emoji=_MESSAGE_TITLES[t][0],
+                label=tr(_MESSAGE_TITLES[t][1], loc), value=t, emoji=_MESSAGE_TITLES[t][0],
                 default=t == message_type,
             )
             for t in MESSAGE_TYPES
         ],
-        placeholder="Which message?",
+        placeholder=tr("Which message?", loc),
         custom_id=f"{PREFIX}dmsg:type:{player_id if player_id is not None else ''}",
     )
 
 
 def build_death_message_panel(user_id: int, player_id=None, saved: str = "",
-                              message_type: str = MESSAGE_TYPE_DEATH) -> tuple[str, list]:
+                              message_type: str = MESSAGE_TYPE_DEATH,
+                              loc: str = "en") -> tuple[str, list]:
     kind = MESSAGE_KINDS[message_type]
     emoji, title, what = _MESSAGE_TITLES[message_type]
+    title, what = tr(title, loc), tr(what, loc)
     players = _players(user_id)
     if not players:
-        content = (
-            f"## {emoji} {title}\n"
+        content = f"## {emoji} {title}\n" + tr(
             "You haven't claimed a RuneScape account yet — use `/claim-rsn` "
-            "first, then come back here."
+            "first, then come back here.",
+            loc,
         )
-        return content, [ActionRow(_back_button())]
+        return content, [ActionRow(_back_button(loc))]
 
     if player_id is None and len(players) > 1:
         content = (
             f"{saved}## {emoji} {title}\n"
-            f"Which account's {kind.noun} message do you want to change?"
+            + _message_sentence(message_type, 0, loc)
         )
         select = StringSelectMenu(
             *[StringSelectOption(label=p["name"], value=str(p["id"]))
               for p in players[:25]],
-            placeholder="Pick an account…",
+            placeholder=tr("Pick an account…", loc),
             custom_id=_msg_action(message_type, "acct"),
         )
         return content, [
-            ActionRow(select), ActionRow(_type_picker(message_type, None)), ActionRow(_back_button()),
+            ActionRow(select), ActionRow(_type_picker(message_type, None, loc)), ActionRow(_back_button(loc)),
         ]
 
     target = next((p for p in players if p["id"] == player_id), players[0])
@@ -593,65 +647,73 @@ def build_death_message_panel(user_id: int, player_id=None, saved: str = "",
     }
     lines = [
         f"{saved}## {emoji} {title} — `{target['name']}`",
-        f"{what} One of your messages is picked at random each time, in every "
-        "clan whose leaders let members write their own.",
+        what + " " + tr(
+            "One of your messages is picked at random each time, in every "
+            "clan whose leaders let members write their own.",
+            loc,
+        ),
     ]
     if state["messages"]:
-        lines.append("**Your messages**")
+        lines.append(tr("**Your messages**", loc))
         lines.extend(
             f"{i}. {display_death_message(message)}"
             for i, message in enumerate(state["messages"], start=1)
         )
     else:
-        lines.append(f"*No messages yet — your clans use their own {kind.noun} message.*")
-    lines.append(f"**Posted in:** {describe_death_message_groups(state['groups'])}")
-    lines.append(
-        "-# Placeholders: "
-        + " ".join(f"`{doc['token']}`" for doc in kind.tokens)
-        + f". Up to {MAX_MESSAGES} messages, {MAX_MESSAGE_LENGTH} characters "
-        "each, no links or mentions. Also on the website and in the RuneLite plugin."
-    )
+        lines.append(_message_sentence(message_type, 1, loc))
+    lines.append(tr("**Posted in:** {clans}", loc,
+                    clans=describe_death_message_groups(state["groups"], loc)))
+    lines.append(tr(
+        "-# Placeholders: {tokens}. Up to {max_messages} messages, {max_length} characters "
+        "each, no links or mentions. Also on the website and in the RuneLite plugin.",
+        loc,
+        tokens=" ".join(f"`{doc['token']}`" for doc in kind.tokens),
+        max_messages=MAX_MESSAGES,
+        max_length=MAX_MESSAGE_LENGTH,
+    ))
     buttons = [
-        Button(style=ButtonStyle.PRIMARY, label="Edit messages…", emoji="✏️",
+        Button(style=ButtonStyle.PRIMARY, label=tr("Edit messages…", loc), emoji="✏️",
                custom_id=_msg_action(message_type, f"edit:{target['id']}")),
-        Button(style=ButtonStyle.DANGER, label="Clear",
+        Button(style=ButtonStyle.DANGER, label=tr("Clear", loc),
                custom_id=_msg_action(message_type, f"clear:{target['id']}"),
                disabled=not state["messages"]),
     ]
     if len(players) > 1:
-        buttons.append(Button(style=ButtonStyle.SECONDARY, label="Other account",
+        buttons.append(Button(style=ButtonStyle.SECONDARY, label=tr("Other account", loc),
                               custom_id=_msg_action(message_type)))
-    buttons.append(_back_button())
+    buttons.append(_back_button(loc))
     return "\n".join(lines), [
-        ActionRow(_type_picker(message_type, target["id"])), ActionRow(*buttons),
+        ActionRow(_type_picker(message_type, target["id"], loc)), ActionRow(*buttons),
     ]
 
 
 def build_death_message_modal(player_id: int, messages: list,
-                              message_type: str = MESSAGE_TYPE_DEATH) -> Modal:
+                              message_type: str = MESSAGE_TYPE_DEATH,
+                              loc: str = "en") -> Modal:
     """Five boxes, one message each, filled with what is saved now."""
     kind = MESSAGE_KINDS[message_type]
     boxes = []
     for i in range(MAX_MESSAGES):
         kwargs = {
-            "label": f"Message {i + 1}",
+            "label": tr("Message {number}", loc, number=i + 1),
             "custom_id": f"m{i + 1}",
-            "placeholder": kind.example,
+            # A default example (marked in db.member_messages): placeholders kept.
+            "placeholder": tr_default(kind.example, loc),
             "required": False,
             "max_length": MAX_MESSAGE_LENGTH,
         }
         if i < len(messages) and messages[i]:
             kwargs["value"] = messages[i]
         boxes.append(ShortText(**kwargs))
-    return Modal(*boxes, title=f"Your {kind.noun} messages",
+    return Modal(*boxes, title=_message_sentence(message_type, 2, loc),
                  custom_id=_modal_id(message_type, player_id))
 
 
-SAVED = "✅ **Saved.**\n"
+SAVED = msg("✅ **Saved.**\n")
 
 
-def _cleared_note(message_type: str) -> str:
-    return f"✅ **Cleared.** Your clans will use their own {MESSAGE_KINDS[message_type].noun} message.\n"
+def _cleared_note(message_type: str, loc: str = "en") -> str:
+    return _message_sentence(message_type, 3, loc)
 
 
 async def handle_death_message_modal(ctx) -> None:
@@ -662,9 +724,10 @@ async def handle_death_message_modal(ctx) -> None:
     if parsed is None:
         return
     message_type, player_id = parsed
+    loc = ctx_locale(ctx)
     user_id = _resolve_user_id(str(ctx.author.id))
     if user_id is None:
-        await ctx.send("I couldn't find your DropTracker account.", ephemeral=True)
+        await ctx.send(tr("I couldn't find your DropTracker account.", loc), ephemeral=True)
         return
     try:
         messages = death_messages_from_modal(ctx.responses)
@@ -675,53 +738,56 @@ async def handle_death_message_modal(ctx) -> None:
                                                 message_type=message_type)
         if error:
             await ctx.send(
-                f"⚠️ **Not saved:** {error}\nPress **Edit messages…** to try again.",
+                tr("⚠️ **Not saved:** {error}\nPress **Edit messages…** to try again.",
+                   loc, error=tr(error, loc)),
                 ephemeral=True)
             return
-        note = SAVED if saved else _cleared_note(message_type)
+        note = tr(SAVED, loc) if saved else _cleared_note(message_type, loc)
         content, components = build_death_message_panel(
-            user_id, player_id=player_id, saved=note, message_type=message_type)
+            user_id, player_id=player_id, saved=note, message_type=message_type, loc=loc)
         await ctx.send(content, components=components, ephemeral=True)
     except Exception as e:
         app_logger.log(log_type="error",
                        data=f"/settings {message_type} message save failed: {e}",
                        app_name="core", description="player_settings_panel")
-        await ctx.send("Something went wrong saving that — try again.", ephemeral=True)
+        await ctx.send(tr("Something went wrong saving that — try again.", loc), ephemeral=True)
 
 
 class PlayerSettingsPanel(Extension):
     @slash_command(
         name="settings",
-        description="Configure your DropTracker notifications & privacy without leaving Discord",
+        description=ldesc("Configure your DropTracker notifications & privacy without leaving Discord"),
     )
     async def settings_cmd(self, ctx: SlashContext):
+        loc = ctx_locale(ctx)
         user_id = _resolve_user_id(str(ctx.author.id))
         if user_id is None:
             await ctx.send(
-                "I couldn't find a DropTracker account for you yet — claim an "
-                "account with `/claim-rsn` (or sign in once at "
-                f"{SETTINGS_URL}) and try again.",
+                tr("I couldn't find a DropTracker account for you yet — claim an "
+                   "account with `/claim-rsn` (or sign in once at "
+                   "{url}) and try again.", loc, url=SETTINGS_URL),
                 ephemeral=True,
             )
             return
-        content, components = build_main_panel()
+        content, components = build_main_panel(loc=loc)
         await ctx.send(content, components=components, ephemeral=True)
 
     @slash_command(
         name="death-message",
-        description="Write what your clan sees when you die",
+        description=ldesc("Write what your clan sees when you die"),
     )
     async def death_message_cmd(self, ctx: SlashContext):
+        loc = ctx_locale(ctx)
         user_id = _resolve_user_id(str(ctx.author.id))
         if user_id is None:
             await ctx.send(
-                "I couldn't find a DropTracker account for you yet — claim an "
-                "account with `/claim-rsn` (or sign in once at "
-                f"{SETTINGS_URL}) and try again.",
+                tr("I couldn't find a DropTracker account for you yet — claim an "
+                   "account with `/claim-rsn` (or sign in once at "
+                   "{url}) and try again.", loc, url=SETTINGS_URL),
                 ephemeral=True,
             )
             return
-        content, components = build_death_message_panel(user_id)
+        content, components = build_death_message_panel(user_id, loc=loc)
         await ctx.send(content, components=components, ephemeral=True)
 
     @listen(Component)
@@ -737,47 +803,49 @@ class PlayerSettingsPanel(Extension):
                            data=f"/settings panel failed on {custom_id}: {e}",
                            app_name="core", description="player_settings_panel")
             try:
-                await ctx.send("Something went wrong — try `/settings` again.",
+                await ctx.send(tr("Something went wrong — try `/settings` again.", ctx_locale(ctx)),
                                ephemeral=True)
             except Exception:
                 pass
 
     async def _route(self, ctx: ComponentContext, action: str):
+        loc = ctx_locale(ctx)
+        saved_note = tr(SAVED, loc)
         user_id = _resolve_user_id(str(ctx.author.id))
         if user_id is None:
             await ctx.send(
-                "I couldn't find a DropTracker account for you — use "
-                "`/claim-rsn` first.", ephemeral=True)
+                tr("I couldn't find a DropTracker account for you — use "
+                   "`/claim-rsn` first.", loc), ephemeral=True)
             return
 
         if action == "home":
-            content, components = build_main_panel()
+            content, components = build_main_panel(loc=loc)
         elif action == "dms":
-            content, components = build_dms_panel(user_id)
+            content, components = build_dms_panel(user_id, loc=loc)
         elif action == "dms:set":
             _set_config_values(user_id, dm_updates_from_selection(set(ctx.values)))
-            content, components = build_dms_panel(user_id, saved=SAVED)
+            content, components = build_dms_panel(user_id, saved=saved_note, loc=loc)
         elif action == "dms:minval":
             modal = Modal(
                 ShortText(
-                    label="Minimum drop value (GP) for drop DMs",
+                    label=tr("Minimum drop value (GP) for drop DMs", loc),
                     custom_id="value",
-                    placeholder="e.g. 1000000 — 0 for every tracked drop",
+                    placeholder=tr("e.g. 1000000 — 0 for every tracked drop", loc),
                     required=True,
                 ),
-                title="Minimum drop value",
+                title=tr("Minimum drop value", loc),
                 custom_id=f"{PREFIX}minval",
             )
             await ctx.send_modal(modal)
             return
         elif action == "ig":
-            content, components = build_ig_panel(user_id)
+            content, components = build_ig_panel(user_id, loc=loc)
         elif action == "ig:acct":
             try:
                 player_id = int(ctx.values[0])
             except (ValueError, IndexError):
                 return
-            content, components = build_ig_panel(user_id, player_id=player_id)
+            content, components = build_ig_panel(user_id, player_id=player_id, loc=loc)
         elif action.startswith("ig:set:"):
             try:
                 player_id = int(action.rsplit(":", 1)[1])
@@ -789,12 +857,13 @@ class PlayerSettingsPanel(Extension):
                 event_prefs_from_selection(set(ctx.values), types))
             content, components = build_ig_panel(
                 user_id, player_id=player_id,
-                saved=SAVED if ok else "⚠️ **That account isn't linked to you.**\n")
+                saved=saved_note if ok else tr("⚠️ **That account isn't linked to you.**\n", loc),
+                loc=loc)
         elif action == "pings":
-            content, components = build_pings_panel(user_id)
+            content, components = build_pings_panel(user_id, loc=loc)
         elif action == "pings:set":
             _save_ping_state(user_id, set(ctx.values))
-            content, components = build_pings_panel(user_id, saved=SAVED)
+            content, components = build_pings_panel(user_id, saved=saved_note, loc=loc)
         elif parse_msg_action(action) is not None:
             message_type, rest = parse_msg_action(action)
             if rest.startswith("type:"):
@@ -805,17 +874,17 @@ class PlayerSettingsPanel(Extension):
                 raw_id = rest[len("type:"):]
                 content, components = build_death_message_panel(
                     user_id, player_id=int(raw_id) if raw_id.isdigit() else None,
-                    message_type=chosen)
+                    message_type=chosen, loc=loc)
             elif rest == "":
                 content, components = build_death_message_panel(
-                    user_id, message_type=message_type)
+                    user_id, message_type=message_type, loc=loc)
             elif rest == "acct":
                 try:
                     player_id = int(ctx.values[0])
                 except (ValueError, IndexError):
                     return
                 content, components = build_death_message_panel(
-                    user_id, player_id=player_id, message_type=message_type)
+                    user_id, player_id=player_id, message_type=message_type, loc=loc)
             elif rest.startswith("edit:"):
                 try:
                     player_id = int(rest.rsplit(":", 1)[1])
@@ -823,10 +892,10 @@ class PlayerSettingsPanel(Extension):
                     return
                 state = _death_message_state(user_id, player_id, message_type=message_type)
                 if state is None:
-                    await ctx.send("That account isn't linked to you.", ephemeral=True)
+                    await ctx.send(tr("That account isn't linked to you.", loc), ephemeral=True)
                     return
                 await ctx.send_modal(build_death_message_modal(
-                    player_id, state["messages"], message_type=message_type))
+                    player_id, state["messages"], message_type=message_type, loc=loc))
                 return
             elif rest.startswith("clear:"):
                 try:
@@ -837,7 +906,8 @@ class PlayerSettingsPanel(Extension):
                     user_id, player_id, [], message_type=message_type)
                 content, components = build_death_message_panel(
                     user_id, player_id=player_id, message_type=message_type,
-                    saved=f"⚠️ **{error}**\n" if error else _cleared_note(message_type))
+                    saved=f"⚠️ **{tr(error, loc)}**\n" if error else _cleared_note(message_type, loc),
+                    loc=loc)
             else:
                 return
         else:
@@ -852,9 +922,10 @@ class PlayerSettingsPanel(Extension):
             return
         if ctx.custom_id != f"{PREFIX}minval":
             return
+        loc = ctx_locale(ctx)
         user_id = _resolve_user_id(str(ctx.author.id))
         if user_id is None:
-            await ctx.send("I couldn't find your DropTracker account.",
+            await ctx.send(tr("I couldn't find your DropTracker account.", loc),
                            ephemeral=True)
             return
         raw = (ctx.responses.get("value") or "").strip()
@@ -870,15 +941,19 @@ class PlayerSettingsPanel(Extension):
         try:
             value = int(float(cleaned) * multiplier)
         except (TypeError, ValueError):
-            await ctx.send("That doesn't look like a GP amount — try e.g. "
-                           "`1000000`, `1m` or `250k`.", ephemeral=True)
+            await ctx.send(tr("That doesn't look like a GP amount — try e.g. "
+                              "`1000000`, `1m` or `250k`.", loc), ephemeral=True)
             return
         if value < 0 or value > DM_MIN_VALUE_MAX:
-            await ctx.send("That amount is out of range.", ephemeral=True)
+            await ctx.send(tr("That amount is out of range.", loc), ephemeral=True)
             return
         _set_config_values(user_id, {DM_MIN_VALUE_KEY: str(value)})
-        suffix = "every tracked drop" if value == 0 else f"drops worth **{value:,} GP** or more"
-        await ctx.send(f"✅ Drop DMs will now cover {suffix}.", ephemeral=True)
+        if value == 0:
+            reply = tr("✅ Drop DMs will now cover every tracked drop.", loc)
+        else:
+            reply = tr("✅ Drop DMs will now cover drops worth **{value} GP** or more.",
+                       loc, value=f"{value:,}")
+        await ctx.send(reply, ephemeral=True)
 
 
 def setup(bot):

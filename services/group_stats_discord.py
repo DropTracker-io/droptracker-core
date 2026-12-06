@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from utils.i18n import msg, tr
+
 
 def format_number(value) -> str:
     """1234 -> "1,234"; 2.4M -> "2.40M"; 3.1B -> "3.10B"."""
@@ -28,8 +30,18 @@ def format_number(value) -> str:
 
 SITE = "https://www.droptracker.io"
 _GOLD = 0xC8A24C
-_MONTHS = ["January", "February", "March", "April", "May", "June", "July",
-           "August", "September", "October", "November", "December"]
+_MONTHS = [msg("January"), msg("February"), msg("March"), msg("April"), msg("May"),
+           msg("June"), msg("July"), msg("August"), msg("September"), msg("October"),
+           msg("November"), msg("December")]
+#: The standout category labels services/group_stats.STANDOUTS sends (English),
+#: marked here so the checker knows them; shown with tr(label, loc).
+_STANDOUT_LABELS = (
+    msg("Most loot"), msg("Biggest drop"), msg("Most XP gained"), msg("Most levels gained"),
+    msg("Most EHB gained"), msg("Most EHP gained"), msg("Most boss kills"), msg("Most drops"),
+    msg("Most log slots"), msg("Most pets"), msg("Most personal bests"),
+    msg("Most combat achievements"), msg("Most clues"), msg("Most slayer tasks"),
+    msg("Most quests"), msg("Most diaries"), msg("Most PvP kills"), msg("Most deaths"),
+)
 # Discord's embed limits we stay well inside.
 _FIELD_MAX = 1024
 _MAX_STANDOUTS = 12
@@ -57,14 +69,14 @@ def metric_label(metric: str) -> str:
     )
 
 
-def period_label(period: str) -> str:
+def period_label(period: str, loc: str = "en") -> str:
     if period == "all":
-        return "All time"
+        return tr("All time", loc)
     if len(period) == 4:
         return period
     try:
         year, month = period.split("-")
-        return f"{_MONTHS[int(month) - 1]} {year}"
+        return tr("{month} {year}", loc, month=tr(_MONTHS[int(month) - 1], loc), year=year)
     except (ValueError, IndexError):
         return period
 
@@ -87,35 +99,37 @@ def format_value(value, unit: str) -> str:
     return f"{int(value):,}"
 
 
-def _totals_lines(totals: dict) -> list[str]:
+def _totals_lines(totals: dict, loc: str = "en") -> list[str]:
     parts = []
 
     def add(label, key, unit="count"):
         value = totals.get(key)
         if value:
-            parts.append(f"**{label}** {format_value(value, unit)}")
+            parts.append(f"**{tr(label, loc)}** {format_value(value, unit)}")
 
-    add("Loot", "loot", "gp")
+    add(msg("Loot"), "loot", "gp")
     add("XP", "xp", "short")
-    add("Levels", "levels")
-    add("Boss kills", "kills")
+    add(msg("Levels"), "levels")
+    add(msg("Boss kills"), "kills")
     add("EHB", "ehb", "hours")
     add("EHP", "ehp", "hours")
-    add("Drops", "drops")
-    add("Log slots", "clog_slots")
-    add("Pets", "pets")
+    add(msg("Drops"), "drops")
+    add(msg("Log slots"), "clog_slots")
+    add(msg("Pets"), "pets")
     add("PBs", "pbs")
     add("CAs", "cas")
-    add("Slayer tasks", "slayer_tasks")
-    add("Clues", "clues")
-    add("Quests", "quests")
-    add("Deaths", "deaths")
+    add(msg("Slayer tasks"), "slayer_tasks")
+    add(msg("Clues"), "clues")
+    add(msg("Quests"), "quests")
+    add(msg("Deaths"), "deaths")
     # Three per line reads as a stat block rather than a paragraph.
     return [" · ".join(parts[i:i + 3]) for i in range(0, len(parts), 3)]
 
 
-def build_embed(payload: dict) -> Optional[dict]:
-    """An embed dict for the payload, or None when there's nothing to say."""
+def build_embed(payload: dict, loc: str = "en") -> Optional[dict]:
+    """An embed dict for the payload, or None when there's nothing to say.
+
+    ``loc``: the group's language (``/clan-stats`` replies publicly)."""
     if not payload:
         return None
     group = payload.get("group") or {}
@@ -124,14 +138,18 @@ def build_embed(payload: dict) -> Optional[dict]:
     totals = payload.get("totals") or {}
 
     def who(pid) -> str:
-        return names.get(str(pid)) or f"Player {pid}"
+        return names.get(str(pid)) or tr("Player {id}", loc, id=pid)
 
     lines = []
     active = totals.get("members_active")
     if active is not None:
-        lines.append(f"{active:,} of {totals.get('members_total', 0):,} members active"
-                     + (" so far" if payload.get("in_progress") else ""))
-    lines.extend(_totals_lines(totals))
+        if payload.get("in_progress"):
+            lines.append(tr("{active} of {total} members active so far", loc,
+                            active=f"{active:,}", total=f"{totals.get('members_total', 0):,}"))
+        else:
+            lines.append(tr("{active} of {total} members active", loc,
+                            active=f"{active:,}", total=f"{totals.get('members_total', 0):,}"))
+    lines.extend(_totals_lines(totals, loc))
 
     fields = []
     standouts = (payload.get("standouts") or {}).get("categories") or []
@@ -142,7 +160,7 @@ def build_embed(payload: dict) -> Optional[dict]:
             continue
         top = entries[0]
         detail = f" ({top['detail']})" if top.get("detail") else ""
-        rows.append(f"**{category['label']}**: {who(top['player_id'])}, "
+        rows.append(f"**{tr(category['label'], loc)}**: {who(top['player_id'])}, "
                     f"{format_value(top['value'], category.get('unit', 'count'))}{detail}")
     if rows:
         value = ""
@@ -150,7 +168,7 @@ def build_embed(payload: dict) -> Optional[dict]:
             if len(value) + len(row) + 1 > _FIELD_MAX:
                 break
             value += row + "\n"
-        fields.append({"name": "Standouts", "value": value.strip(), "inline": False})
+        fields.append({"name": tr("Standouts", loc), "value": value.strip(), "inline": False})
 
     skills = (payload.get("standouts") or {}).get("skills") or []
     if skills:
@@ -160,7 +178,7 @@ def build_embed(payload: dict) -> Optional[dict]:
             for s in skills[:5] if s.get("entries")
         )
         if value:
-            fields.append({"name": "Top skills", "value": value[:_FIELD_MAX], "inline": True})
+            fields.append({"name": tr("Top skills", loc), "value": value[:_FIELD_MAX], "inline": True})
     bosses = (payload.get("standouts") or {}).get("bosses") or []
     if bosses:
         value = "\n".join(
@@ -169,16 +187,16 @@ def build_embed(payload: dict) -> Optional[dict]:
             for b in bosses[:5] if b.get("entries")
         )
         if value:
-            fields.append({"name": "Top bosses", "value": value[:_FIELD_MAX], "inline": True})
+            fields.append({"name": tr("Top bosses", loc), "value": value[:_FIELD_MAX], "inline": True})
 
     if not lines and not fields:
         return None
-    footer = "Full breakdown on the website"
+    footer = tr("Full breakdown on the website", loc)
     wom = (payload.get("coverage") or {}).get("wom")
     if wom in ("missing", "unlinked"):
-        footer += " · XP and kill counts need a Wise Old Man group"
+        footer += " · " + tr("XP and kill counts need a Wise Old Man group", loc)
     return {
-        "title": f"{group.get('name') or 'Clan'} · {period_label(period)}",
+        "title": f"{group.get('name') or tr('Clan', loc)} · {period_label(period, loc)}",
         "url": stats_url(group.get("id") or 0, period),
         "description": "\n".join(lines)[:4000],
         "color": _GOLD,

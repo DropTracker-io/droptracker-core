@@ -336,6 +336,7 @@ async def post_member_guide(group_id: int):
 
     def _run():
         from services.discord_outbox import enqueue
+        from utils.i18n import group_locale
         from utils.member_guide import guide_buttons, guide_embed
 
         with db_session() as s:
@@ -358,8 +359,9 @@ async def post_member_guide(group_id: int):
             enqueue(
                 s,
                 channel_id=str(channel_id),
-                embed=guide_embed(group.group_name),
-                components=guide_buttons(group_id),
+                # Posted in the clan's channel: the group's language.
+                embed=guide_embed(group.group_name, group_locale(s, group_id)),
+                components=guide_buttons(group_id, group_locale(s, group_id)),
                 kind="message",
                 ref_type="member_guide",
                 ref_id=group_id,

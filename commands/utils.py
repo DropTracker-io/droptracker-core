@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from db.models import Session, User, Group, Guild, UserConfiguration, session
 from services.points import award_points_to_player
 from utils.format import get_command_id
+from utils.i18n import ctx_locale, group_locale, tr
 
 
 async def try_create_user(discord_id: str = None, username: str = None, ctx: SlashContext = None):
@@ -83,8 +84,9 @@ async def try_create_user(discord_id: str = None, username: str = None, ctx: Sla
             if ctx:
                 # Answer through the interaction (always deliverable) — a DM here
                 # 403s for users with no mutual guild / DMs disabled.
-                return await ctx.send(f"An error occurred attempting to register your account in the database.\n" +
-                                      f"Please reach out for help: https://discord.gg/droptracker", ephemeral=True)
+                return await ctx.send(tr("An error occurred attempting to register your account in the database.\n"
+                                         "Please reach out for help: {link}", ctx_locale(ctx),
+                                         link="https://discord.gg/droptracker"), ephemeral=True)
     if new_user:
         user = new_user
     if not user:
@@ -119,31 +121,38 @@ async def try_create_user(discord_id: str = None, username: str = None, ctx: Sla
     
     session.commit()
     if ctx:
+        loc = ctx_locale(ctx)
         claim_rsn_cmd_id = await get_command_id(ctx.bot, 'claim-rsn')
         cmd_id = str(claim_rsn_cmd_id)
         if str(ctx.command_id) != cmd_id:
-            reg_embed=Embed(title="Account Registered",
-                                 description=f"Your account has been created. (DT ID: `{user.user_id}`)")
-            reg_embed.add_field(name="Please claim your accounts!",
-                                value=f"The next thing you should do is " + 
-                                f"use </claim-rsn:{await get_command_id(ctx.bot, 'claim-rsn')}>" + 
-                                "for each of your in-game names, so you can associate them with your Discord account.",
+            reg_embed=Embed(title=tr("Account Registered", loc),
+                                 description=tr("Your account has been created. (DT ID: `{id}`)", loc, id=user.user_id))
+            reg_embed.add_field(name=tr("Please claim your accounts!", loc),
+                                value=tr("The next thing you should do is use {command} "
+                                         "for each of your in-game names, so you can associate them with your Discord account.",
+                                         loc, command=f"</claim-rsn:{await get_command_id(ctx.bot, 'claim-rsn')}>"),
                                 inline=False)
-            reg_embed.add_field(name="Change your configuration settings:",
-                                value=f"Feel free to visit the website to configure privacy settings related to your drops & more",
+            reg_embed.add_field(name=tr("Change your configuration settings:", loc),
+                                value=tr("Feel free to visit the website to configure privacy settings related to your drops & more", loc),
                                 inline=False)
             await ctx.send(embed=reg_embed,ephemeral=True)
-            reg_embed=Embed(title="Account Registered",
-                                 description=f"Your account has been created. (DT ID: `{user.user_id}`)")
-            reg_embed.add_field(name="Change your configuration settings:",
-                                value=f"Feel free to [sign in on the website](https://www.droptracker.io/) to configure your user settings.",
+            # This one is public: the server's language when it is a clan's.
+            public_loc = loc
+            if ctx.guild_id:
+                guild_row = session.query(Guild).filter(Guild.guild_id == str(ctx.guild_id)).first()
+                if guild_row and guild_row.group_id:
+                    public_loc = group_locale(session, guild_row.group_id)
+            reg_embed=Embed(title=tr("Account Registered", public_loc),
+                                 description=tr("Your account has been created. (DT ID: `{id}`)", public_loc, id=user.user_id))
+            reg_embed.add_field(name=tr("Change your configuration settings:", public_loc),
+                                value=tr("Feel free to [sign in on the website](https://www.droptracker.io/) to configure your user settings.", public_loc),
                                 inline=False)
             return await ctx.send(embed=reg_embed)
         else:
-            reg_embed=Embed(title="Account Registered",
-                                 description=f"Your account has been created. (DT ID: `{user.user_id}`)")
-            reg_embed.add_field(name="Change your configuration settings:",
-                                value=f"Feel free to [sign in on the website](https://www.droptracker.io/) to configure your user settings.",
+            reg_embed=Embed(title=tr("Account Registered", loc),
+                                 description=tr("Your account has been created. (DT ID: `{id}`)", loc, id=user.user_id))
+            reg_embed.add_field(name=tr("Change your configuration settings:", loc),
+                                value=tr("Feel free to [sign in on the website](https://www.droptracker.io/) to configure your user settings.", loc),
                                 inline=False)
             # Best-effort DM: Discord refuses it (403 "no mutual guilds") for
             # user-installed/app-only contexts and users with DMs off — that

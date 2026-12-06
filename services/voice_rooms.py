@@ -20,13 +20,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import interactions
 from interactions import Extension, IntervalTrigger, Task, listen
 from interactions.api.events import VoiceStateUpdate
 
 from services import voice_rooms_core as core
+from utils.i18n import group_locale, msg, tr, tr_default
+
+# Marks the default room name for translation; keep equal to
+# voice_rooms_core.DEFAULT_NAME (the English is the key).
+_DEFAULT_NAME_EN = msg("{name}'s Channel")
 
 log = logging.getLogger("voice_rooms")
 
@@ -54,13 +59,15 @@ def _load_hub_rows():
         s.close()
 
 
-def _load_name_template(group_id: int) -> Optional[str]:
+def _load_name_template(group_id: int) -> Tuple[Optional[str], str]:
+    """(the group's own room-name template or None, the group's language)."""
     from db.models import Session
     from utils import group_config as gc
 
     s = Session()
     try:
-        return gc.get_bulk(s, [group_id], [core.NAME_KEY]).get((group_id, core.NAME_KEY))
+        template = gc.get_bulk(s, [group_id], [core.NAME_KEY]).get((group_id, core.NAME_KEY))
+        return template, group_locale(s, group_id)
     finally:
         s.close()
 
@@ -150,8 +157,12 @@ class VoiceRooms(Extension):
 
         hub = self.bot.cache.get_channel(hub_id)
         member = state.member
-        display = (getattr(member, "display_name", None) if member else None) or "Member"
-        template = await asyncio.to_thread(_load_name_template, group_id)
+        template, loc = await asyncio.to_thread(_load_name_template, group_id)
+        display = (getattr(member, "display_name", None) if member else None) or tr("Member", loc)
+        if not (template or "").strip():
+            # The default name is ours, so it follows the group's language;
+            # a template the group wrote goes out as written.
+            template = tr_default(core.DEFAULT_NAME, loc)
         name = core.render_room_name(template, display, number)
         parent_id = getattr(hub, "parent_id", None) if hub else None
         bitrate = int(getattr(hub, "bitrate", 0) or 64000) if hub else 64000
@@ -163,7 +174,7 @@ class VoiceRooms(Extension):
                 reason=f"Voice room for {display}")
         except Exception:
             self._note_failure(guild_id, "couldn't create a voice room")
-            await self._explain(guild_id, hub_id, parent_id, user_id)
+            await self._explain(guild_id, hub_id, parent_id, user_id, loc)
             return
         room_id = int(data["id"])
         self._rooms.add(room_id)
@@ -175,9 +186,10 @@ class VoiceRooms(Extension):
             # Members: an empty room is no use to anyone.
             await self._delete(room_id, "Voice room owner left before moving in")
             if self._occupancy(hub_id):
-                await self._explain(guild_id, hub_id, parent_id, user_id)
+                await self._explain(guild_id, hub_id, parent_id, user_id, loc)
 
-    async def _explain(self, guild_id: int, hub_id: int, parent_id, user_id: int) -> None:
+    async def _explain(self, guild_id: int, hub_id: int, parent_id, user_id: int,
+                       loc: str = "en") -> None:
         """Tell the server what permission is missing, at most once an hour.
 
         Discord only says "Missing Permissions", and the member who joined the
@@ -204,7 +216,7 @@ class VoiceRooms(Extension):
             return
         if not missing:
             return
-        text = core.permissions_notice(missing, name)
+        text = core.permissions_notice(missing, name, loc)
         payload = {"content": text, "allowed_mentions": {"parse": []}}
         try:
             await self.bot.http.create_message(payload, hub_id)

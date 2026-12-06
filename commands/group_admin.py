@@ -34,6 +34,7 @@ from db.models import (
 )
 from utils import group_config
 from utils.format import find_player_by_rsn, pick_player_by_rsn, rsn_contains
+from utils.i18n import ctx_locale, group_locale, ldesc, tr
 
 from .utils import is_admin, is_user_authorized
 
@@ -132,18 +133,18 @@ class GroupAdminCommands(Extension):
 
     @slash_command(
         name="add-group-points",
-        description="Add points to a group member's balance (group admins only)",
+        description=ldesc("Add points to a group member's balance (group admins only)"),
     )
     @slash_option(
         name="player",
-        description="RuneScape account name of the group member",
+        description=ldesc("RuneScape account name of the group member"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
     )
     @slash_option(
         name="amount",
-        description="Number of points to add (1 – 1,000,000)",
+        description=ldesc("Number of points to add (1 – 1,000,000)"),
         opt_type=OptionType.INTEGER,
         required=True,
         min_value=1,
@@ -151,7 +152,7 @@ class GroupAdminCommands(Extension):
     )
     @slash_option(
         name="reason",
-        description="Reason for this manual adjustment (3 – 120 characters)",
+        description=ldesc("Reason for this manual adjustment (3 – 120 characters)"),
         opt_type=OptionType.STRING,
         required=True,
         min_length=3,
@@ -161,17 +162,18 @@ class GroupAdminCommands(Extension):
         self, ctx: SlashContext, player: str, amount: int, reason: str
     ):
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
         if not ctx.guild_id:
             return await ctx.send(
-                "This command must be used inside your group's Discord server.",
+                tr("This command must be used inside your group's Discord server.", loc),
                 ephemeral=True,
             )
 
         group = self._get_group_for_guild(ctx.guild_id)
         if not group:
             return await ctx.send(
-                "This Discord server is not linked to a DropTracker group.",
+                tr("This Discord server is not linked to a DropTracker group.", loc),
                 ephemeral=True,
             )
 
@@ -180,20 +182,21 @@ class GroupAdminCommands(Extension):
         ).first()
         if not await is_admin(ctx) and not (actor and is_user_authorized(actor.user_id, group)):
             return await ctx.send(
-                "You are not authorized to manage points for this group.",
+                tr("You are not authorized to manage points for this group.", loc),
                 ephemeral=True,
             )
 
         target, in_group = self._resolve_target(group, player)
         if not target:
             return await ctx.send(
-                f"No player named `{player}` was found in the database.",
+                tr("No player named `{player}` was found in the database.", loc, player=player),
                 ephemeral=True,
             )
 
         if not in_group:
             return await ctx.send(
-                f"`{target.player_name}` is not a member of **{group.group_name}**.",
+                tr("`{player}` is not a member of **{group}**.", loc,
+                   player=target.player_name, group=group.group_name),
                 ephemeral=True,
             )
 
@@ -224,20 +227,24 @@ class GroupAdminCommands(Extension):
         except Exception as e:
             session.rollback()
             print(f"Failed to add points for player {target.player_id} in group {group.group_id}: {e}")
-            return await ctx.send("Failed to add points — please try again in a few minutes.", ephemeral=True)
+            return await ctx.send(tr("Failed to add points — please try again in a few minutes.", loc), ephemeral=True)
 
+        # Public unless the group made points replies private: then the
+        # channel reads it in the group's language, else only the admin does.
+        if not group_config.points_replies_ephemeral(session, group.group_id):
+            loc = group_locale(session, group.group_id)
         embed = Embed(
-            title="Points Added",
-            description=(
-                f"Added **{amount:,}** point(s) to `{target.player_name}` "
-                f"in **{group.group_name}**."
+            title=tr("Points Added", loc),
+            description=tr(
+                "Added **{amount}** point(s) to `{player}` in **{group}**.", loc,
+                amount=f"{amount:,}", player=target.player_name, group=group.group_name,
             ),
             color=0x2ECC71,
         )
-        embed.add_field(name="Reason", value=reason, inline=False)
-        embed.add_field(name="Entry ID", value=f"`#{entry.id}`", inline=True)
-        embed.add_field(name="Performed by", value=f"<@{ctx.author.id}>", inline=True)
-        embed.set_footer(text="This adjustment has been recorded in the audit log.")
+        embed.add_field(name=tr("Reason", loc), value=reason, inline=False)
+        embed.add_field(name=tr("Entry ID", loc), value=f"`#{entry.id}`", inline=True)
+        embed.add_field(name=tr("Performed by", loc), value=f"<@{ctx.author.id}>", inline=True)
+        embed.set_footer(text=tr("This adjustment has been recorded in the audit log.", loc))
         await ctx.send(
             embed=embed,
             ephemeral=group_config.points_replies_ephemeral(session, group.group_id),
@@ -266,18 +273,18 @@ class GroupAdminCommands(Extension):
 
     @slash_command(
         name="remove-group-points",
-        description="Remove points from a group member's balance (group admins only)",
+        description=ldesc("Remove points from a group member's balance (group admins only)"),
     )
     @slash_option(
         name="player",
-        description="RuneScape account name of the group member",
+        description=ldesc("RuneScape account name of the group member"),
         opt_type=OptionType.STRING,
         required=True,
         autocomplete=True,
     )
     @slash_option(
         name="amount",
-        description="Number of points to remove (1 – 1,000,000)",
+        description=ldesc("Number of points to remove (1 – 1,000,000)"),
         opt_type=OptionType.INTEGER,
         required=True,
         min_value=1,
@@ -285,7 +292,7 @@ class GroupAdminCommands(Extension):
     )
     @slash_option(
         name="reason",
-        description="Reason for this manual adjustment (3 – 120 characters)",
+        description=ldesc("Reason for this manual adjustment (3 – 120 characters)"),
         opt_type=OptionType.STRING,
         required=True,
         min_length=3,
@@ -295,17 +302,18 @@ class GroupAdminCommands(Extension):
         self, ctx: SlashContext, player: str, amount: int, reason: str
     ):
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
         if not ctx.guild_id:
             return await ctx.send(
-                "This command must be used inside your group's Discord server.",
+                tr("This command must be used inside your group's Discord server.", loc),
                 ephemeral=True,
             )
 
         group = self._get_group_for_guild(ctx.guild_id)
         if not group:
             return await ctx.send(
-                "This Discord server is not linked to a DropTracker group.",
+                tr("This Discord server is not linked to a DropTracker group.", loc),
                 ephemeral=True,
             )
 
@@ -314,20 +322,21 @@ class GroupAdminCommands(Extension):
         ).first()
         if not await is_admin(ctx) and not (actor and is_user_authorized(actor.user_id, group)):
             return await ctx.send(
-                "You are not authorized to manage points for this group.",
+                tr("You are not authorized to manage points for this group.", loc),
                 ephemeral=True,
             )
 
         target, in_group = self._resolve_target(group, player)
         if not target:
             return await ctx.send(
-                f"No player named `{player}` was found in the database.",
+                tr("No player named `{player}` was found in the database.", loc, player=player),
                 ephemeral=True,
             )
 
         if not in_group:
             return await ctx.send(
-                f"`{target.player_name}` is not a member of **{group.group_name}**.",
+                tr("`{player}` is not a member of **{group}**.", loc,
+                   player=target.player_name, group=group.group_name),
                 ephemeral=True,
             )
 
@@ -358,20 +367,22 @@ class GroupAdminCommands(Extension):
         except Exception as e:
             session.rollback()
             print(f"Failed to remove points for player {target.player_id} in group {group.group_id}: {e}")
-            return await ctx.send("Failed to remove points — please try again in a few minutes.", ephemeral=True)
+            return await ctx.send(tr("Failed to remove points — please try again in a few minutes.", loc), ephemeral=True)
 
+        if not group_config.points_replies_ephemeral(session, group.group_id):
+            loc = group_locale(session, group.group_id)
         embed = Embed(
-            title="Points Removed",
-            description=(
-                f"Removed **{amount:,}** point(s) from `{target.player_name}` "
-                f"in **{group.group_name}**."
+            title=tr("Points Removed", loc),
+            description=tr(
+                "Removed **{amount}** point(s) from `{player}` in **{group}**.", loc,
+                amount=f"{amount:,}", player=target.player_name, group=group.group_name,
             ),
             color=0xE74C3C,
         )
-        embed.add_field(name="Reason", value=reason, inline=False)
-        embed.add_field(name="Entry ID", value=f"`#{entry.id}`", inline=True)
-        embed.add_field(name="Performed by", value=f"<@{ctx.author.id}>", inline=True)
-        embed.set_footer(text="This adjustment has been recorded in the audit log.")
+        embed.add_field(name=tr("Reason", loc), value=reason, inline=False)
+        embed.add_field(name=tr("Entry ID", loc), value=f"`#{entry.id}`", inline=True)
+        embed.add_field(name=tr("Performed by", loc), value=f"<@{ctx.author.id}>", inline=True)
+        embed.set_footer(text=tr("This adjustment has been recorded in the audit log.", loc))
         await ctx.send(
             embed=embed,
             ephemeral=group_config.points_replies_ephemeral(session, group.group_id),
@@ -400,28 +411,29 @@ class GroupAdminCommands(Extension):
 
     @slash_command(
         name="group-points-audit",
-        description="View recent manual point adjustments for this group (group admins only)",
+        description=ldesc("View recent manual point adjustments for this group (group admins only)"),
     )
     @slash_option(
         name="player",
-        description="Filter by a specific group member (optional)",
+        description=ldesc("Filter by a specific group member (optional)"),
         opt_type=OptionType.STRING,
         required=False,
         autocomplete=True,
     )
     async def group_points_audit_cmd(self, ctx: SlashContext, player: str = None):
         self._refresh_session()
+        loc = ctx_locale(ctx)
 
         if not ctx.guild_id:
             return await ctx.send(
-                "This command must be used inside your group's Discord server.",
+                tr("This command must be used inside your group's Discord server.", loc),
                 ephemeral=True,
             )
 
         group = self._get_group_for_guild(ctx.guild_id)
         if not group:
             return await ctx.send(
-                "This Discord server is not linked to a DropTracker group.",
+                tr("This Discord server is not linked to a DropTracker group.", loc),
                 ephemeral=True,
             )
 
@@ -430,7 +442,7 @@ class GroupAdminCommands(Extension):
         ).first()
         if not await is_admin(ctx) and not (actor and is_user_authorized(actor.user_id, group)):
             return await ctx.send(
-                "You are not authorized to view the audit log for this group.",
+                tr("You are not authorized to view the audit log for this group.", loc),
                 ephemeral=True,
             )
 
@@ -450,7 +462,7 @@ class GroupAdminCommands(Extension):
                 # Used to fall through unfiltered: every adjustment in the
                 # group, under a title naming the player that was asked for.
                 return await ctx.send(
-                    f"No player named `{player}` was found in the database.",
+                    tr("No player named `{player}` was found in the database.", loc, player=player),
                     ephemeral=True,
                 )
             query = query.filter(PlayerPoints.player_id == target.player_id)
@@ -458,11 +470,13 @@ class GroupAdminCommands(Extension):
         rows = query.order_by(desc(PlayerPoints.date_added)).limit(15).all()
 
         if not rows:
-            filter_note = f" for `{player}`" if player else ""
-            return await ctx.send(
-                f"No manual point adjustments found{filter_note} in **{group.group_name}**.",
-                ephemeral=True,
-            )
+            if player:
+                none_found = tr("No manual point adjustments found for `{player}` in **{group}**.", loc,
+                                player=player, group=group.group_name)
+            else:
+                none_found = tr("No manual point adjustments found in **{group}**.", loc,
+                                group=group.group_name)
+            return await ctx.send(none_found, ephemeral=True)
 
         lines = []
         for pp, pl in rows:
@@ -472,18 +486,19 @@ class GroupAdminCommands(Extension):
             if display_reason.startswith("[Admin] "):
                 display_reason = display_reason[len("[Admin] "):]
             lines.append(
-                f"`#{pp.id}` <t:{ts}:f> — **{pl.player_name}** {sign}{pp.amount:,} pts\n"
+                f"`#{pp.id}` <t:{ts}:f> — **{pl.player_name}** "
+                + tr("{amount} pts", loc, amount=f"{sign}{pp.amount:,}") + "\n"
                 f"> {display_reason}"
             )
 
         filter_note = f" — `{player}`" if player else ""
         embed = Embed(
-            title=f"Manual Point Adjustments — {group.group_name}{filter_note}",
+            title=tr("Manual Point Adjustments — {group}", loc, group=group.group_name) + filter_note,
             description="\n".join(lines),
             color=0x3498DB,
         )
         embed.set_footer(
-            text=f"Showing up to 15 most recent entries. entry_type={ADMIN_MANUAL_ENTRY_TYPE}"
+            text=tr("Showing up to 15 most recent entries.", loc) + f" entry_type={ADMIN_MANUAL_ENTRY_TYPE}"
         )
         await ctx.send(embed=embed, ephemeral=True)
 

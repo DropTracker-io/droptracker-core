@@ -23,8 +23,10 @@ from __future__ import annotations
 import hashlib
 from typing import Optional
 
+from utils.i18n import msg, tr
+
 SUBMIT_BUTTON_ID = "dtsubmit:open"
-SUBMIT_BUTTON_LABEL = "Submit"
+SUBMIT_BUTTON_LABEL = msg("Submit")
 TYPE_SELECT_ID = "dtsubmit:type"
 MODAL_PREFIX = "dtsubmit:modal:"
 
@@ -41,13 +43,22 @@ DEFAULT_PANEL_MESSAGE = (
 
 #: (type, label, description) for the type picker, in display order.
 TYPE_CHOICES = (
-    ("drop", "Drop", "An item you received"),
-    ("clog", "Collection log slot", "A new collection log unlock"),
-    ("pb", "Personal best", "A new best kill time"),
-    ("ca", "Combat achievement", "A task you completed"),
-    ("pet", "Pet", "A pet you received"),
+    ("drop", msg("Drop"), msg("An item you received")),
+    ("clog", msg("Collection log slot"), msg("A new collection log unlock")),
+    ("pb", msg("Personal best"), msg("A new best kill time")),
+    ("ca", msg("Combat achievement"), msg("A task you completed")),
+    ("pet", msg("Pet"), msg("A pet you received")),
 )
 TYPE_LABELS = {key: label for key, label, _d in TYPE_CHOICES}
+
+#: Modal titles per type (Discord caps them at 45 characters).
+MODAL_TITLES = {
+    "drop": msg("Submit a drop"),
+    "clog": msg("Submit a collection log slot"),
+    "pb": msg("Submit a personal best"),
+    "ca": msg("Submit a combat achievement"),
+    "pet": msg("Submit a pet"),
+}
 
 CA_TIERS = ("easy", "medium", "hard", "elite", "master", "grandmaster")
 
@@ -115,42 +126,43 @@ def _select(custom_id, label, options, *, description=None):
     return field
 
 
-def _type_fields(sub_type: str) -> list:
+def _type_fields(sub_type: str, loc: str = "en") -> list:
     if sub_type == "drop":
         return [
-            _text("item", "Item", required=True, placeholder="Abyssal whip"),
-            _text("npc", "Where it came from", required=True, placeholder="Abyssal demon"),
-            _text("quantity", "Quantity", required=False, placeholder="1", max_length=10),
+            _text("item", tr("Item", loc), required=True, placeholder="Abyssal whip"),
+            _text("npc", tr("Where it came from", loc), required=True, placeholder="Abyssal demon"),
+            _text("quantity", tr("Quantity", loc), required=False, placeholder="1", max_length=10),
         ]
     if sub_type == "clog":
         return [
-            _text("item", "Collection log item", required=True, placeholder="Dragon pickaxe"),
-            _text("npc", "Where it came from", required=False, placeholder="Callisto"),
-            _text("kc", "Kill count", required=False, max_length=10),
+            _text("item", tr("Collection log item", loc), required=True, placeholder="Dragon pickaxe"),
+            _text("npc", tr("Where it came from", loc), required=False, placeholder="Callisto"),
+            _text("kc", tr("Kill count", loc), required=False, max_length=10),
         ]
     if sub_type == "pb":
         return [
-            _text("npc", "Boss", required=True, placeholder="Vorkath"),
-            _text("time", "Kill time", required=True, placeholder="1:23.4", max_length=12),
-            _text("team_size", "Team size", required=False, placeholder="1", max_length=3),
+            _text("npc", tr("Boss", loc), required=True, placeholder="Vorkath"),
+            _text("time", tr("Kill time", loc), required=True, placeholder="1:23.4", max_length=12),
+            _text("team_size", tr("Team size", loc), required=False, placeholder="1", max_length=3),
         ]
     if sub_type == "ca":
         return [
-            _text("task", "Task", required=True, placeholder="Faithless Crypt Run"),
-            _select("tier", "Tier", [{"label": t.title(), "value": t} for t in CA_TIERS]),
+            _text("task", tr("Task", loc), required=True, placeholder="Faithless Crypt Run"),
+            _select("tier", tr("Tier", loc), [{"label": t.title(), "value": t} for t in CA_TIERS]),
         ]
     if sub_type == "pet":
         return [
-            _text("item", "Pet", required=True, placeholder="Smol heredit",
-                  description="Its in-game name. A short name like \"smol\" works too."),
-            _text("npc", "Where it came from", required=False, placeholder="Sol Heredit",
-                  description="The boss, skill or activity. Helps us pick the right pet."),
-            _text("kc", "Kill count", required=False, max_length=10),
+            _text("item", tr("Pet", loc), required=True, placeholder="Smol heredit",
+                  description=tr("Its in-game name. A short name like \"smol\" works too.", loc)),
+            _text("npc", tr("Where it came from", loc), required=False, placeholder="Sol Heredit",
+                  description=tr("The boss, skill or activity. Helps us pick the right pet.", loc)),
+            _text("kc", tr("Kill count", loc), required=False, max_length=10),
         ]
     raise ValueError(f"unknown submission type {sub_type!r}")
 
 
-def build_modal(sub_type: str, accounts: list, *, with_upload: bool = True) -> dict:
+def build_modal(sub_type: str, accounts: list, *, with_upload: bool = True,
+                loc: str = "en") -> dict:
     """The raw modal (interaction callback ``data``) for one submission type.
 
     ``accounts`` are the member's claimed RSNs: with more than one, an account
@@ -161,20 +173,20 @@ def build_modal(sub_type: str, accounts: list, *, with_upload: bool = True) -> d
     names = [str(a) for a in accounts if a]
     if len(names) > 1:
         components.append(_select(
-            ACCOUNT_FIELD, "Account",
+            ACCOUNT_FIELD, tr("Account", loc),
             [{"label": n[:100], "value": n[:100]} for n in names]))
-    components.extend(_type_fields(sub_type))
+    components.extend(_type_fields(sub_type, loc))
     if with_upload:
         components.append({
             "type": _LABEL,
-            "label": "Screenshot",
-            "description": "Optional, but your clan's staff may ask for one.",
+            "label": tr("Screenshot", loc),
+            "description": tr("Optional, but your clan's staff may ask for one.", loc),
             "component": {"type": _FILE_UPLOAD, "custom_id": PROOF_FIELD,
                           "min_values": 0, "max_values": 1, "required": False},
         })
     return {
         "custom_id": modal_custom_id(sub_type),
-        "title": f"Submit a {TYPE_LABELS[sub_type].lower()}"[:45],
+        "title": tr(MODAL_TITLES[sub_type], loc)[:45],
         "components": components[:5],
     }
 
@@ -218,41 +230,42 @@ def parse_modal_submit(data: dict) -> tuple[dict, list]:
     return values, attachments
 
 
-def _int_or_none(raw, name: str, minimum: int = 0):
+def _int_or_none(raw, name: str, minimum: int = 0, loc: str = "en"):
+    """``name`` is the field's English label (msg-marked where passed)."""
     raw = (raw or "").strip().replace(",", "")
     if not raw:
         return None
     if not raw.isdigit():
-        raise ValueError(f"{name} must be a whole number.")
+        raise ValueError(tr("{name} must be a whole number.", loc, name=tr(name, loc)))
     value = int(raw)
     if value < minimum:
-        raise ValueError(f"{name} must be at least {minimum}.")
+        raise ValueError(tr("{name} must be at least {minimum}.", loc, name=tr(name, loc), minimum=minimum))
     return value
 
 
-def payload_fields(sub_type: str, values: dict, parse_kill_time_ms) -> dict:
+def payload_fields(sub_type: str, values: dict, parse_kill_time_ms, loc: str = "en") -> dict:
     """Keyword arguments for ``build_manual_payload`` from modal values.
     Raises ValueError with a member-facing message."""
     item = (values.get("item") or "").strip() or None
     npc = (values.get("npc") or "").strip() or None
     if sub_type == "drop":
         return {"item_name": item, "npc_name": npc,
-                "quantity": _int_or_none(values.get("quantity"), "Quantity", 1)}
+                "quantity": _int_or_none(values.get("quantity"), msg("Quantity"), 1, loc)}
     if sub_type in ("clog", "pet"):
         return {"item_name": item, "npc_name": npc,
-                "kc": _int_or_none(values.get("kc"), "Kill count")}
+                "kc": _int_or_none(values.get("kc"), msg("Kill count"), 0, loc)}
     if sub_type == "pb":
         time_ms = parse_kill_time_ms(values.get("time"))
         if not time_ms:
-            raise ValueError("Enter the kill time like 1:23.4.")
+            raise ValueError(tr("Enter the kill time like 1:23.4.", loc))
         return {"npc_name": npc, "time_ms": time_ms,
-                "team_size": _int_or_none(values.get("team_size"), "Team size", 1)}
+                "team_size": _int_or_none(values.get("team_size"), msg("Team size"), 1, loc)}
     if sub_type == "ca":
         tier = (values.get("tier") or "").strip().lower()
         if tier not in CA_TIERS:
-            raise ValueError("Pick the task's tier.")
+            raise ValueError(tr("Pick the task's tier.", loc))
         return {"task": (values.get("task") or "").strip() or None, "tier": tier}
-    raise ValueError("Unknown submission type.")
+    raise ValueError(tr("Unknown submission type.", loc))
 
 
 def pet_pick_components(token: str, candidates) -> list:

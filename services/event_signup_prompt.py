@@ -33,6 +33,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from db.app_logger import AppLogger
+from utils.i18n import group_locale, tr
 
 app_logger = AppLogger()
 
@@ -81,19 +82,20 @@ def record_prompt(session, event_id: int, channel_id, message_id, group_id=None)
         )
 
 
-def _closed_context(event) -> dict:
-    """The token dict the closed layout renders from."""
+def _closed_context(event, loc: str = "en") -> dict:
+    """The token dict the closed layout renders from, in ``loc`` (the
+    language of the group whose channel holds the prompt)."""
     from services.event_message_layouts import notification_context
     from services.event_signup import signup_close_at
 
     close_at = signup_close_at(event)
     if getattr(event, "allow_late_signups", False):
-        line = "This event has ended — sign-ups are closed."
+        line = tr("This event has ended — sign-ups are closed.", loc)
     elif close_at:
-        line = ("The event is underway — sign-ups closed "
-                f"<t:{int(close_at.timestamp())}:R>.")
+        line = tr("The event is underway — sign-ups closed {when}.", loc,
+                  when=f"<t:{int(close_at.timestamp())}:R>")
     else:
-        line = "The event is underway — sign-ups are closed."
+        line = tr("The event is underway — sign-ups are closed.", loc)
     return notification_context("event_signup_prompt", {
         "event_id": event.id,
         "event_name": event.name,
@@ -101,7 +103,7 @@ def _closed_context(event) -> dict:
         "ends_at": int(event.ends_at.timestamp()) if event.ends_at else None,
         "signups_closed": True,
         "signup_closed_line": line,
-    })
+    }, locale=loc)
 
 
 async def close_signup_prompts(bot, session, event) -> int:
@@ -123,7 +125,7 @@ async def close_signup_prompts(bot, session, event) -> int:
         from services.activity_launch import channel_supports_launch
         from services.event_message_layouts import render_event_components
 
-        context = _closed_context(event)
+        contexts = {}  # per language: a multi-clan event's prompts sit in several servers
         for row in rows:
             try:
                 from services.discord_relay import fetch_channel as relay_fetch_channel
@@ -147,10 +149,14 @@ async def close_signup_prompts(bot, session, event) -> int:
                 row.closed_at = datetime.now()  # deleted by a human; nothing to do
                 session.commit()
                 continue
+            loc = group_locale(session, getattr(row, "group_id", None) or event.group_id)
+            if loc not in contexts:
+                contexts[loc] = _closed_context(event, loc)
             components = render_event_components(
-                session, event.group_id, "event_signup_prompt", context,
+                session, event.group_id, "event_signup_prompt", contexts[loc],
                 allow_launch=channel_supports_launch(channel),
                 event_id=event.id,
+                locale=loc,
             )
             try:
                 # No extra_rows: dropping the "Sign up" button IS the fix.
