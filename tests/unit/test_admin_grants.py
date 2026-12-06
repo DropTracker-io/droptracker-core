@@ -70,9 +70,33 @@ class TestFindPendingGrants:
 
 
 class TestGrantPending:
-    def test_adds_admin_grant_and_audit_per_group(self):
+    def test_adds_admin_grant_and_audit_per_group(self, monkeypatch):
+        from db import group_roles as gr
+
+        calls = []
+        monkeypatch.setattr(gr, "activate_pending",
+                            lambda s, gid, user: calls.append(("activate", gid)))
+        monkeypatch.setattr(gr, "grant_role",
+                            lambda s, gid, role, **kw: calls.append(("grant", gid, role, kw["user_id"])))
+        deleted = []
+
+        class _Q:
+            def __init__(self):
+                self.n = 0
+
+            def filter(self, *a, **k):
+                return self
+
+            def delete(self, **k):
+                deleted.append(1)
+                return 0
+
         added = []
-        s = SimpleNamespace(add=added.append)
+        s = SimpleNamespace(add=added.append, query=lambda *a: _Q())
         user = SimpleNamespace(user_id=0, discord_id=DID)  # user_id 0 is real
         assert ag.grant_pending(s, user, [339, 12]) == [339, 12]
         assert len(added) == 4  # one GroupAdmin + one AuditLog each
+        # Roles (web172a): the pending row attaches and Admin is held by user_id.
+        assert calls == [("activate", 339), ("grant", 339, "admin", 0),
+                         ("activate", 12), ("grant", 12, "admin", 0)]
+        assert len(deleted) == 2  # the covered event-manager grant, per group

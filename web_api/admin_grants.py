@@ -120,12 +120,22 @@ def find_pending_grants(s, user) -> list[int]:
 
 def grant_pending(s, user, group_ids: Iterable[int]) -> list[int]:
     """Add ``admin`` grants + audit rows for ``group_ids``. Caller commits."""
-    from db import GroupAdmin
-    from db.models import AuditLog
+    from db import GroupAdmin, group_roles
+    from db.models import AuditLog, GroupEventManager
 
     added: list[int] = []
     for gid in group_ids:
         s.add(GroupAdmin(group_id=gid, user_id=user.user_id, role="admin", granted_by=None))
+        # Roles (web172a): the pending Discord-ID row becomes theirs; Admin
+        # covers Event manager, so that separate grant is retired in both
+        # stores (see group_admin._mirror_admin_added).
+        group_roles.activate_pending(s, gid, user)
+        group_roles.grant_role(s, gid, group_roles.ADMIN, user_id=user.user_id,
+                               discord_id=str(user.discord_id) if user.discord_id else None)
+        (s.query(GroupEventManager)
+         .filter(GroupEventManager.group_id == gid,
+                 GroupEventManager.user_id == user.user_id)
+         .delete(synchronize_session=False))
         s.add(AuditLog(
             actor_user_id=user.user_id,
             group_id=gid,

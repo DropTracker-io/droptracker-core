@@ -386,6 +386,87 @@ def event_manager_group_ids(s, user_id: int) -> Set[int]:
     }
 
 
+# --------------------------------------------------------------------------- #
+# Group permissions (web172a, suggestion #275). Phase 1: computed from roles
+# (db/group_roles) but not yet consulted by any gate — the legacy helpers above
+# still decide access, and scripts/group_roles_sync.py checks the two agree.
+# --------------------------------------------------------------------------- #
+def group_permissions(
+    s,
+    user_id: int,
+    group_id: int,
+    manage_guild_ids: Optional[Set[str]] = None,
+    user: Optional[User] = None,
+) -> frozenset:
+    """Every catalog permission the user holds on the group.
+
+    Superadmins and the owner hold the whole catalog. MANAGE_GUILD on the
+    linked Discord guild counts as Admin, under the same owner switch as
+    ``resolve_group_role``. Everyone else gets the union of their roles.
+    Owner-only powers are never in this set; ask ``is_group_owner``.
+    """
+    from db import group_roles as gr
+
+    if user is None:
+        user = load_user(s, user_id)
+    if is_superadmin(user):
+        return gr.ALL_PERMISSIONS
+    if user_id is None:
+        return frozenset()
+    if group_owner_user_id(s, group_id) == int(user_id):
+        return gr.ALL_PERMISSIONS
+    perms = gr.user_permissions(s, group_id, user_id)
+    if perms == gr.ALL_PERMISSIONS:
+        return perms
+    if manage_guild_ids:
+        group = s.query(Group).filter(Group.group_id == group_id).first()
+        if (
+            group is not None
+            and group.guild_id
+            and str(group.guild_id) in manage_guild_ids
+            and discord_perms_grant_admin(s, group_id)
+        ):
+            return gr.ALL_PERMISSIONS
+    return perms
+
+
+def has_group_permission(
+    s,
+    user_id: int,
+    group_id: int,
+    perm: str,
+    manage_guild_ids: Optional[Set[str]] = None,
+    user: Optional[User] = None,
+) -> bool:
+    from db import group_roles as gr
+
+    if perm in gr.OWNER_ONLY:
+        return is_group_owner(s, user_id, group_id, user=user)
+    if perm not in gr.ALL_PERMISSIONS:
+        raise ValueError(f"unknown group permission {perm!r}")
+    return perm in group_permissions(s, user_id, group_id, manage_guild_ids, user)
+
+
+def assert_group_permission(
+    s,
+    user_id: int,
+    group_id: int,
+    perm: str,
+    manage_guild_ids: Optional[Set[str]] = None,
+    user: Optional[User] = None,
+) -> None:
+    if not has_group_permission(s, user_id, group_id, perm, manage_guild_ids, user):
+        from db import group_roles as gr
+
+        label = gr.PERMISSIONS.get(perm, (perm,))[0]
+        abort_problem(
+            403,
+            "Forbidden",
+            f"You need the '{label}' permission on this group.",
+            extra={"code": "group_permission_required", "permission": perm},
+        )
+
+
 def assert_group_admin(
     s,
     user_id: int,

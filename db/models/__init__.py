@@ -106,7 +106,7 @@ from .seasonal_combat_achievement import SeasonalCombatAchievementEntry
 from .seasonal_pet import SeasonalPlayerPet
 from .seasonal_quest_completion import SeasonalQuestCompletionEntry
 from .drop_split import DropSplit
-from .web import GroupAdmin, GroupEventManager, Announcement, AuditLog, DiscordOutbox, DocsPage, SiteRedirect, Suggestion, SuggestionMessage, PopupNotice, PopupNoticeReceipt
+from .web import GroupAdmin, GroupEventManager, GroupRole, GroupRoleMember, Announcement, AuditLog, DiscordOutbox, DocsPage, SiteRedirect, Suggestion, SuggestionMessage, PopupNotice, PopupNoticeReceipt
 from .feedback import FeedbackRequest, FeedbackReceipt, FeedbackResponse
 from .dev_tracker import (
     DevProject, DevTask, DevSubtask, DevNote, DevInboxItem, PROJECT_STATUSES, TASK_STATUSES,
@@ -414,6 +414,8 @@ __all__ = [
     "DropSplit",
     "GroupAdmin",
     "GroupEventManager",
+    "GroupRole",
+    "GroupRoleMember",
     "Announcement",
     "AuditLog",
     "DiscordOutbox",

@@ -42,6 +42,7 @@ from sqlalchemy.exc import IntegrityError
 from quart import Blueprint, jsonify, request
 
 from db import Group, GroupAdmin, GroupConfiguration, Guild, IgnoredPlayer, Player, User
+from db import group_roles
 from db.models import AuditLog, GroupEventManager, NotifiedSubmission
 from utils.format import rsn_contains
 from utils.redis import redis_client
@@ -237,6 +238,30 @@ def _notify_group(s, group_id: int, content: str) -> None:
         pass
 
 
+def _mirror_admin_added(s, group_id: int, target_user, discord_id, actor_id) -> None:
+    """Roles (web172a, phase 1): record a new admin as an Admin role member.
+
+    A person added by Discord ID who has never signed in becomes a pending
+    member (Discord ID only), exactly as they are bot-only on the legacy side.
+    Admin covers Event manager, so a manager's separate grant is retired in
+    both stores; otherwise removing them as admin later would silently hand
+    the old event-manager grant back.
+    """
+    if target_user is not None:
+        group_roles.grant_role(
+            s, group_id, group_roles.ADMIN, user_id=target_user.user_id,
+            discord_id=discord_id, granted_by=actor_id,
+        )
+        (s.query(GroupEventManager)
+         .filter(GroupEventManager.group_id == group_id,
+                 GroupEventManager.user_id == target_user.user_id)
+         .delete(synchronize_session=False))
+    elif discord_id:
+        group_roles.grant_role(
+            s, group_id, group_roles.ADMIN, discord_id=discord_id, granted_by=actor_id,
+        )
+
+
 @group_admin_bp.get("/groups/<int:group_id>/authorized-users")
 async def list_authorized_users(group_id: int):
     user_id = current_user_id()
@@ -312,6 +337,7 @@ async def add_authorized_user(group_id: int):
 
             if not changed:
                 abort_problem(409, "Already authorized", "That user is already authorized.")
+            _mirror_admin_added(s, group_id, target_user, discord_id, user_id)
             s.add(AuditLog(
                 actor_user_id=user_id, group_id=group_id,
                 action="group.admin.add",
@@ -383,6 +409,12 @@ async def remove_authorized_user(group_id: int):
 
             if not removed:
                 abort_problem(404, "Not authorized", "That user is not on the authorized list.")
+            # Roles (web172a): same person, both ways they can be matched.
+            group_roles.revoke_role(
+                s, group_id, group_roles.ADMIN,
+                user_id=target.user_id if target is not None else None,
+                discord_id=discord_id,
+            )
             s.add(AuditLog(
                 actor_user_id=user_id, group_id=group_id,
                 action="group.admin.remove",
@@ -471,6 +503,20 @@ async def transfer_ownership(group_id: int):
                 owner_grant.role = "admin"
             s.flush()
             target_grant.role = "owner"
+            s.flush()
+            # Roles (web172a): the owner holds none; the outgoing owner, now
+            # an admin, gets the Admin role.
+            group_roles.revoke_all(
+                s, group_id, user_id=target.user_id,
+                discord_id=str(target.discord_id) if target.discord_id else None,
+            )
+            if owner_grant is not None:
+                old_owner = s.query(User).filter(User.user_id == owner_id).first()
+                group_roles.grant_role(
+                    s, group_id, group_roles.ADMIN, user_id=owner_id,
+                    discord_id=str(old_owner.discord_id) if (old_owner and old_owner.discord_id) else None,
+                    granted_by=user_id,
+                )
 
             # Both parties keep bot access; make sure the incoming owner is
             # actually on the list even if the grant predates the sync.
@@ -548,6 +594,11 @@ async def claim_ownership(group_id: int):
                 ))
             else:
                 grant.role = "owner"
+            # Roles (web172a): the owner holds none.
+            group_roles.revoke_all(
+                s, group_id, user_id=user_id,
+                discord_id=str(me.discord_id) if me.discord_id else None,
+            )
 
             if me.discord_id:
                 row, ids = _load_authed_ids(s, group_id)
@@ -836,6 +887,11 @@ async def add_event_manager(group_id: int):
 
             s.add(GroupEventManager(group_id=group_id, user_id=target_user.user_id,
                                     granted_by=user_id))
+            group_roles.grant_role(
+                s, group_id, group_roles.EVENT_MANAGER, user_id=target_user.user_id,
+                discord_id=str(target_user.discord_id) if target_user.discord_id else None,
+                granted_by=user_id,
+            )
             s.add(AuditLog(
                 actor_user_id=user_id, group_id=group_id,
                 action="group.event_manager.add", target=str(target_user.user_id),
@@ -866,6 +922,8 @@ async def remove_event_manager(group_id: int):
                 abort_problem(404, "Not a manager",
                               "That user is not an event manager of this group.")
             s.delete(grant)
+            group_roles.revoke_role(s, group_id, group_roles.EVENT_MANAGER,
+                                    user_id=int(target_user_id))
             s.add(AuditLog(
                 actor_user_id=user_id, group_id=group_id,
                 action="group.event_manager.remove", target=str(target_user_id),

@@ -98,6 +98,75 @@ class GroupEventManager(Base):
     created_at = Column(DateTime, default=func.now(), nullable=False)
 
 
+class GroupRole(Base):
+    """A named set of group permissions (web172a, suggestion #275).
+
+    Every group gets three system roles, created lazily by
+    ``db.group_roles.ensure_system_roles``: Admin, Staff and Event manager
+    (``system_key`` = ``admin`` | ``staff`` | ``event_manager``). Groups may add
+    their own roles beside them (``system_key`` NULL).
+
+    ``permissions`` is a JSON list of catalog keys (``db.group_roles.PERMISSIONS``).
+    On a system role NULL means "the code default", so changing a default in
+    code reaches every group that never edited the role. Admin always holds the
+    whole catalog whatever is stored.
+
+    The group's owner is NOT modelled here: ownership stays the single
+    ``group_admins`` owner row, and the owner holds no roles at all.
+    """
+
+    __tablename__ = "group_roles"
+    __table_args__ = (
+        UniqueConstraint("group_id", "system_key", name="uix_group_role_system"),
+        UniqueConstraint("group_id", "name", name="uix_group_role_name"),
+        {"extend_existing": True},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    group_id = Column(Integer, ForeignKey("groups.group_id"), nullable=False)
+    name = Column(String(64), nullable=False)
+    color = Column(String(7), nullable=True)
+    position = Column(Integer, nullable=False, default=0)
+    system_key = Column(String(32), nullable=True)
+    permissions = Column(Text, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class GroupRoleMember(Base):
+    """One person holding one group role (web172a).
+
+    ``user_id`` is NULL for someone added by Discord ID who has never signed in
+    to the website: the bot already honours them (``authed_users``), and
+    ``db.group_roles.activate_pending`` fills ``user_id`` at their first
+    sign-in. Website permissions only ever count rows with a ``user_id``.
+
+    Deliberately no foreign key onto ``groups``: the row hangs off
+    ``group_roles`` (ON DELETE CASCADE), so the group purge and export find it
+    once, as a grandchild, rather than twice. ``group_id`` is a plain indexed
+    copy for lookups.
+    """
+
+    __tablename__ = "group_role_members"
+    __table_args__ = (
+        UniqueConstraint("role_id", "user_id", name="uix_group_role_member_user"),
+        UniqueConstraint("role_id", "discord_id", name="uix_group_role_member_discord"),
+        Index("idx_group_role_member_group_user", "group_id", "user_id"),
+        Index("idx_group_role_member_group_discord", "group_id", "discord_id"),
+        Index("idx_group_role_member_user", "user_id"),
+        {"extend_existing": True},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    role_id = Column(Integer, ForeignKey("group_roles.id", ondelete="CASCADE"), nullable=False)
+    group_id = Column(Integer, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    discord_id = Column(String(32), nullable=True)
+    granted_by = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+
+
 class Announcement(Base):
     """Announcements feature (§10). Web pages are the canonical, SEO-indexed
     source; Discord is a syndication target."""
