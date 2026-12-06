@@ -90,6 +90,26 @@ BOSS_VARIANT_SOURCES = [
     ("Whisperer (Awakened)", 900201),
 ]
 
+# Timed activities that are not monsters (suggestion #271): agility courses
+# with a lap timer, named as their "lap count" line names them, and the
+# Hallowed Sepulchre per floor plus the whole floor-1-to-5 run
+# (data/submissions/pb_lines.py). Personal bests need a source row. Own id
+# block; APPEND only.
+TIMED_ACTIVITY_SOURCES = [
+    (name, 900301 + i) for i, name in enumerate([
+        "Prifddinas Agility Course",
+        "Colossal Wyrm Agility Course (Basic)",
+        "Colossal Wyrm Agility Course (Advanced)",
+        "Prison of Ræun",
+        "Hallowed Sepulchre",
+        "Hallowed Sepulchre Floor 1",
+        "Hallowed Sepulchre Floor 2",
+        "Hallowed Sepulchre Floor 3",
+        "Hallowed Sepulchre Floor 4",
+        "Hallowed Sepulchre Floor 5",
+    ])
+]
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Seed npc_list rows for plugin activity sources.")
@@ -98,7 +118,7 @@ def main() -> int:
                         help="Seed only these names (repeatable; default: all)")
     args = parser.parse_args()
 
-    sources = ACTIVITY_SOURCES + RUNELITE_EVENT_SOURCES + BOSS_VARIANT_SOURCES
+    sources = ACTIVITY_SOURCES + RUNELITE_EVENT_SOURCES + BOSS_VARIANT_SOURCES + TIMED_ACTIVITY_SOURCES
     if args.only:
         wanted = {name.casefold() for name in args.only}
         sources = [(name, npc_id) for name, npc_id in sources if name.casefold() in wanted]

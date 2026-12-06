@@ -31,8 +31,20 @@ _I = re.IGNORECASE | re.ASCII
 
 # The key admits parentheses for the awakened DT2 bosses, whose count line
 # reads "Your Vardorvis (awakened) kill count is: 3." (suggestion #199).
+# "lap" is an agility course with a lap timer (suggestion #271): "Your Prison
+# of Ræun lap count is: 662." re.ASCII keeps \w to ASCII, so the course's "æ"
+# is admitted by name.
 BOSS_COUNT_PATTERN = re.compile(
-    r"Your (?P<key>[\w\s:'()-]+) (?P<type>kill|chest|completion|success) count is:? (?P<value>[\d,]+)", _I)
+    r"Your (?P<key>[\w\s:'()æÆ-]+) (?P<type>kill|chest|completion|success|lap) count is:? (?P<value>[\d,]+)", _I)
+# The Hallowed Sepulchre's count line names the floor (suggestion #271). Its
+# time message carries the floor time and, after floor 5, the whole run's
+# "Overall time" on a second line.
+SEPULCHRE_COUNT_PATTERN = re.compile(
+    r"You have completed Floor (?P<floor>\d) of the Hallowed Sepulchre! Total completions: (?P<value>[\d,]+)", _I)
+SEPULCHRE = "Hallowed Sepulchre"
+SEPULCHRE_LAST_FLOOR = 5
+OVERALL_TIME_PATTERN = re.compile(r"^\s*Overall time:", _I)
+LAP_DURATION_PATTERN = re.compile(r"\bLap duration\b", _I)
 AWAKENED_SUFFIX = re.compile(r"\s*\(awakened\)$", _I)
 SECONDARY_BOSS_PATTERN = re.compile(
     r"Your (?P<type>completed|subdued) (?P<key>[\w\s:]+) count is:?[ \t]*(?P<value>[\d,]+)", _I)
@@ -70,15 +82,26 @@ MAX_LINES = 25
 
 
 class Kill:
-    __slots__ = ("boss", "count", "time", "best", "pb", "team", "message", "delve")
+    __slots__ = ("boss", "count", "time", "best", "pb", "team", "message", "delve",
+                 "lap", "lap_timed", "overall")
 
-    def __init__(self, boss=None, count=None, time=0, best=0, pb=False, team=None, message=None, delve=None):
+    def __init__(self, boss=None, count=None, time=0, best=0, pb=False, team=None, message=None, delve=None,
+                 lap=False, lap_timed=False, overall=None):
         self.boss, self.count, self.time, self.best = boss, count, time, best
         self.pb, self.team, self.message, self.delve = pb, team, message, delve
+        # lap: the count line was an agility lap count; lap_timed: the time
+        # came from a "Lap duration" line. Rooftop courses print a lap count
+        # and no time, so a lap only counts with its own duration, never with
+        # some other timed line that happened to arrive in the same window.
+        self.lap, self.lap_timed = lap, lap_timed
+        # (time, best, pb) of a Sepulchre "Overall time" line, if any.
+        self.overall = overall
 
     def valid(self) -> bool:
         if self.boss is not None and "Doom" in self.boss:
             return bool(self.time)
+        if self.lap and not self.lap_timed:
+            return False
         return self.boss is not None and self.count is not None and bool(self.time)
 
 
@@ -127,6 +150,8 @@ def _primary_boss(boss, kind):
         if boss.lower() == CG_NAME.lower():
             return CG_BOSS
         return None
+    if kind == "lap":
+        return boss.strip()
     if kind not in ("kill", "success"):
         return None
     # The game prints "(awakened)"; npc_list spells it "(Awakened)".
@@ -154,6 +179,9 @@ def _boss_count(boss, match):
 
 
 def _parse_boss_count(message):
+    m = SEPULCHRE_COUNT_PATTERN.search(message)
+    if m:
+        return _boss_count(f"{SEPULCHRE} Floor {m.group('floor')}", m)
     m = BOSS_COUNT_PATTERN.search(message)
     if m:
         found = _boss_count(_primary_boss(m.group("key"), m.group("type")), m)
@@ -168,7 +196,9 @@ def _parse_boss_count(message):
 def _select_time_line(message, completion_only):
     first = None
     for line in message.split("\n"):
-        if TOTAL_COMPLETION_PATTERN.search(line) or WAVE_SPLIT_PATTERN.search(line):
+        if (TOTAL_COMPLETION_PATTERN.search(line) or WAVE_SPLIT_PATTERN.search(line)
+                or OVERALL_TIME_PATTERN.search(line)):
+            # A Sepulchre run's overall time is its own kill (_overall_time).
             continue
         if completion_only and not COMPLETION_TIME_PATTERN.search(line):
             continue
@@ -262,6 +292,19 @@ def _team_size(message, boss, party):
     return "Solo"
 
 
+def _overall_time(message):
+    """(time, best, pb) from a Sepulchre "Overall time" line, or None."""
+    for line in message.split("\n"):
+        if not OVERALL_TIME_PATTERN.search(line):
+            continue
+        m = TIME_WITH_PB_PATTERN.search(line)
+        if m:
+            return (parse_time(m.group("duration")),
+                    parse_time(m.group("pbtime")) if m.group("pbtime") is not None else 0,
+                    m.group("pbIndicator") is not None)
+    return None
+
+
 def parse_message(message, party=None):
     """One game message → a partial Kill, or None (PbHandler.parseMessage)."""
     message = MACRO_PATTERN.sub("", message)
@@ -269,7 +312,8 @@ def parse_message(message, party=None):
         return None
     count = _parse_boss_count(message)
     if count:
-        return Kill(count[0], count[1], 0, 0, False, None, message)
+        lap = bool((m := BOSS_COUNT_PATTERN.search(message)) and m.group("type").lower() == "lap")
+        return Kill(count[0], count[1], 0, 0, False, None, message, lap=lap)
     line = select_time_line(message)
     if line is None:
         return None
@@ -281,7 +325,9 @@ def parse_message(message, party=None):
         return Kill(boss, None, parse_time(m.group("duration")),
                     parse_time(m.group("pbtime")) if m.group("pbtime") is not None else 0,
                     m.group("pbIndicator") is not None, _team_size(message, boss, party),
-                    message, delve_level(message))
+                    message, delve_level(message),
+                    lap_timed=bool(LAP_DURATION_PATTERN.search(line)),
+                    overall=_overall_time(message))
     except Exception:
         return None
 
@@ -293,7 +339,21 @@ def _merge(old, new):
                 new.count if new.count is not None else old.count,
                 new.time or old.time, new.best or old.best, new.pb or old.pb,
                 new.team if new.team is not None else old.team,
-                new.message if new.message is not None else old.message)
+                new.message if new.message is not None else old.message,
+                lap=new.lap or old.lap, lap_timed=new.lap_timed or old.lap_timed,
+                overall=new.overall or old.overall)
+
+
+def sepulchre_overall(kill):
+    """The whole Hallowed Sepulchre run as its own kill, when ``kill`` is a
+    floor-5 completion carrying an "Overall time" line. Earlier floors never
+    stand for a run: a run that stops at floor 4 is not comparable to one that
+    clears all five."""
+    if (kill.overall is None or kill.boss != f"{SEPULCHRE} Floor {SEPULCHRE_LAST_FLOOR}"
+            or not kill.overall[0]):
+        return None
+    time, best, pb = kill.overall
+    return Kill(SEPULCHRE, kill.count, time, best, pb, kill.team, kill.message)
 
 
 # --------------------------------------------------------------------------- #
@@ -322,6 +382,9 @@ def replay(lines, seen_recently=None):
         if seen_recently is not None and "1-8" not in data.boss and seen_recently(data.boss, data.count):
             return
         kills.append(data)
+        overall = sepulchre_overall(data)
+        if overall is not None:
+            kills.append(overall)
 
     by_tick = []
     for line in lines[:MAX_LINES]:

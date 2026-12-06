@@ -335,3 +335,78 @@ def test_garbage_lines_are_skipped():
     data["chat_line_3"] = json.dumps(line("Fight duration: 1:00."))
     assert [k["boss_name"] for k in pl.expand(data, no_dupes)] == ["Vorkath"]
     assert pl.has_lines(data) and not pl.has_lines({"boss_name": "Vorkath"})
+
+
+# --------------------------------------------------------------------------- #
+# Agility laps and the Hallowed Sepulchre (suggestion #271)
+# --------------------------------------------------------------------------- #
+def _fields(kill):
+    return {k: kill[k] for k in ("boss_name", "kill_time", "best_time", "is_pb", "killcount")}
+
+
+@pytest.mark.parametrize("course", [
+    "Prison of Ræun",
+    "Prifddinas Agility Course",
+    "Colossal Wyrm Agility Course (Basic)",
+    "Colossal Wyrm Agility Course (Advanced)",
+])
+def test_an_agility_lap_with_its_duration_is_a_kill(course):
+    # Order as in the reporter's screenshot: duration first, then the count.
+    out = pl.expand(submission(line("Lap duration: 1:38.40. Personal best: 1:38.40"),
+                               line(f"Your {course} lap count is: 662."),
+                               precise_timing="true"), no_dupes)
+    assert [_fields(k) for k in out] == [{
+        "boss_name": course, "kill_time": "01:38.40", "best_time": "01:38.40",
+        "is_pb": "false", "killcount": "662"}]
+
+
+def test_a_new_lap_best_is_flagged():
+    out = pl.expand(submission(line("Your Prifddinas Agility Course lap count is: 92."),
+                               line("Lap duration: 1:04.80 (new personal best)"),
+                               precise_timing="true"), no_dupes)
+    assert out[0]["is_pb"] == "true" and out[0]["kill_time"] == "01:04.80"
+
+
+def test_a_lap_count_never_takes_another_lines_time():
+    """Rooftop courses print a lap count and no time. Any other timed line in
+    the same window must not become that course's lap time."""
+    out = pl.expand(submission(line("Your Seers' Village Rooftop lap count is: 40."),
+                               line("Fight duration: 1:23 (new personal best)")), no_dupes)
+    assert out == []
+
+
+def test_a_sepulchre_floor_is_a_kill():
+    out = pl.expand(submission(
+        line("You have completed Floor 4 of the Hallowed Sepulchre! Total completions: 125."),
+        line("Floor 4 time: 1:46.80. Personal best: 1:36.60"),
+        precise_timing="true"), no_dupes)
+    assert [_fields(k) for k in out] == [{
+        "boss_name": "Hallowed Sepulchre Floor 4", "kill_time": "01:46.80",
+        "best_time": "01:36.60", "is_pb": "false", "killcount": "125"}]
+
+
+def test_floor_five_also_records_the_whole_run():
+    """RuneLite's ChatCommandsPlugin: floor time and overall time are one
+    message joined by <br>."""
+    raw = ("Floor 5 time: <col=ff0000>2:49.80</col>. Personal best: 2:38.40"
+           "<br>Overall time: <col=ff0000>6:12.60</col> (new personal best)")
+    out = pl.expand(submission(
+        line(sanitize(raw)),
+        line("You have completed Floor 5 of the Hallowed Sepulchre! Total completions: 95."),
+        guid="g", precise_timing="true"), no_dupes)
+    assert [_fields(k) for k in out] == [
+        {"boss_name": "Hallowed Sepulchre Floor 5", "kill_time": "02:49.80", "best_time": "02:38.40",
+         "is_pb": "false", "killcount": "95"},
+        {"boss_name": "Hallowed Sepulchre", "kill_time": "06:12.60", "best_time": "00:00.00",
+         "is_pb": "true", "killcount": "95"},
+    ]
+    # One submission id per kill.
+    assert [k["guid"] for k in out] == ["g", "g-1"]
+
+
+def test_an_overall_time_before_floor_five_is_not_a_run():
+    raw = "Floor 4 time: 1:46.80. Personal best: 1:36.60\nOverall time: 4:01.20. Personal best: 3:59.40"
+    out = pl.expand(submission(
+        line("You have completed Floor 4 of the Hallowed Sepulchre! Total completions: 12."),
+        line(raw)), no_dupes)
+    assert [k["boss_name"] for k in out] == ["Hallowed Sepulchre Floor 4"]
