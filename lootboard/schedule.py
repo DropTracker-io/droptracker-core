@@ -230,24 +230,56 @@ def mark_dirty(group_id: Optional[int], kind: str = LOOT) -> bool:
 
         if not group_has_entitlement(int(group_id), "lootboard_instant"):
             return False
-        _redis().set(dirty_key(group_id, kind), str(int(time.time())), ex=DIRTY_TTL_SECONDS)
+        _set_dirty(_redis(), int(group_id), kind)
         return True
     except Exception as e:
         print(f"[lootboard] could not queue an instant redraw for group {group_id}: {e}")
         return False
 
 
+def dirty_index_key(kind: str = LOOT) -> str:
+    """The set of group ids that MAY have a dirty flag of this kind.
+
+    The flags themselves stay per-group keys (they carry the TTL); the index
+    only exists so the generator never has to SCAN for them. A SCAN for a
+    prefix walks the whole keyspace (~5M keys), and the generator asks every
+    10 seconds: on 2026-12-06 that alone kept Redis ~40% busy and slowed
+    every other client, including the submission consumer.
+    """
+    return f"lootboard:dirty_index:{_check_kind(kind)}"
+
+
+def _set_dirty(client, group_id: int, kind: str = LOOT) -> None:
+    pipe = client.pipeline()
+    pipe.set(dirty_key(group_id, kind), str(int(time.time())), ex=DIRTY_TTL_SECONDS)
+    pipe.sadd(dirty_index_key(kind), str(int(group_id)))
+    pipe.execute()
+
+
 def dirty_group_ids(client=None, kind: str = LOOT) -> set:
-    """Groups with an instant redraw waiting."""
+    """Groups with an instant redraw waiting.
+
+    Reads the index, then keeps only members whose flag still exists; members
+    whose flag was cleared or expired are dropped from the index here."""
     client = client or _redis()
-    prefix = _PREFIXES[_check_kind(kind)][0]
-    out = set()
-    for key in client.scan_iter(match=f"{prefix}*", count=500):
-        raw = key.decode() if isinstance(key, bytes) else key
+    members = []
+    for raw in client.smembers(dirty_index_key(kind)) or ():
+        raw = raw.decode() if isinstance(raw, bytes) else raw
         try:
-            out.add(int(raw[len(prefix):]))
+            members.append(int(raw))
         except ValueError:
-            continue
+            client.srem(dirty_index_key(kind), raw)
+    if not members:
+        return set()
+    members.sort()
+    pipe = client.pipeline()
+    for gid in members:
+        pipe.exists(dirty_key(gid, kind))
+    out, stale = set(), []
+    for gid, present in zip(members, pipe.execute()):
+        (out.add(gid) if present else stale.append(str(gid)))
+    if stale:
+        client.srem(dirty_index_key(kind), *stale)
     return out
 
 

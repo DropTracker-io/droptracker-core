@@ -37,8 +37,16 @@ class FakeRedis:
         return [self.store.get(k) for k in keys]
 
     def scan_iter(self, match=None, count=None):
-        prefix = match.rstrip("*")
-        return [k.encode() for k in list(self.store) if k.startswith(prefix)]
+        raise AssertionError("schedule.py must not SCAN the keyspace")
+
+    def sadd(self, key, *members):
+        self.store.setdefault(key, set()).update(members)
+
+    def smembers(self, key):
+        return {m.encode() for m in self.store.get(key, set())}
+
+    def srem(self, key, *members):
+        self.store.get(key, set()).difference_update(members)
 
     def pipeline(self):
         outer = self
@@ -48,10 +56,16 @@ class FakeRedis:
                 self.ops = []
 
             def exists(self, key):
-                self.ops.append(key)
+                self.ops.append(lambda: outer.exists(key))
+
+            def set(self, *a, **kw):
+                self.ops.append(lambda: outer.set(*a, **kw))
+
+            def sadd(self, *a):
+                self.ops.append(lambda: outer.sadd(*a))
 
             def execute(self):
-                return [outer.exists(k) for k in self.ops]
+                return [op() for op in self.ops]
 
         return _Pipe()
 
@@ -154,7 +168,7 @@ class TestInstantDebounce:
 
     def test_burst_draws_once_then_catches_the_last_drop(self):
         r = FakeRedis()
-        r.set(sch.dirty_key(10), "1")
+        sch._set_dirty(r, 10)
         assert sch.ready_dirty_group_ids(r) == {10}
 
         # First pass claims it: cooldown starts, flag cleared.
@@ -162,8 +176,8 @@ class TestInstantDebounce:
         assert sch.ready_dirty_group_ids(r) == set()
 
         # More drops during the cooldown: flagged, but not ready yet.
-        r.set(sch.dirty_key(10), "1")
-        r.set(sch.dirty_key(10), "1")
+        sch._set_dirty(r, 10)
+        sch._set_dirty(r, 10)
         assert sch.dirty_group_ids(r) == {10}
         assert sch.ready_dirty_group_ids(r) == set()
         assert sch.claim_instant(10, r) is False
@@ -175,7 +189,7 @@ class TestInstantDebounce:
 
     def test_scheduled_redraw_consumes_a_pending_drop(self):
         r = FakeRedis()
-        r.set(sch.dirty_key(10), "1")
+        sch._set_dirty(r, 10)
         sch.consume_for_scheduled(10, r)
         assert sch.dirty_group_ids(r) == set()
         assert r.exists(sch.cooldown_key(10))
@@ -197,3 +211,20 @@ class TestPosting:
         r = FakeRedis()
         sch.record_posted(4, 1234.5, r)
         assert sch.posted_mtimes([4, 5], r) == {4: 1234.5, 5: 0.0}
+
+
+class TestDirtyIndex:
+    def test_expired_flag_leaves_the_index(self):
+        r = FakeRedis()
+        sch._set_dirty(r, 10)
+        sch._set_dirty(r, 12, sch.PVP)
+        r.delete(sch.dirty_key(10))  # TTL lapsed
+        assert sch.dirty_group_ids(r) == set()
+        assert r.smembers(sch.dirty_index_key()) == set()
+        assert sch.dirty_group_ids(r, sch.PVP) == {12}
+
+    def test_kinds_do_not_share_an_index(self):
+        r = FakeRedis()
+        sch._set_dirty(r, 10)
+        assert sch.dirty_group_ids(r, sch.PVP) == set()
+        assert sch.dirty_group_ids(r) == {10}

@@ -81,19 +81,14 @@ def setup_signal_handlers():
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGHUP, signal_handler)
 
-def delete_player_keys(player_id, batch_size=100):
-    """
-    Delete player keys in batches to avoid blocking.
-    """
-    pattern = f"player:{player_id}:*"
-    keys = []
-    for key in redis_client.client.scan_iter(pattern, count=batch_size):
-        keys.append(key)
-        if len(keys) >= batch_size:
-            redis_client.client.delete(*keys)
-            keys = []
-    if keys:
-        redis_client.client.delete(*keys)   
+def delete_player_keys(player_id, batch_size=1000):
+    """Delete a player's keys by name; never SCAN for them (see
+    services.redis_updates.player_key_names)."""
+    from services.redis_updates import player_key_names
+
+    names = player_key_names(player_id)
+    for i in range(0, len(names), batch_size):
+        redis_client.client.delete(*names[i:i + batch_size])
 
 async def send_watchdog_heartbeat():
     """Send a manual watchdog heartbeat"""

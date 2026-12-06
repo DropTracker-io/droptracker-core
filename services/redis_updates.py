@@ -3,7 +3,7 @@
 from db import Drop, Player, session, Group, models
 from utils.format import format_number
 from utils.redis import redis_client
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import List, Dict, Optional, Tuple, Set, Iterable
 import json
 import threading
@@ -52,6 +52,34 @@ class PlayerLootSummary:
     unique_npcs: int
     items: Dict[int, PlayerItemData]
     high_value_items: List[Dict]  # Items exceeding min_item_value threshold
+
+#: Every per-player key the trackers write is
+#: ``player:{id}:{partition}:{suffix}``, partition being ``all``, a month
+#: (YYYYMM) or ``daily:YYYYMMDD``. Readers use a few more suffixes; they are
+#: listed too so a writer that starts using one is still cleared.
+PLAYER_KEY_SUFFIXES = (
+    "total_items", "total_loot", "recent_items", "drop_history",
+    "high_value_items", "npc_totals",
+)
+#: The first drop is 2024-10-15; start earlier for margin.
+PLAYER_KEYS_FIRST_DAY = date(2024, 1, 1)
+
+
+def player_key_names(player_id: int, today: Optional[date] = None) -> List[str]:
+    """Every name a per-player key can have, from PLAYER_KEYS_FIRST_DAY to
+    ``today`` (plus a day, for clock skew between hosts)."""
+    today = (today or datetime.now().date()) + timedelta(days=1)
+    partitions = ["all"]
+    y, m = PLAYER_KEYS_FIRST_DAY.year, PLAYER_KEYS_FIRST_DAY.month
+    while (y, m) <= (today.year, today.month):
+        partitions.append(f"{y}{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    day = PLAYER_KEYS_FIRST_DAY
+    while day <= today:
+        partitions.append(f"daily:{day:%Y%m%d}")
+        day += timedelta(days=1)
+    return [f"player:{int(player_id)}:{p}:{s}" for p in partitions for s in PLAYER_KEY_SUFFIXES]
+
 
 class RedisLootTracker:
     """
@@ -756,19 +784,18 @@ class RedisLootTracker:
     def _clear_player_redis_data(self, player_id: int):
         """Clear all Redis data for a player.
 
-        Uses SCAN, not KEYS: KEYS walks the entire keyspace (~1M keys) while
-        holding the Redis event loop, stalling every other client for
-        hundreds of ms per call (it dominated the slowlog).
+        Deletes the computed key names (:func:`player_key_names`) instead of
+        searching for them. Neither KEYS nor SCAN can find ``player:{id}:*``
+        without walking the whole keyspace (~5M keys): with SCAN that was
+        ~4,800 calls per player, and the updater rebuilds players nonstop, so
+        on 2026-12-06 it kept Redis ~50% busy and backed the submission queue
+        up by 30+ minutes. DEL of a missing key is O(1), so the over-wide name
+        list costs a few ms.
         """
-        pattern = f"player:{player_id}:*"
-        batch = []
-        for key in redis_client.client.scan_iter(match=pattern, count=1000):
-            batch.append(key)
-            if len(batch) >= 500:
-                redis_client.client.delete(*batch)
-                batch = []
-        if batch:
-            redis_client.client.delete(*batch)
+        names = player_key_names(player_id)
+        client = redis_client.client
+        for i in range(0, len(names), 1000):
+            client.delete(*names[i:i + 1000])
     
     def _remove_from_leaderboards(self, player_id: int, group_ids: List[int]):
         """Remove player from the current-month + all-time global leaderboards.
