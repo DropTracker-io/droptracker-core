@@ -1068,6 +1068,24 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "help": "Template for the member-count voice channel name. Placeholder: {member_count}.",
         "default": "{member_count} members",
     },
+    # Clan bank balance counter (suggestion #274): same 10-minute loop, value
+    # from the bank's confirmed balance (services/group_bank_discord._balance).
+    {
+        "key": "vc_to_display_bank_balance",
+        "label": "Clan bank voice channel",
+        "category": "voice",
+        "type": "channel",
+        "help": "Voice channel renamed every 10 minutes to show your clan bank balance, the same figure as the Bank tab. Nobody needs to be able to talk in it — the name is the display. Give the bot Manage Channel on it.",
+        "default": None,
+    },
+    {
+        "key": "vc_to_display_bank_balance_text",
+        "label": "Clan bank channel text",
+        "category": "voice",
+        "type": "string",
+        "help": "Template for the clan bank voice channel name. Placeholders: {gp_amount} (GP balance), {bonds} (bonds held, if you record them).",
+        "default": "Clan bank: {gp_amount} gp",
+    },
     {
         "key": "vc_join_to_create",
         "label": "Join-to-create voice channel",

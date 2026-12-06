@@ -268,8 +268,8 @@ class TestBothLoopsGateOnChannelType:
         a tuple and never a truthiness check."""
         source = (REPO_ROOT / "services" / "channel_names.py").read_text()
         assert "RENAMEABLE_CHANNEL_TYPES = (ChannelType.GUILD_VOICE, ChannelType.GUILD_STAGE_VOICE)" in source
-        assert source.count("channel.type not in RENAMEABLE_CHANNEL_TYPES") == 2, (
-            "both loops must gate on the tuple"
+        assert source.count("channel.type not in RENAMEABLE_CHANNEL_TYPES") == 3, (
+            "the loot, member and bank loops must all gate on the tuple"
         )
 
 
@@ -281,3 +281,54 @@ class TestFailuresNameTheGroup:
         for phrase in ("Couldn't edit loot channel", "Couldn't edit member channel"):
             assert phrase in source
         assert "for group {group_id}" in source
+
+
+class TestBankBalanceCounter:
+    """Clan bank voice counter (suggestion #274): GP balance, optional bonds."""
+
+    DEFAULT = "Clan bank: {gp_amount} gp"
+
+    def _render(self, template, gp, bonds=0):
+        from services.channel_name_render import bank_counter_values, render_channel_name
+        from utils.format import format_number
+
+        return render_channel_name(
+            template, self.DEFAULT, "{gp_amount}",
+            bank_counter_values(gp, bonds, format_number),
+        )
+
+    def test_default_shows_the_gp_balance(self):
+        assert self._render("", 67_350_000) == "Clan bank: 67.35M gp"
+
+    def test_bonds_placeholder(self):
+        assert self._render("Bank {gp_amount} • {bonds} bonds", 1_250_000_000, 1234) == \
+            "Bank 1.250B • 1,234 bonds"
+
+    def test_negative_balance_is_shortened_and_signed(self):
+        """format_number prints every digit of a negative number; a bank
+        backfilled out of order can sit below zero."""
+        assert self._render("", -5_000_000) == "Clan bank: -5.00M gp"
+
+    def test_empty_bank_reads_zero(self):
+        assert self._render("", 0, None) == "Clan bank: 0 gp"
+
+    def test_template_without_gp_still_shows_it(self):
+        assert self._render("Bonds: {bonds}", 2_000, 3) == "Bonds: 3 2.00K"
+
+    def test_bank_loop_gates_on_channel_type(self):
+        source = (REPO_ROOT / "services" / "channel_names.py").read_text()
+        body = source.split("async def _update_bank_channels", 1)[1]
+        assert "RENAMEABLE_CHANNEL_TYPES" in body
+        assert "resolve_channel_id" in body
+
+
+class TestCollidingCounters:
+    def test_three_way_and_junk(self):
+        from services.channel_name_render import colliding_counters
+
+        assert colliding_counters({
+            "vc_to_display_monthly_loot": "123",
+            "vc_to_display_droptracker_users": "0",
+            "vc_to_display_bank_balance": " 123 ",
+        }) == {123: ["vc_to_display_monthly_loot", "vc_to_display_bank_balance"]}
+        assert colliding_counters({"a": None, "b": "", "c": "0"}) == {}

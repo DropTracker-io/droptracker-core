@@ -114,7 +114,7 @@ FEATURES: List[Dict[str, Any]] = [
     {
         "key": "voice_counters",
         "title": "Voice channel counters",
-        "blurb": "Show the clan's monthly loot or member count as a channel name.",
+        "blurb": "Show the clan's monthly loot, member count or clan bank balance as a channel name.",
         "kind": "link",
         "path": "/groups/{id}/settings#cfg-voice",
     },
@@ -149,7 +149,8 @@ _BY_KEY = {f["key"]: f for f in FEATURES}
 _STATUS_KEYS = sorted({
     POINTS_ENABLED_KEY, "create_pb_embeds", "channel_id_to_send_pb_embeds",
     "clan_chat_bridge_enabled", "channel_id_clan_chat_bridge",
-    "vc_to_display_monthly_loot", "vc_to_display_droptracker_users", "vc_join_to_create",
+    "vc_to_display_monthly_loot", "vc_to_display_droptracker_users", "vc_to_display_bank_balance",
+    "vc_join_to_create",
     *(f["channel_key"] for f in FEATURES if f.get("channel_key")),
     *(k for f in FEATURES for k in (f.get("enable") or {})),
 })
@@ -199,7 +200,8 @@ def _is_on(s, group_id: int, feature: Dict[str, Any], cfg: Dict[str, str]) -> bo
     if key == "clan_chat_bridge":
         return _truthy(cfg.get("clan_chat_bridge_enabled")) and _channel_set(cfg.get("channel_id_clan_chat_bridge"))
     if key == "voice_counters":
-        return _channel_set(cfg.get("vc_to_display_monthly_loot")) or _channel_set(cfg.get("vc_to_display_droptracker_users"))
+        return any(_channel_set(cfg.get(k)) for k in (
+            "vc_to_display_monthly_loot", "vc_to_display_droptracker_users", "vc_to_display_bank_balance"))
     if key == "voice_rooms":
         return _channel_set(cfg.get("vc_join_to_create"))
     if key == "hall_of_fame":

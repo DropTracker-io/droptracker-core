@@ -66,3 +66,45 @@ def render_channel_name(template: str, default_template: str, value_key: str, va
     if value_key not in template:
         rendered = f"{rendered.rstrip()} {values[value_key]}".strip()
     return rendered[:CHANNEL_NAME_MAX]
+
+
+def signed_short_amount(amount, format_number) -> str:
+    """``format_number`` output with a leading ``-`` for a negative figure.
+
+    ``utils.format.format_number`` only shortens positive numbers (a negative
+    one falls through to ``f"{n:,}"`` and prints every digit), and a clan bank
+    can sit below zero while staff backfill entries out of order. Passed in
+    rather than imported so this module stays free of ``utils`` imports.
+    """
+    n = int(amount or 0)
+    text = format_number(abs(n))
+    return f"-{text}" if n < 0 else text
+
+
+def bank_counter_values(gp_balance, bond_balance, format_number) -> dict:
+    """Placeholder values for the clan bank voice counter (suggestion #274).
+
+    ``{gp_amount}`` is the bank's GP balance, the same headline figure as the
+    Bank tab and the bank board. ``{bonds}`` is the separate bond count; bonds
+    are never converted into GP (``services/group_bank.BANK_ASSETS``)."""
+    bonds = int(bond_balance or 0)
+    return {
+        "{gp_amount}": signed_short_amount(gp_balance, format_number),
+        "{bonds}": f"{bonds:,}",
+    }
+
+
+def colliding_counters(channels: dict) -> dict:
+    """``{channel_id: [config keys]}`` for every channel two or more voice
+    counters point at.
+
+    ``channels`` maps a counter's config key to its raw config value. One
+    channel carries one name, so whichever counter the loop renames last wins
+    and the others are silently dead (22 groups shared the loot and member
+    channels on 2026-09-01). Junk values resolve to None and never collide."""
+    by_channel: dict = {}
+    for key, raw in channels.items():
+        channel_id = resolve_channel_id(raw)
+        if channel_id is not None:
+            by_channel.setdefault(channel_id, []).append(key)
+    return {cid: keys for cid, keys in by_channel.items() if len(keys) > 1}

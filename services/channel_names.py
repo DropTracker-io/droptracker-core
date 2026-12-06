@@ -8,7 +8,12 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from utils.format import format_number, get_current_partition
 from services.group_loot_totals import board_month_total
-from services.channel_name_render import render_channel_name, resolve_channel_id
+from services.channel_name_render import (
+    bank_counter_values,
+    colliding_counters,
+    render_channel_name,
+    resolve_channel_id,
+)
 import time
 import asyncio
 
@@ -142,6 +147,7 @@ class ChannelNames(Extension):
                         await channel.edit(name=fin_text)
                     except Exception as e:
                         print(f"Couldn't edit member channel {channel_id} for group {group_id}. e:", e)
+                await self._update_bank_channels(bot, session, loot_channel_id_configs, member_channel_id_configs)
             except Exception as e:
                 # Backstop so no unexpected error (top-level query failure, None
                 # group, etc.) can ever kill the while-True updater loop.
@@ -162,3 +168,69 @@ class ChannelNames(Extension):
                 except Exception:
                     pass
                 await asyncio.sleep(600)
+
+    async def _update_bank_channels(self, bot, session, loot_configs, member_configs):
+        """Clan bank balance counter (suggestion #274): the bank's GP balance,
+        and optionally its bond count, as a voice channel name.
+
+        Runs after the loot and member loops, so on a shared channel the bank
+        name is the one that shows; the collision is logged either way."""
+        from services.group_bank_discord import _balance
+        from web_api.routes.group_bank import _coffer_withdrawals_neutral
+
+        bank_configs = session.query(GroupConfiguration).filter(
+            GroupConfiguration.config_key == 'vc_to_display_bank_balance',
+            GroupConfiguration.config_value != "",
+        ).order_by(GroupConfiguration.id).all()
+        if not bank_configs:
+            return
+        loot_by_group = {c.group_id: c.config_value for c in loot_configs}
+        member_by_group = {c.group_id: c.config_value for c in member_configs}
+        seen_groups = set()
+        for channel_setting in bank_configs:
+            group_id = channel_setting.group_id
+            # Duplicate (group_id, key) rows exist; the lowest id is the one
+            # every other reader resolves, and the query returns it first.
+            if group_id in seen_groups:
+                continue
+            seen_groups.add(group_id)
+            channel_id = resolve_channel_id(channel_setting.config_value)
+            if channel_id is None:
+                continue
+            collisions = colliding_counters({
+                "vc_to_display_monthly_loot": loot_by_group.get(group_id),
+                "vc_to_display_droptracker_users": member_by_group.get(group_id),
+                "vc_to_display_bank_balance": channel_setting.config_value,
+            })
+            for shared_id, keys in collisions.items():
+                if "vc_to_display_bank_balance" in keys:
+                    print(f"Voice counter collision for group {group_id}: channel {shared_id} is set as "
+                          f"{' and '.join(keys)} — the bank balance is written last and is the only one that shows")
+            try:
+                channel = await bot.fetch_channel(channel_id=channel_id)
+                if not channel:
+                    continue
+                if channel.type not in RENAMEABLE_CHANNEL_TYPES:
+                    print(f"Skipping bank channel {channel_id} for group {group_id}: "
+                          f"type {channel.type} is not a voice/stage channel")
+                    continue
+                neutral = _coffer_withdrawals_neutral(session, group_id)
+                gp_balance = _balance(session, group_id, neutral, "gp")
+                bond_balance = _balance(session, group_id, neutral, "bond")
+                template = session.query(GroupConfiguration).filter(
+                    GroupConfiguration.config_key == 'vc_to_display_bank_balance_text',
+                    GroupConfiguration.group_id == group_id,
+                ).order_by(GroupConfiguration.id).first()
+                fin_text = render_channel_name(
+                    template.config_value if template else "",
+                    "Clan bank: {gp_amount} gp",
+                    "{gp_amount}",
+                    bank_counter_values(gp_balance, bond_balance, format_number),
+                )
+                # Discord allows two renames per channel per ten minutes, and
+                # the balance often sits still for days: skip the no-op.
+                if getattr(channel, "name", None) == fin_text:
+                    continue
+                await channel.edit(name=fin_text)
+            except Exception as e:
+                print(f"Couldn't edit bank channel {channel_id} for group {group_id}. e:", e)
