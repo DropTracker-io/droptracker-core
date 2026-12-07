@@ -17,6 +17,7 @@ from .player_state import (
     PlayerStatSnapshot,
 )
 from .player import Player, IgnoredPlayer
+from .group_opt_out import PlayerGroupOptOut
 from .stats_shadow import StatsShadowDiff
 from .group import Group
 from .user_configuration import UserConfiguration
@@ -313,6 +314,7 @@ __all__ = [
     "StatsShadowDiff",
     "Player",
     "IgnoredPlayer",
+    "PlayerGroupOptOut",
     "Group",
     "UserConfiguration",
     "GroupPatreon",

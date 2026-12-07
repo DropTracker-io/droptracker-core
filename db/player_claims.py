@@ -121,6 +121,8 @@ class ClaimResult(TypedDict, total=False):
     #   ``attached``    - this re-claim attached it, durably.
     #   ``wom_managed`` - deliberately NOT attached; the group's membership is
     #                     owned by its WOM roster (see _reclaim_attach_group).
+    #   ``opted_out``   - not attached; the player opted out of this group on
+    #                     the website (db/group_opt_outs).
     #   ``error``       - the attach failed; treat it as a no-op.
     # Absent when no guild group resolved at all.
     group_status: Optional[str]
@@ -191,6 +193,19 @@ def _reclaim_attach_group(
 
     if group in player.groups:
         result["group_status"] = "in_group"
+        return
+
+    from db.group_opt_outs import is_opted_out
+
+    try:
+        opted_out = is_opted_out(session, player.player_id, group.group_id)
+    except Exception as exc:  # noqa: BLE001 — never fail a claim over this read
+        print(f"[player_claims] opt-out lookup failed for player {player.player_id}: {exc}")
+        opted_out = False
+    if opted_out:
+        # The player left this clan on the website (ticket #571); re-claiming
+        # must not quietly undo that.
+        result["group_status"] = "opted_out"
         return
 
     if group.wom_id and player.wom_id:

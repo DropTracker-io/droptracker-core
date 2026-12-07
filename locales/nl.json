@@ -2131,5 +2131,6 @@
   "🔕 Pings are **off** for this ticket. New messages don't ping the opener or staff.\n-# Run `/pings` and pick On to turn them back on.": "🔕 Pings staan **uit** voor dit ticket. Nieuwe berichten pingen de opener en staff niet.\n-# Gebruik `/pings` en kies On om ze weer aan te zetten.",
   "🔕 You've unfollowed updates. {channels} is hidden again, and it stays off until you press the button again.": "🔕 Je volgt de updates niet meer. {channels} is weer verborgen en blijft dat tot je opnieuw op de knop drukt.",
   "🕳️ **__Deepest Delves__**": "🕳️ **__Diepste delves__**",
-  "🧪 **Test notification** requested by {player} with `::dttest` — nothing was recorded.": "🧪 **Testmelding** aangevraagd door {player} met `::dttest`. Er is niets opgeslagen."
+  "🧪 **Test notification** requested by {player} with `::dttest` — nothing was recorded.": "🧪 **Testmelding** aangevraagd door {player} met `::dttest`. Er is niets opgeslagen.",
+  "You left **{group}** on the website, so `{player}` stays out of it. To rejoin, open your account settings on droptracker.io: https://www.droptracker.io/settings": "Je hebt **{group}** op de website verlaten, dus `{player}` blijft daar buiten. Wil je er weer bij? Open je accountinstellingen op droptracker.io: https://www.droptracker.io/settings"
 }

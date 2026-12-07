@@ -1124,8 +1124,10 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
     for member in group_members:
         if member.player_id not in current_player_ids:
             live_group = _live_group()
-            if member.user:
-                member.user.add_group(live_group)
+            # add_group links the member's user too, unless the player opted
+            # out of this group (ticket #571), in which case it writes nothing
+            # and returns False. Do not add the user here first: that bypassed
+            # the opt-out and left the user "in" a clan they had left.
             # Only announce a join that actually created a membership row.
             # add_group re-checks the association itself, so a stale
             # `current_player_ids` used to produce a "Member Added" embed with

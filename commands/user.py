@@ -556,6 +556,17 @@ class UserCommands(Extension):
                     ),
                     inline=False,
                 )
+            elif group_status == "opted_out" and is_real_group:
+                embed.add_field(
+                    name=tr("Group", loc),
+                    value=tr(
+                        "You left **{group}** on the website, so `{player}` stays out "
+                        "of it. To rejoin, open your account settings on "
+                        "droptracker.io: https://www.droptracker.io/settings",
+                        loc, group=group_name, player=player_name,
+                    ),
+                    inline=False,
+                )
             elif group_status == "in_group" and is_real_group:
                 embed.add_field(
                     name=tr("Group", loc),

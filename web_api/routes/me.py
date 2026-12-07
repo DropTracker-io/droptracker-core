@@ -4,6 +4,9 @@
   GET   /api/v1/me/settings            -> AccountSettings
   PATCH /api/v1/me                     -> AccountSettings (apply a subset, return full)
   PATCH /api/v1/me/players/{player_id} -> AccountSettings (toggle one account's visibility)
+  GET    /api/v1/me/group-memberships                        -> clans per account + clans left
+  POST   /api/v1/me/players/{pid}/groups/{gid}/opt-out       -> leave a clan for good (ticket #571)
+  DELETE /api/v1/me/players/{pid}/groups/{gid}/opt-out       -> take a leave back
 """
 from __future__ import annotations
 
@@ -549,6 +552,74 @@ async def patch_my_player(player_id: int):
     if settings is None:
         abort_problem(401, "Not authenticated", "User not found for this session.")
     return private_no_store(jsonify(settings))
+
+
+# --------------------------------------------------------------------------- #
+# Clan memberships: leave a clan for good, or take that back (ticket #571).
+# The rules live in db/group_opt_outs.py.
+# --------------------------------------------------------------------------- #
+_OPT_OUT_STATUS = {"not_found": (404, "Not found"), "not_allowed": (409, "Not allowed")}
+
+
+def _memberships_payload(s, user_id: int) -> dict:
+    from db.group_opt_outs import memberships_for_user
+
+    return {"players": memberships_for_user(s, user_id)}
+
+
+@me_bp.get("/me/group-memberships")
+async def get_my_group_memberships():
+    """Each linked account, the clans it is in, and the clans it left."""
+    user_id = current_user_id()
+
+    def _load():
+        with db_session() as s:
+            user = load_user(s, user_id)
+            if not user:
+                return None
+            return _memberships_payload(s, user.user_id)
+
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
+        abort_problem(401, "Not authenticated", "User not found for this session.")
+    return private_no_store(jsonify(payload))
+
+
+async def _change_opt_out(player_id: int, group_id: int, leave: bool):
+    from db.group_opt_outs import OptOutError, leave_group, rejoin_group
+
+    user_id = current_user_id()
+
+    def _apply():
+        with db_session() as s:
+            user = load_user(s, user_id)
+            if not user:
+                return None
+            fn = leave_group if leave else rejoin_group
+            try:
+                fn(s, user_id=user.user_id, player_id=player_id, group_id=group_id)
+            except OptOutError as err:
+                s.rollback()
+                status, title = _OPT_OUT_STATUS.get(err.code, (400, "Bad request"))
+                abort_problem(status, title, err.message)
+            return _memberships_payload(s, user.user_id)
+
+    payload = await asyncio.to_thread(_apply)
+    if payload is None:
+        abort_problem(401, "Not authenticated", "User not found for this session.")
+    return private_no_store(jsonify(payload))
+
+
+@me_bp.post("/me/players/<int:player_id>/groups/<int:group_id>/opt-out")
+async def opt_out_of_group(player_id: int, group_id: int):
+    """Leave a clan and stay out: no roster sync or claim re-adds this account."""
+    return await _change_opt_out(player_id, group_id, leave=True)
+
+
+@me_bp.delete("/me/players/<int:player_id>/groups/<int:group_id>/opt-out")
+async def clear_group_opt_out(player_id: int, group_id: int):
+    """Take back a leave. The account rejoins at the clan's next roster sync."""
+    return await _change_opt_out(player_id, group_id, leave=False)
 
 
 # --------------------------------------------------------------------------- #

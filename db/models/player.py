@@ -167,6 +167,12 @@ class Player(Base):
         from sqlalchemy.orm import object_session
 
         sess = object_session(self) or session
+        # The player opted out of this group (ticket #571): no sync or claim
+        # may put them back, and their user isn't added through them either.
+        # This is the one gate every membership write passes; see
+        # db/group_opt_outs.py.
+        if self._opted_out_of(sess, group.group_id):
+            return False
         # Check if the association already exists by querying the user_group_association table
         existing_association = sess.query(user_group_association).filter_by(
             player_id=self.player_id, group_id=group.group_id).first()
@@ -179,6 +185,23 @@ class Player(Base):
             sess.commit()
             return True
         return False
+
+    def _opted_out_of(self, sess, group_id) -> bool:
+        """Whether this player opted out of ``group_id`` (db/group_opt_outs).
+
+        Fails open: a failed lookup must not stop every clan's roster sync,
+        so it logs and answers False.
+        """
+        if self.player_id is None or group_id is None:
+            return False
+        try:
+            from db.group_opt_outs import is_opted_out
+
+            return is_opted_out(sess, self.player_id, group_id)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[player] opt-out lookup failed for player {self.player_id} "
+                  f"group {group_id}: {exc}")
+            return False
 
     def remove_group(self, group):
         """

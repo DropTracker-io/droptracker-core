@@ -38,6 +38,7 @@ from db.models.group import Group
 from db.models.player import Player
 from db.models.user import User
 from db.models.web import GroupAdmin
+from db.models.group_opt_out import PlayerGroupOptOut
 
 
 @pytest.fixture
@@ -55,7 +56,8 @@ def sess():
             deterministic=True)
 
     for table in (User.__table__, Group.__table__, Player.__table__,
-                  user_group_association, GroupAdmin.__table__):
+                  user_group_association, GroupAdmin.__table__,
+                  PlayerGroupOptOut.__table__):
         table.create(engine)
     s = sessionmaker(bind=engine)()
     yield s
