@@ -1291,22 +1291,65 @@ async def update_group_members(bot: interactions.Client, forced_id: int = None):
     _sync_badge_groups()
 
 
+#: Above this many WOM ids, one walk of the whole (unique) wom_id index is
+#: cheaper than IN lookups — the global board passes every player's id.
+_ASSOCIATE_IN_MAX = 5000
+_ASSOCIATE_IN_CHUNK = 1000
+
+
+def _wom_id_lookup_keys(player_wom_ids) -> list:
+    """The ids that can equal an integer ``wom_id``, as ints, sorted.
+
+    Mirrors the Python ``in`` test the full-table path does: ``"123"`` never
+    equals ``123``, ``123.0`` does, and ``True`` is ``1``.
+    """
+    keys = set()
+    for value in player_wom_ids:
+        if isinstance(value, int):
+            keys.add(int(value))
+        elif isinstance(value, float) and value.is_integer():
+            keys.add(int(value))
+    return sorted(keys)
+
+
 async def associate_player_ids(player_wom_ids, before_date: datetime = None, session_to_use = None):
-    # Query the database for all players' WOM IDs and Player IDs.
+    """Player ids for the given WOM ids, in ``wom_id`` order.
+
+    A clan-sized list is looked up through the unique ``wom_id`` index. This
+    used to load every player row (~41k) and filter in Python on every call,
+    which was a third of the lootboard generator's CPU and ran on the
+    notification path too. Lists larger than ``_ASSOCIATE_IN_MAX`` still take
+    the single index walk. Both paths return the same rows in the same order:
+    the old unordered query was served by the ``wom_id`` index.
+    """
+    if player_wom_ids is None:
+        return []
     # Short-lived fallback session: the module-global scoped session left this
     # pure read's transaction open forever (lifetime idle-transaction class).
     own_session = session_to_use is None
     db_session = Session() if own_session else session_to_use
     try:
+        base = db_session.query(Player.wom_id, Player.player_id)
         if before_date:
-            all_players = db_session.query(Player.wom_id, Player.player_id).filter(Player.date_added < before_date).all()
-        else:
-            all_players = db_session.query(Player.wom_id, Player.player_id).all()
+            base = base.filter(Player.date_added < before_date)
+        if not isinstance(player_wom_ids, (list, tuple, set, frozenset)):
+            player_wom_ids = list(player_wom_ids)
+        if len(player_wom_ids) <= _ASSOCIATE_IN_MAX:
+            keys = _wom_id_lookup_keys(player_wom_ids)
+            matched = []
+            for i in range(0, len(keys), _ASSOCIATE_IN_CHUNK):
+                chunk = keys[i:i + _ASSOCIATE_IN_CHUNK]
+                rows = (
+                    base.filter(Player.wom_id.in_(chunk))
+                    .order_by(Player.wom_id)
+                    .all()
+                )
+                matched.extend(r.player_id for r in rows if r.player_id is not None)
+            return matched
+        all_players = base.order_by(Player.wom_id).all()
     finally:
         if own_session:
             db_session.close()
-    if player_wom_ids is None:
-        return []
     all_players = [player for player in all_players if player.player_id != None and player.wom_id != None]
     # Create a mapping of WOM ID to Player ID
     db_wom_to_ids = [{"wom": player.wom_id, "id": player.player_id} for player in all_players]

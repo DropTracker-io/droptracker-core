@@ -2,7 +2,9 @@
 
 Uploads enqueue; drainers render newest first at whatever rate the screenshot
 caps allow. These tests pin dedupe, ordering, the age/length bounds, putting a
-job back when there is no capacity, and the inline fallback without Redis.
+job back when there is no capacity, the inline fallback without Redis, and the
+deferral: a render waits RENDER_DELAY_SECONDS and is skipped when nothing shows
+the outfit by then, except for players whose clans show the picture.
 """
 from __future__ import annotations
 
@@ -50,6 +52,21 @@ class _FakeRedis:
         for m in ordered[start:stop + 1]:
             del self.z[m]
 
+    def zrevrangebyscore(self, key, max_, min_, start=0, num=None, withscores=False):
+        hi = float(max_)
+        lo = float("-inf") if min_ == "-inf" else float(min_)
+        hits = sorted((m for m in self.z if lo <= self.z[m] <= hi),
+                      key=lambda m: self.z[m], reverse=True)
+        hits = hits[start:start + num] if num is not None else hits[start:]
+        return [(m, self.z[m]) for m in hits] if withscores else hits
+
+    def zrem(self, key, member):
+        member = member.encode() if isinstance(member, str) else member
+        return 1 if self.z.pop(member, None) is not None else 0
+
+    def delete(self, key):
+        self.deleted = getattr(self, "deleted", []) + [key]
+
     def zpopmax(self, key):
         if not self.z:
             return []
@@ -91,6 +108,8 @@ def env(monkeypatch):
 
     monkeypatch.setattr(q, "_redis", lambda: r)
     monkeypatch.setattr(q, "_BUSY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(q, "_render_delay", lambda pid: 0.0)
+    monkeypatch.setattr(q, "_still_wanted", lambda pid, fp: True)
     monkeypatch.setitem(sys.modules, "services.gear_image",
                         types.SimpleNamespace(render_gear_image=render))
     monkeypatch.setitem(sys.modules, "services.page_screenshot",
@@ -194,3 +213,53 @@ def test_drainers_start_and_stop(env):
 
     asyncio.run(main())
     assert sorted(rendered) == [(1, "a"), (2, "b")]
+
+
+def test_a_deferred_render_waits_until_due(env, monkeypatch):
+    r, rendered, _ = env
+    monkeypatch.setattr(q, "_render_delay", lambda pid: 120.0)
+    asyncio.run(q.enqueue(4, "later"))
+    _drain_all(r)
+    assert rendered == []                      # not due yet
+    assert list(r.z) == [b"4:later"]           # still queued
+    r.z[b"4:later"] = time.time() - 1          # the delay has passed
+    _drain_all(r)
+    assert rendered == [(4, "later")]
+
+
+def test_an_outfit_nothing_shows_is_skipped_and_its_lock_released(env, monkeypatch):
+    r, rendered, _ = env
+    monkeypatch.setattr(q, "_still_wanted", lambda pid, fp: fp == "current")
+    r.zadd(q.QUEUE_KEY, {"6:swapped-away": time.time() - 1, "6:current": time.time() - 2})
+    _drain_all(r)
+    assert rendered == [(6, "current")]
+    assert r.deleted == ["gear:rerender:6:swapped-away"]
+
+
+def test_players_whose_clan_shows_the_picture_are_not_deferred(monkeypatch):
+    monkeypatch.setattr(q, "RENDER_DELAY_SECONDS", 120.0)
+    monkeypatch.setattr(q, "_immediate_player_ids", lambda: frozenset({11}))
+    assert q._render_delay(11) == 0.0
+    assert q._render_delay(12) == 120.0
+
+
+def test_unknown_immediate_set_falls_back_to_rendering_now(monkeypatch):
+    monkeypatch.setattr(q, "RENDER_DELAY_SECONDS", 120.0)
+    monkeypatch.setattr(q, "_immediate_player_ids", lambda: None)
+    assert q._render_delay(12) == 0.0
+
+
+def test_delay_zero_disables_deferral(monkeypatch):
+    monkeypatch.setattr(q, "RENDER_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(q, "_immediate_player_ids",
+                        lambda: (_ for _ in ()).throw(AssertionError("not consulted")))
+    assert q._render_delay(12) == 0.0
+
+
+def test_a_claim_lost_to_another_drainer_is_not_rendered_twice(env):
+    r, rendered, _ = env
+    r.zadd(q.QUEUE_KEY, {"8:fp": time.time() - 1})
+    real_zrem = r.zrem
+    r.zrem = lambda key, m: (real_zrem(key, m), 0)[1]   # someone else won it
+    asyncio.run(q._drain_once(r))
+    assert rendered == []
