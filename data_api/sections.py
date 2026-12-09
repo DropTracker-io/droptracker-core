@@ -40,7 +40,8 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from typing import Callable, Dict, Iterable, List, NamedTuple
+from datetime import datetime
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Tuple
 
 from sqlalchemy import text
 
@@ -347,20 +348,24 @@ def _load_quests(session, player_ids: List[int], ctx) -> Dict[int, dict]:
     always agree. Ids the game has retired are left out of both, and a quest
     newer than the name file appears with a null name (``utils/quests.py``).
 
-    The list and counts come from account sync. Quest points do not: the snapshot does
-    not carry the game's quest-point varp, so they are read from the quest
-    completion notifications, each of which records the player's quest points
-    and the game's total at that moment. The *highest* recorded value is used,
-    not the latest, because quest points only go up and a replayed or reordered
-    notification must not lower them.
+    The list and counts come from account sync. Quest points have three
+    sources and the highest wins, since quest points only go up (ticket #574):
 
-    So ``quest_points`` is null for a player who has not completed a quest since
-    installing the plugin, and can lag for one who completes quests without it.
-    ``quest_cape`` is true when that highest record equalled the game's total.
-    ``grandmaster_quests`` likewise lists only those completed with the plugin
-    running (and every one of them is implied by ``quest_cape``).
+    * ``game``: the game's own count (varp 101), sent with account sync by
+      plugin builds that have it (``player_state.quest_points``);
+    * ``notification``: the highest value any quest-completion notification
+      recorded (highest, not latest, so a replayed one cannot lower it);
+    * ``quest_list``: the synced list's finished quests summed at the wiki's
+      per-quest values (``utils.quests.quest_points_from_states``).
+
+    ``quest_points_source`` names the winner, ``quest_points_at`` is when it was
+    observed, and ``quest_points`` stays null only for a player with neither.
+    ``total_quest_points`` is the game's current total from the quest file, or
+    the notification's when the file has none; ``quest_cape`` compares the two.
+    ``grandmaster_quests`` lists only those completed with the plugin running.
     """
-    from utils.quests import count_states, quest_list
+    from utils.quests import (count_states, quest_list, quest_points_from_states,
+                              total_quest_points)
 
     ids = tuple(player_ids)
     # One row per player, not one per quest: 100 players are 22,000 quest
@@ -368,7 +373,7 @@ def _load_quests(session, player_ids: List[int], ctx) -> Dict[int, dict]:
     # player's whole string is about 1.3 KB against MariaDB's 1 MB
     # group_concat_max_len, so it cannot truncate.
     rows = session.execute(text("""
-        SELECT player_id, GROUP_CONCAT(quest_id, ':', state)
+        SELECT player_id, GROUP_CONCAT(quest_id, ':', state), MAX(updated_at)
         FROM player_quest_states
         WHERE player_id IN :ids GROUP BY player_id
     """).bindparams(ids=ids))
@@ -377,11 +382,14 @@ def _load_quests(session, player_ids: List[int], ctx) -> Dict[int, dict]:
         return {"not_started": 0, "in_progress": 0, "finished": 0,
                 "miniquests": {"not_started": 0, "in_progress": 0, "finished": 0},
                 "quest_points": None, "total_quest_points": None,
-                "quest_points_at": None, "quest_cape": False, "grandmaster_quests": [],
-                "list": []}
+                "quest_points_at": None, "quest_points_source": None,
+                "quest_cape": False, "grandmaster_quests": [], "list": []}
 
     states: Dict[int, Dict[int, int]] = {}
-    for player_id, packed in rows:
+    states_at: Dict[int, Any] = {}
+    for row in rows:
+        player_id, packed = row[0], row[1]
+        states_at[int(player_id)] = row[2] if len(row) > 2 else None
         by_quest = states.setdefault(int(player_id), {})
         for pair in str(packed or "").split(","):
             quest_id, _, state = pair.partition(":")
@@ -404,14 +412,39 @@ def _load_quests(session, player_ids: List[int], ctx) -> Dict[int, dict]:
         WHERE q.player_id IN :ids
         ORDER BY q.player_id, q.date_added DESC
     """).bindparams(ids=ids))
+    # player_id -> [(points, total recorded with it, observed at, source)].
+    # Order is the tie-break: the game's own count, then a notification's
+    # recorded value, then the derived sum.
+    candidates: Dict[int, list] = defaultdict(list)
+    for player_id, qp, at in session.execute(text("""
+        SELECT player_id, quest_points, quest_points_at FROM player_state
+        WHERE player_id IN :ids AND quest_points > 0
+    """).bindparams(ids=ids)):
+        candidates[int(player_id)].append((int(qp), None, at, "game"))
+    seen = set()
     for player_id, qp, total, at in best:
-        entry = out.setdefault(int(player_id), blank())
-        if entry["quest_points"] is not None:
+        if int(player_id) in seen:
             continue  # ties on quest_points: the newest row came first
-        entry["quest_points"] = int(qp)
-        entry["total_quest_points"] = int(total) if total else None
+        seen.add(int(player_id))
+        candidates[int(player_id)].append(
+            (int(qp), int(total) if total else None, at, "notification"))
+    for player_id, by_quest in states.items():
+        summed = quest_points_from_states(by_quest)
+        if summed:
+            candidates[player_id].append((summed, None, states_at.get(player_id), "quest_list"))
+
+    game_total = total_quest_points()
+    for player_id, found in candidates.items():
+        entry = out.setdefault(player_id, blank())
+        # Highest wins; on a tie the earlier source in the list (the
+        # notification, an observed value) is kept over the derived sum.
+        qp, recorded_total, at, source = max(found, key=lambda c: c[0])
+        total = game_total or recorded_total
+        entry["quest_points"] = qp
+        entry["total_quest_points"] = total
         entry["quest_points_at"] = _iso(at)
-        entry["quest_cape"] = bool(total) and int(qp) >= int(total)
+        entry["quest_points_source"] = source
+        entry["quest_cape"] = bool(total) and qp >= total
 
     gm = session.execute(text("""
         SELECT DISTINCT player_id, quest_name FROM quest_completions
@@ -425,15 +458,83 @@ def _load_quests(session, player_ids: List[int], ctx) -> Dict[int, dict]:
 
 
 def _load_diaries(session, player_ids: List[int], ctx) -> Dict[int, dict]:
+    """Completed task counts per diary area and tier, named and totalled.
+
+    ``areas`` is the original bare shape, ``{area_id: {tier: completed}}``, kept
+    as it was so existing readers do not break. The ids are the game's own
+    (``[proc,diary_completion_info]``: 0 Karamja, 1 Ardougne ... 11 Kourend &
+    Kebos), **not** alphabetical, which is what made it unreadable on its own
+    (ticket #574). ``list`` carries the same counts with names, each tier's
+    task total and whether it is complete, in area-id order.
+
+    Names and totals come from ``data/diary_tasks.json`` (``utils/diary_tasks``,
+    scraped from the wiki and checked against the game's counts). An area or
+    tier the file does not know still appears, with null name/total/complete,
+    rather than vanishing. A synced player gets every known area, so a tier
+    with no row reads 0 done rather than missing.
+    """
+    from utils.diary_tasks import TIER_NAMES, diary_reference
+
     rows = session.execute(text("""
-        SELECT player_id, area_id, tier, completed_count FROM player_diary_tiers
+        SELECT player_id, area_id, tier, completed_count, updated_at FROM player_diary_tiers
         WHERE player_id IN :ids ORDER BY player_id, area_id, tier
     """).bindparams(ids=tuple(player_ids)))
 
+    counts: Dict[int, Dict[Tuple[int, int], int]] = {}
+    latest: Dict[int, Any] = {}
     out: Dict[int, dict] = {}
-    for player_id, area_id, tier, completed in rows:
-        entry = out.setdefault(int(player_id), {"areas": {}})
-        entry["areas"].setdefault(str(int(area_id)), {})[str(int(tier))] = int(completed or 0)
+    for player_id, area_id, tier, completed, updated_at in rows:
+        pid, area, tier = int(player_id), int(area_id), int(tier)
+        done = int(completed or 0)
+        entry = out.setdefault(pid, {"areas": {}})
+        entry["areas"].setdefault(str(area), {})[str(tier)] = done
+        counts.setdefault(pid, {})[(area, tier)] = done
+        if isinstance(updated_at, datetime) and (
+                not isinstance(latest.get(pid), datetime) or updated_at > latest[pid]):
+            latest[pid] = updated_at
+
+    synced: Dict[int, Any] = {}
+    if out:
+        synced = {int(pid): at for pid, at in session.execute(text("""
+            SELECT player_id, last_synced_at FROM player_state WHERE player_id IN :ids
+        """).bindparams(ids=tuple(out)))}
+
+    reference = {int(a["area_id"]): a for a in diary_reference()}
+    for pid, entry in out.items():
+        by_tier = counts[pid]
+        area_ids = sorted(set(reference) | {area for area, _ in by_tier})
+        areas = []
+        for area_id in area_ids:
+            known = reference.get(area_id)
+            sizes = ({int(t["tier"]): len(t["tasks"]) for t in known["tiers"]}
+                     if known else {})
+            tier_ids = sorted(set(sizes) | {t for a, t in by_tier if a == area_id})
+            tiers = []
+            for tier in tier_ids:
+                done = by_tier.get((area_id, tier), 0)
+                total = sizes.get(tier)
+                tiers.append({
+                    "tier": tier,
+                    "name": TIER_NAMES[tier] if 0 <= tier < len(TIER_NAMES) else None,
+                    "completed": done,
+                    "total": total,
+                    "complete": None if total is None else done >= total,
+                })
+            areas.append({
+                "area_id": area_id,
+                "name": known["name"] if known else None,
+                "tiers": tiers,
+                # Unknown if any tier's size is; otherwise every tier done.
+                "complete": (None if any(t["complete"] is None for t in tiers)
+                             else bool(tiers) and all(t["complete"] for t in tiers)),
+            })
+        entry["list"] = areas
+        entry["tiers_complete"] = sum(1 for a in areas for t in a["tiers"] if t["complete"])
+        entry["tiers_total"] = sum(len(a["tiers"]) for a in areas)
+        # A count's row is only rewritten when the count changes, so this is
+        # the last *change*; synced_at is the last time the plugin re-read it.
+        entry["updated_at"] = _iso(latest.get(pid))
+        entry["synced_at"] = _iso(synced.get(pid))
     return out
 
 
@@ -972,12 +1073,27 @@ _SECTIONS = (
             "a quest newer than our name list). The counts by state beside it "
             "are quests only, as the game counts them; miniquests holds the "
             "same counts for miniquests, and subquests are in neither. "
-            "Empty for a player who has not synced. Plus quest_points and "
-            "total_quest_points from quest-completion notifications — null until "
-            "the player completes a quest with the plugin — quest_cape, and the "
+            "Empty for a player who has not synced. Plus quest_points (the "
+            "highest of the game's own count from account sync, "
+            "quest-completion notifications, and the synced list summed at "
+            "the wiki's per-quest values; quest_points_source is game, "
+            "notification or quest_list, quest_points_at when it was seen; "
+            "null with none), "
+            "total_quest_points (the game's total), quest_cape, and the "
             "grandmaster quests completed with the plugin running."),
     Section("diaries", 8, _load_diaries,
-            "Achievement diary completion counts per area and tier."),
+            "Achievement diary progress. list holds one {area_id, name, "
+            "complete, tiers} per area in the game's area order (0 Karamja, "
+            "1 Ardougne, 2 Falador, 3 Fremennik, 4 Kandarin, 5 Desert, "
+            "6 Lumbridge & Draynor, 7 Morytania, 8 Varrock, 9 Wilderness, "
+            "10 Western Provinces, 11 Kourend & Kebos); each tier is "
+            "{tier, name, completed, total, complete} with tier 0 Easy to "
+            "3 Elite and completed counting tasks done. tiers_complete/"
+            "tiers_total summarise it; updated_at is the last account sync "
+            "that changed a count and synced_at the last account sync at "
+            "all. areas is the same counts as a bare {area_id: {tier: "
+            "completed}} map, kept for older readers. Empty "
+            "for a player who has not synced."),
     Section("personal_bests", 8, _load_personal_bests,
             "Best time per boss and team-size bracket, with the boss's "
             "npc_id and npc_name (see /v2/npcs)."),

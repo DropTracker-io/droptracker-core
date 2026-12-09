@@ -1,0 +1,21 @@
+# Daily trigger for droptracker-quest-reference.service (~05:25 UTC).
+#
+# Daily rather than weekly because it is four small requests, and a quest
+# reaches RuneLite's enum and the wiki on different days after a Wednesday
+# release; each run picks up whichever has landed.
+#
+# Install:  sudo cp deploy/systemd/droptracker-quest-reference.{service,timer} /etc/systemd/system/
+#           sudo systemctl daemon-reload
+#           sudo systemctl enable --now droptracker-quest-reference.timer
+
+[Unit]
+Description=Daily DropTracker quest reference refresh (~05:25 UTC)
+
+[Timer]
+OnCalendar=*-*-* 05:25:00 UTC
+RandomizedDelaySec=600
+Persistent=true
+Unit=droptracker-quest-reference.service
+
+[Install]
+WantedBy=timers.target

@@ -65,6 +65,11 @@ class PlayerState(Base):
     # have no row for), which is what a "412/1,584" display needs.
     clog_slots = Column(Integer, nullable=True)
     clog_slots_total = Column(Integer, nullable=True)
+    # Quest points as the game counts them (varp 101), plugin builds that send
+    # it (ticket #574, web174a). The Data API prefers it over every derived
+    # value. quest_points_at is the last sync that reported it.
+    quest_points = Column(SmallInteger, nullable=True)
+    quest_points_at = Column(DateTime, nullable=True)
     # Which manifest the client was using. When a sync looks wrong, the first
     # question is always "which varp list did that client read?".
     manifest_version = Column(String(32), nullable=True)

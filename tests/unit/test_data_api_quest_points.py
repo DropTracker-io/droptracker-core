@@ -1,10 +1,10 @@
 """Quest points and grandmaster quests on the `quests` section.
 
-Account sync does not carry the game's quest-point varp, so these come from
-quest-completion notifications. The shaping rules worth pinning: the highest
-recorded value wins (quest points only rise, and a replayed notification must
-not lower them), the quest cape is judged against the total recorded *with*
-that value, and a player with no notification reads null rather than zero.
+Quest points have two sources (ticket #574): the highest value a
+quest-completion notification recorded, and the synced quest list summed at
+the wiki's per-quest values. The higher wins, a tie keeps the notification,
+the total is the game's current one from the quest file, and a player with
+neither source reads null rather than zero.
 """
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import importlib.util
 import sys
 from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,7 +31,8 @@ sect = _load("_real_sections", "data_api/sections.py")
 
 class _Session:
     """Answers each execute() with the next canned result set, in order:
-    quest states, best quest points, grandmaster completions."""
+    quest states, best quest points, the game's synced count, grandmaster
+    completions."""
 
     def __init__(self, *results):
         self.results = list(results)
@@ -38,16 +41,26 @@ class _Session:
         return list(self.results.pop(0))
 
 
-def _run(states=(), best=(), gm=(), ids=(1,)):
-    return sect._load_quests(_Session(states, best, gm), list(ids), {})
+def _run(states=(), best=(), gm=(), ids=(1,), game=()):
+    return sect._load_quests(_Session(states, best, game, gm), list(ids), {})
 
 
-class TestQuestPoints:
+@pytest.fixture
+def no_quest_values(monkeypatch):
+    """A quest file without point values: only notifications count."""
+    from utils import quests
+    monkeypatch.setattr(quests, "quest_points_from_states", lambda states: None)
+    monkeypatch.setattr(quests, "total_quest_points", lambda: None)
+
+
+@pytest.mark.usefixtures("no_quest_values")
+class TestNotificationPoints:
     def test_quest_points_and_cape(self):
         out = _run(states=[(1, "0:2,1:2,3:2")], best=[(1, 343, 343, datetime(2026, 9, 1))])
         assert out[1]["quest_points"] == 343
         assert out[1]["total_quest_points"] == 343
         assert out[1]["quest_cape"] is True
+        assert out[1]["quest_points_source"] == "notification"
         assert out[1]["finished"] == 3
 
     def test_short_of_the_total_is_not_a_cape(self):
@@ -59,13 +72,15 @@ class TestQuestPoints:
         out = _run(best=[(1, 341, 343, datetime(2026, 9, 5)),
                          (1, 341, 341, datetime(2026, 8, 1))])
         assert out[1]["total_quest_points"] == 343
+        assert out[1]["quest_points_at"].startswith("2026-09-05")
         assert out[1]["quest_cape"] is False
 
-    def test_no_notification_is_null_not_zero(self):
+    def test_no_source_is_null_not_zero(self):
         # "Unknown" and "none" must stay distinguishable: a milestone reader
         # that saw 0 would conclude the player has no quest points at all.
         out = _run(states=[(1, "0:2")])
         assert out[1]["quest_points"] is None
+        assert out[1]["quest_points_source"] is None
         assert out[1]["quest_cape"] is False
 
     def test_a_player_with_points_but_no_sync_still_appears(self):
@@ -77,6 +92,66 @@ class TestQuestPoints:
         out = _run(best=[(1, 300, 343, datetime(2026, 9, 1))],
                    gm=[(1, "Song of the Elves"), (1, "Dragon Slayer II")])
         assert out[1]["grandmaster_quests"] == ["Dragon Slayer II", "Song of the Elves"]
+
+
+class TestTheGamesOwnCount:
+    """Plugin builds that send varp 101 (web174a): the game's number wins."""
+
+    def test_the_game_count_is_used(self):
+        at = datetime(2026, 12, 8, 18, 0)
+        out = _run(states=[(1, "0:2,30:2")], game=[(1, 312, at)])
+        assert (out[1]["quest_points"], out[1]["quest_points_source"]) == (312, "game")
+        assert out[1]["quest_points_at"].startswith("2026-12-08")
+
+    def test_a_tie_prefers_the_game(self):
+        out = _run(best=[(1, 2, 300, datetime(2026, 9, 1))], states=[(1, "0:2,30:2")],
+                   game=[(1, 2, datetime(2026, 12, 1))])
+        assert out[1]["quest_points_source"] == "game"
+
+    def test_a_later_higher_notification_still_wins(self):
+        # Completed a quest after the last sync: the notification is newer.
+        out = _run(best=[(1, 320, 357, datetime(2026, 12, 9))],
+                   game=[(1, 318, datetime(2026, 12, 8))])
+        assert (out[1]["quest_points"], out[1]["quest_points_source"]) == (320, "notification")
+
+    def test_a_cape_from_the_game_count(self):
+        from utils.quests import total_quest_points
+        out = _run(game=[(1, total_quest_points(), datetime(2026, 12, 8))])
+        assert out[1]["quest_cape"] is True
+
+
+class TestSummedFromTheQuestList:
+    """Ticket #574: a synced player with no quest notification used to read
+    null. The real quest file's values are used here."""
+
+    def test_a_synced_player_without_a_notification_gets_the_sum(self):
+        # 0 Animal Magnetism (1 QP), 30 Doric's Quest (1 QP), 32 DS2 not started.
+        at = datetime(2026, 12, 2, 3, 16)
+        out = _run(states=[(1, "0:2,30:2,32:0", at)])
+        assert out[1]["quest_points"] == 2
+        assert out[1]["quest_points_source"] == "quest_list"
+        assert out[1]["quest_points_at"].startswith("2026-12-02")
+        assert out[1]["total_quest_points"] >= 357
+
+    def test_the_higher_source_wins(self):
+        out = _run(states=[(1, "0:2,30:2")], best=[(1, 150, 300, datetime(2026, 9, 1))])
+        assert (out[1]["quest_points"], out[1]["quest_points_source"]) == (150, "notification")
+        out = _run(states=[(1, "0:2,30:2")], best=[(1, 1, 300, datetime(2026, 9, 1))])
+        assert (out[1]["quest_points"], out[1]["quest_points_source"]) == (2, "quest_list")
+
+    def test_a_tie_keeps_the_notification(self):
+        out = _run(states=[(1, "0:2,30:2")], best=[(1, 2, 300, datetime(2026, 9, 1))])
+        assert out[1]["quest_points_source"] == "notification"
+
+    def test_an_old_notification_total_does_not_award_a_cape(self):
+        # 343/343 was a cape in 2025; the game's total has grown since.
+        out = _run(best=[(1, 343, 343, datetime(2025, 6, 1))])
+        assert out[1]["total_quest_points"] > 343
+        assert out[1]["quest_cape"] is False
+
+    def test_nothing_finished_is_still_null(self):
+        out = _run(states=[(1, "0:1,30:0")])
+        assert out[1]["quest_points"] is None
 
 
 def test_the_grandmaster_list_is_the_wikis():
@@ -176,3 +251,48 @@ def test_the_name_file_is_complete_enough_to_trust():
     assert names[81] == "A Kingdom Divided"
     assert "Dream Mentor" in names.values()
     assert not (quests.retired_quest_ids() & set(names))
+
+
+class TestDiaries:
+    """Ticket #574: the bare {area: {tier: count}} map was unreadable."""
+
+    class _Diaries:
+        def __init__(self, rows, synced=()):
+            self.results = [rows, synced]
+
+        def execute(self, _statement):
+            return list(self.results.pop(0))
+
+    def _run(self, rows, synced=()):
+        return sect._load_diaries(self._Diaries(rows, synced), [1], {})
+
+    def test_named_totalled_and_complete(self):
+        at = datetime(2026, 9, 2, 1, 11)
+        rows = [(1, 0, 0, 10, at), (1, 0, 1, 19, at), (1, 0, 2, 10, at), (1, 0, 3, 2, at)]
+        out = self._run(rows, synced=[(1, datetime(2026, 12, 2))])[1]
+        assert out["areas"]["0"] == {"0": 10, "1": 19, "2": 10, "3": 2}
+        karamja = out["list"][0]
+        assert (karamja["area_id"], karamja["name"]) == (0, "Karamja")
+        assert karamja["tiers"][1] == {"tier": 1, "name": "Medium", "completed": 19,
+                                       "total": 19, "complete": True}
+        assert karamja["tiers"][3]["complete"] is False
+        assert karamja["complete"] is False
+        assert out["updated_at"].startswith("2026-09-02")
+        assert out["synced_at"].startswith("2026-12-02")
+
+    def test_every_known_area_appears_for_a_synced_player(self):
+        out = self._run([(1, 11, 0, 12, None)])[1]
+        assert [a["area_id"] for a in out["list"]] == list(range(12))
+        assert out["list"][1]["name"] == "Ardougne"
+        assert out["list"][1]["tiers"][0]["completed"] == 0
+        assert out["list"][11]["tiers"][0]["complete"] is True
+        assert (out["tiers_complete"], out["tiers_total"]) == (1, 48)
+
+    def test_an_area_the_file_does_not_know_is_kept_unnamed(self):
+        out = self._run([(1, 12, 0, 3, None)])[1]
+        unknown = out["list"][-1]
+        assert (unknown["area_id"], unknown["name"], unknown["complete"]) == (12, None, None)
+        assert unknown["tiers"][0]["total"] is None
+
+    def test_a_player_without_rows_is_absent(self):
+        assert self._run([]) == {}

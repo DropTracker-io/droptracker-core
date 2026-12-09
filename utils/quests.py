@@ -22,6 +22,12 @@ the same file because RuneLite's enum does not carry one:
 * ``subquest``: the Recipe for Disaster parts. Listed (they show how far into
   RFD a player is) but in neither count; RFD itself is the quest.
 
+Each quest also carries its **quest points** (ticket #574), scraped from the
+wiki by ``scripts/sync_quest_points.py`` (weekly), so a player's quest points can
+be summed from their synced quest list (``quest_points_from_states``). The file
+is re-read when it changes on disk, so long-running processes pick up the
+weekly refresh without a restart.
+
 Stdlib-only and free of ``db`` imports: the Data API process loads it too.
 """
 from __future__ import annotations
@@ -40,6 +46,13 @@ QUEST, MINIQUEST, SUBQUEST = "quest", "miniquest", "subquest"
 #: (names, retired ids, list position of each named id, kind of each non-quest id)
 _Reference = Tuple[Dict[int, str], FrozenSet[int], Dict[int, int], Dict[int, str]]
 _reference: Optional[_Reference] = None
+#: (quest points by id, the game's total or None)
+_points: Tuple[Dict[int, int], Optional[int]] = ({}, None)
+_loaded_mtime: Optional[float] = None
+
+#: Recipe for Disaster: its parts are subquests worth a point each, and the
+#: quest itself is worth all ten. Its parts count only while it is unfinished.
+RFD_NAME = "Recipe for Disaster"
 
 
 def _sort_key(name: str) -> str:
@@ -51,25 +64,77 @@ def _sort_key(name: str) -> str:
     return folded
 
 
+def _mtime() -> Optional[float]:
+    try:
+        return os.stat(_PATH).st_mtime
+    except OSError:
+        return None
+
+
 def _load() -> _Reference:
-    global _reference
-    if _reference is None:
+    global _reference, _points, _loaded_mtime
+    mtime = _mtime()
+    if _reference is None or mtime != _loaded_mtime:
         names: Dict[int, str] = {}
         retired: FrozenSet[int] = frozenset()
         kinds: Dict[int, str] = {}
+        points: Dict[int, int] = {}
+        total: Optional[int] = None
         try:
             with open(_PATH, encoding="utf-8") as fh:
                 loaded = json.load(fh)
             for quest in loaded.get("quests", []):
                 names[int(quest["id"])] = str(quest["name"])
+                if isinstance(quest.get("points"), int):
+                    points[int(quest["id"])] = quest["points"]
             retired = frozenset(int(i) for i in loaded.get("retired", []))
             kinds = {int(i): MINIQUEST for i in loaded.get("miniquests", [])}
             kinds.update({int(i): SUBQUEST for i in loaded.get("subquests", [])})
+            if isinstance(loaded.get("total_quest_points"), int):
+                total = loaded["total_quest_points"]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            names, retired, kinds = {}, frozenset(), {}
+            names, retired, kinds, points, total = {}, frozenset(), {}, {}, None
         ordered = sorted(names, key=lambda i: (_sort_key(names[i]), i))
         _reference = (names, retired, {quest_id: n for n, quest_id in enumerate(ordered)}, kinds)
+        _points = (points, total)
+        _loaded_mtime = mtime
     return _reference
+
+
+def quest_point_values() -> Dict[int, int]:
+    """``quest_id -> quest points`` for every quest the file has a value for."""
+    _load()
+    return _points[0]
+
+
+def total_quest_points() -> Optional[int]:
+    """The game's total (the wiki's published figure); None if unknown."""
+    _load()
+    return _points[1]
+
+
+def quest_points_from_states(states: Mapping[int, int]) -> Optional[int]:
+    """A player's quest points, summed from ``{quest_id: state}``.
+
+    Finished quests and miniquests (0) at their file value; Recipe for
+    Disaster's parts only while RFD itself is unfinished, since a finished RFD
+    already carries all ten. A finished id without a value (newer than the
+    file) adds nothing, so this can understate for a few days after a release
+    but never overstates. None when the file has no point values at all.
+    """
+    names, retired, _, kinds = _load()
+    values = _points[0]
+    if not values:
+        return None
+    rfd_done = any(state == 2 and names.get(qid) == RFD_NAME for qid, state in states.items())
+    total = 0
+    for quest_id, state in states.items():
+        if state != 2 or quest_id in retired:
+            continue
+        if kinds.get(quest_id) == SUBQUEST and rfd_done:
+            continue
+        total += values.get(quest_id, 0)
+    return total
 
 
 def quest_names() -> Dict[int, str]:

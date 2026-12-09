@@ -29,6 +29,7 @@ sudo systemctl restart <unit>
 | `droptracker-dev-sync` | `workers/dev_sync.py` — production only; pushes the Bug Tester roster to the dev instance (needs `DEV_SYNC_URL` + `DEV_SYNC_KEY`) | — |
 | `droptracker-prune-images` | `scripts/prune_drop_images.py` (timer-driven oneshot) | — |
 | `droptracker-prune-renders` | `scripts/prune_gear_renders.py` (timer-driven oneshot, ~05:00 UTC; gear renders past 5d) | — |
+| `droptracker-quest-reference` | `scripts/sync_quest_names.py` + `scripts/sync_quest_points.py` (timer-driven oneshot, daily ~05:25 UTC; rewrites `data/quests.json`, runs as debian) | — |
 
 Notes:
 

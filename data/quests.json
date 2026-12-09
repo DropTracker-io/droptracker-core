@@ -40,887 +40,1109 @@
  "quests": [
   {
    "id": 0,
-   "name": "Animal Magnetism"
+   "name": "Animal Magnetism",
+   "points": 1
   },
   {
    "id": 1,
-   "name": "Another Slice of H.A.M."
+   "name": "Another Slice of H.A.M.",
+   "points": 1
   },
   {
    "id": 3,
-   "name": "The Ascent of Arceuus"
+   "name": "The Ascent of Arceuus",
+   "points": 1
   },
   {
    "id": 4,
-   "name": "Alfred Grimhand's Barcrawl"
+   "name": "Alfred Grimhand's Barcrawl",
+   "points": 0
   },
   {
    "id": 5,
-   "name": "Bear Your Soul"
+   "name": "Bear Your Soul",
+   "points": 0
   },
   {
    "id": 6,
-   "name": "Below Ice Mountain"
+   "name": "Below Ice Mountain",
+   "points": 1
   },
   {
    "id": 7,
-   "name": "Between a Rock..."
+   "name": "Between a Rock...",
+   "points": 2
   },
   {
    "id": 8,
-   "name": "Big Chompy Bird Hunting"
+   "name": "Big Chompy Bird Hunting",
+   "points": 2
   },
   {
    "id": 9,
-   "name": "Biohazard"
+   "name": "Biohazard",
+   "points": 3
   },
   {
    "id": 10,
-   "name": "Black Knights' Fortress"
+   "name": "Black Knights' Fortress",
+   "points": 3
   },
   {
    "id": 11,
-   "name": "Bone Voyage"
+   "name": "Bone Voyage",
+   "points": 1
   },
   {
    "id": 12,
-   "name": "Cabin Fever"
+   "name": "Cabin Fever",
+   "points": 2
   },
   {
    "id": 13,
-   "name": "Client of Kourend"
+   "name": "Client of Kourend",
+   "points": 1
   },
   {
    "id": 14,
-   "name": "Clock Tower"
+   "name": "Clock Tower",
+   "points": 1
   },
   {
    "id": 15,
-   "name": "Cold War"
+   "name": "Cold War",
+   "points": 1
   },
   {
    "id": 16,
-   "name": "Contact!"
+   "name": "Contact!",
+   "points": 1
   },
   {
    "id": 17,
-   "name": "Cook's Assistant"
+   "name": "Cook's Assistant",
+   "points": 1
   },
   {
    "id": 18,
-   "name": "The Corsair Curse"
+   "name": "The Corsair Curse",
+   "points": 2
   },
   {
    "id": 19,
-   "name": "Creature of Fenkenstrain"
+   "name": "Creature of Fenkenstrain",
+   "points": 2
   },
   {
    "id": 20,
-   "name": "Curse of the Empty Lord"
+   "name": "Curse of the Empty Lord",
+   "points": 0
   },
   {
    "id": 22,
-   "name": "Darkness of Hallowvale"
+   "name": "Darkness of Hallowvale",
+   "points": 2
   },
   {
    "id": 23,
-   "name": "Death Plateau"
+   "name": "Death Plateau",
+   "points": 1
   },
   {
    "id": 24,
-   "name": "Death to the Dorgeshuun"
+   "name": "Death to the Dorgeshuun",
+   "points": 1
   },
   {
    "id": 25,
-   "name": "Demon Slayer"
+   "name": "Demon Slayer",
+   "points": 3
   },
   {
    "id": 26,
-   "name": "The Depths of Despair"
+   "name": "The Depths of Despair",
+   "points": 1
   },
   {
    "id": 27,
-   "name": "Desert Treasure I"
+   "name": "Desert Treasure I",
+   "points": 3
   },
   {
    "id": 28,
-   "name": "Devious Minds"
+   "name": "Devious Minds",
+   "points": 1
   },
   {
    "id": 29,
-   "name": "The Dig Site"
+   "name": "The Dig Site",
+   "points": 2
   },
   {
    "id": 30,
-   "name": "Doric's Quest"
+   "name": "Doric's Quest",
+   "points": 1
   },
   {
    "id": 31,
-   "name": "Dragon Slayer I"
+   "name": "Dragon Slayer I",
+   "points": 2
   },
   {
    "id": 32,
-   "name": "Dragon Slayer II"
+   "name": "Dragon Slayer II",
+   "points": 5
   },
   {
    "id": 33,
-   "name": "Dream Mentor"
+   "name": "Dream Mentor",
+   "points": 2
   },
   {
    "id": 34,
-   "name": "Druidic Ritual"
+   "name": "Druidic Ritual",
+   "points": 4
   },
   {
    "id": 35,
-   "name": "Dwarf Cannon"
+   "name": "Dwarf Cannon",
+   "points": 1
   },
   {
    "id": 36,
-   "name": "Eadgar's Ruse"
+   "name": "Eadgar's Ruse",
+   "points": 1
   },
   {
    "id": 37,
-   "name": "Eagles' Peak"
+   "name": "Eagles' Peak",
+   "points": 2
   },
   {
    "id": 38,
-   "name": "Elemental Workshop I"
+   "name": "Elemental Workshop I",
+   "points": 1
   },
   {
    "id": 39,
-   "name": "Elemental Workshop II"
+   "name": "Elemental Workshop II",
+   "points": 1
   },
   {
    "id": 40,
-   "name": "Enakhra's Lament"
+   "name": "Enakhra's Lament",
+   "points": 2
   },
   {
    "id": 41,
-   "name": "The Enchanted Key"
+   "name": "The Enchanted Key",
+   "points": 0
   },
   {
    "id": 42,
-   "name": "Enlightened Journey"
+   "name": "Enlightened Journey",
+   "points": 1
   },
   {
    "id": 43,
-   "name": "Enter the Abyss"
+   "name": "Enter the Abyss",
+   "points": 0
   },
   {
    "id": 44,
-   "name": "Ernest the Chicken"
+   "name": "Ernest the Chicken",
+   "points": 4
   },
   {
    "id": 45,
-   "name": "The Eyes of Glouphrie"
+   "name": "The Eyes of Glouphrie",
+   "points": 2
   },
   {
    "id": 46,
-   "name": "Fairytale I - Growing Pains"
+   "name": "Fairytale I - Growing Pains",
+   "points": 2
   },
   {
    "id": 47,
-   "name": "Fairytale II - Cure a Queen"
+   "name": "Fairytale II - Cure a Queen",
+   "points": 2
   },
   {
    "id": 48,
-   "name": "Family Crest"
+   "name": "Family Crest",
+   "points": 1
   },
   {
    "id": 49,
-   "name": "Family Pest"
+   "name": "Family Pest",
+   "points": 0
   },
   {
    "id": 50,
-   "name": "The Feud"
+   "name": "The Feud",
+   "points": 1
   },
   {
    "id": 51,
-   "name": "Fight Arena"
+   "name": "Fight Arena",
+   "points": 2
   },
   {
    "id": 52,
-   "name": "Fishing Contest"
+   "name": "Fishing Contest",
+   "points": 1
   },
   {
    "id": 53,
-   "name": "Forgettable Tale..."
+   "name": "Forgettable Tale...",
+   "points": 2
   },
   {
    "id": 54,
-   "name": "The Forsaken Tower"
+   "name": "The Forsaken Tower",
+   "points": 1
   },
   {
    "id": 55,
-   "name": "The Fremennik Exiles"
+   "name": "The Fremennik Exiles",
+   "points": 2
   },
   {
    "id": 56,
-   "name": "The Fremennik Isles"
+   "name": "The Fremennik Isles",
+   "points": 1
   },
   {
    "id": 57,
-   "name": "The Fremennik Trials"
+   "name": "The Fremennik Trials",
+   "points": 3
   },
   {
    "id": 58,
-   "name": "Garden of Tranquillity"
+   "name": "Garden of Tranquillity",
+   "points": 2
   },
   {
    "id": 59,
-   "name": "The General's Shadow"
+   "name": "The General's Shadow",
+   "points": 0
   },
   {
    "id": 60,
-   "name": "Gertrude's Cat"
+   "name": "Gertrude's Cat",
+   "points": 1
   },
   {
    "id": 61,
-   "name": "Getting Ahead"
+   "name": "Getting Ahead",
+   "points": 1
   },
   {
    "id": 62,
-   "name": "Ghosts Ahoy"
+   "name": "Ghosts Ahoy",
+   "points": 2
   },
   {
    "id": 63,
-   "name": "The Giant Dwarf"
+   "name": "The Giant Dwarf",
+   "points": 2
   },
   {
    "id": 64,
-   "name": "Goblin Diplomacy"
+   "name": "Goblin Diplomacy",
+   "points": 5
   },
   {
    "id": 65,
-   "name": "The Golem"
+   "name": "The Golem",
+   "points": 1
   },
   {
    "id": 66,
-   "name": "The Grand Tree"
+   "name": "The Grand Tree",
+   "points": 5
   },
   {
    "id": 67,
-   "name": "The Great Brain Robbery"
+   "name": "The Great Brain Robbery",
+   "points": 2
   },
   {
    "id": 68,
-   "name": "Grim Tales"
+   "name": "Grim Tales",
+   "points": 1
   },
   {
    "id": 69,
-   "name": "The Hand in the Sand"
+   "name": "The Hand in the Sand",
+   "points": 1
   },
   {
    "id": 70,
-   "name": "Haunted Mine"
+   "name": "Haunted Mine",
+   "points": 2
   },
   {
    "id": 71,
-   "name": "Hazeel Cult"
+   "name": "Hazeel Cult",
+   "points": 1
   },
   {
    "id": 72,
-   "name": "Heroes' Quest"
+   "name": "Heroes' Quest",
+   "points": 1
   },
   {
    "id": 73,
-   "name": "Holy Grail"
+   "name": "Holy Grail",
+   "points": 2
   },
   {
    "id": 74,
-   "name": "Horror from the Deep"
+   "name": "Horror from the Deep",
+   "points": 2
   },
   {
    "id": 75,
-   "name": "Icthlarin's Little Helper"
+   "name": "Icthlarin's Little Helper",
+   "points": 2
   },
   {
    "id": 76,
-   "name": "Imp Catcher"
+   "name": "Imp Catcher",
+   "points": 1
   },
   {
    "id": 77,
-   "name": "In Aid of the Myreque"
+   "name": "In Aid of the Myreque",
+   "points": 2
   },
   {
    "id": 78,
-   "name": "In Search of Knowledge"
+   "name": "In Search of Knowledge",
+   "points": 0
   },
   {
    "id": 79,
-   "name": "In Search of the Myreque"
+   "name": "In Search of the Myreque",
+   "points": 2
   },
   {
    "id": 80,
-   "name": "Jungle Potion"
+   "name": "Jungle Potion",
+   "points": 1
   },
   {
    "id": 81,
-   "name": "A Kingdom Divided"
+   "name": "A Kingdom Divided",
+   "points": 2
   },
   {
    "id": 82,
-   "name": "King's Ransom"
+   "name": "King's Ransom",
+   "points": 1
   },
   {
    "id": 83,
-   "name": "The Knight's Sword"
+   "name": "The Knight's Sword",
+   "points": 1
   },
   {
    "id": 84,
-   "name": "Lair of Tarn Razorlor"
+   "name": "Lair of Tarn Razorlor",
+   "points": 0
   },
   {
    "id": 85,
-   "name": "Legends' Quest"
+   "name": "Legends' Quest",
+   "points": 4
   },
   {
    "id": 86,
-   "name": "Lost City"
+   "name": "Lost City",
+   "points": 3
   },
   {
    "id": 87,
-   "name": "The Lost Tribe"
+   "name": "The Lost Tribe",
+   "points": 1
   },
   {
    "id": 88,
-   "name": "Lunar Diplomacy"
+   "name": "Lunar Diplomacy",
+   "points": 2
   },
   {
    "id": 89,
-   "name": "Mage Arena I"
+   "name": "Mage Arena I",
+   "points": 0
   },
   {
    "id": 90,
-   "name": "Mage Arena II"
+   "name": "Mage Arena II",
+   "points": 0
   },
   {
    "id": 91,
-   "name": "Making Friends with My Arm"
+   "name": "Making Friends with My Arm",
+   "points": 2
   },
   {
    "id": 92,
-   "name": "Making History"
+   "name": "Making History",
+   "points": 3
   },
   {
    "id": 93,
-   "name": "Merlin's Crystal"
+   "name": "Merlin's Crystal",
+   "points": 6
   },
   {
    "id": 94,
-   "name": "Misthalin Mystery"
+   "name": "Misthalin Mystery",
+   "points": 1
   },
   {
    "id": 95,
-   "name": "Monkey Madness I"
+   "name": "Monkey Madness I",
+   "points": 3
   },
   {
    "id": 96,
-   "name": "Monkey Madness II"
+   "name": "Monkey Madness II",
+   "points": 4
   },
   {
    "id": 97,
-   "name": "Monk's Friend"
+   "name": "Monk's Friend",
+   "points": 1
   },
   {
    "id": 98,
-   "name": "Mountain Daughter"
+   "name": "Mountain Daughter",
+   "points": 2
   },
   {
    "id": 99,
-   "name": "Mourning's End Part I"
+   "name": "Mourning's End Part I",
+   "points": 2
   },
   {
    "id": 100,
-   "name": "Mourning's End Part II"
+   "name": "Mourning's End Part II",
+   "points": 2
   },
   {
    "id": 101,
-   "name": "Murder Mystery"
+   "name": "Murder Mystery",
+   "points": 3
   },
   {
    "id": 102,
-   "name": "My Arm's Big Adventure"
+   "name": "My Arm's Big Adventure",
+   "points": 1
   },
   {
    "id": 103,
-   "name": "Nature Spirit"
+   "name": "Nature Spirit",
+   "points": 2
   },
   {
    "id": 104,
-   "name": "A Night at the Theatre"
+   "name": "A Night at the Theatre",
+   "points": 2
   },
   {
    "id": 105,
-   "name": "Observatory Quest"
+   "name": "Observatory Quest",
+   "points": 2
   },
   {
    "id": 106,
-   "name": "Olaf's Quest"
+   "name": "Olaf's Quest",
+   "points": 1
   },
   {
    "id": 107,
-   "name": "One Small Favour"
+   "name": "One Small Favour",
+   "points": 2
   },
   {
    "id": 108,
-   "name": "Pirate's Treasure"
+   "name": "Pirate's Treasure",
+   "points": 2
   },
   {
    "id": 109,
-   "name": "Plague City"
+   "name": "Plague City",
+   "points": 1
   },
   {
    "id": 110,
-   "name": "A Porcine of Interest"
+   "name": "A Porcine of Interest",
+   "points": 1
   },
   {
    "id": 111,
-   "name": "Priest in Peril"
+   "name": "Priest in Peril",
+   "points": 1
   },
   {
    "id": 112,
-   "name": "Prince Ali Rescue"
+   "name": "Prince Ali Rescue",
+   "points": 3
   },
   {
    "id": 113,
-   "name": "The Queen of Thieves"
+   "name": "The Queen of Thieves",
+   "points": 1
   },
   {
    "id": 114,
-   "name": "Rag and Bone Man I"
+   "name": "Rag and Bone Man I",
+   "points": 1
   },
   {
    "id": 115,
-   "name": "Rag and Bone Man II"
+   "name": "Rag and Bone Man II",
+   "points": 1
   },
   {
    "id": 116,
-   "name": "Ratcatchers"
+   "name": "Ratcatchers",
+   "points": 2
   },
   {
    "id": 117,
-   "name": "Recipe for Disaster"
+   "name": "Recipe for Disaster",
+   "points": 10
   },
   {
    "id": 118,
-   "name": "Recruitment Drive"
+   "name": "Recruitment Drive",
+   "points": 1
   },
   {
    "id": 119,
-   "name": "Regicide"
+   "name": "Regicide",
+   "points": 3
   },
   {
    "id": 120,
-   "name": "The Restless Ghost"
+   "name": "The Restless Ghost",
+   "points": 1
   },
   {
    "id": 121,
-   "name": "Romeo & Juliet"
+   "name": "Romeo & Juliet",
+   "points": 5
   },
   {
    "id": 122,
-   "name": "Roving Elves"
+   "name": "Roving Elves",
+   "points": 1
   },
   {
    "id": 123,
-   "name": "Royal Trouble"
+   "name": "Royal Trouble",
+   "points": 1
   },
   {
    "id": 124,
-   "name": "Rum Deal"
+   "name": "Rum Deal",
+   "points": 2
   },
   {
    "id": 125,
-   "name": "Rune Mysteries"
+   "name": "Rune Mysteries",
+   "points": 1
   },
   {
    "id": 126,
-   "name": "Scorpion Catcher"
+   "name": "Scorpion Catcher",
+   "points": 1
   },
   {
    "id": 127,
-   "name": "Sea Slug"
+   "name": "Sea Slug",
+   "points": 1
   },
   {
    "id": 128,
-   "name": "Shades of Mort'ton"
+   "name": "Shades of Mort'ton",
+   "points": 3
   },
   {
    "id": 129,
-   "name": "Shadow of the Storm"
+   "name": "Shadow of the Storm",
+   "points": 1
   },
   {
    "id": 130,
-   "name": "Sheep Herder"
+   "name": "Sheep Herder",
+   "points": 4
   },
   {
    "id": 131,
-   "name": "Sheep Shearer"
+   "name": "Sheep Shearer",
+   "points": 1
   },
   {
    "id": 132,
-   "name": "Shield of Arrav"
+   "name": "Shield of Arrav",
+   "points": 1
   },
   {
    "id": 133,
-   "name": "Shilo Village"
+   "name": "Shilo Village",
+   "points": 2
   },
   {
    "id": 134,
-   "name": "Sins of the Father"
+   "name": "Sins of the Father",
+   "points": 2
   },
   {
    "id": 135,
-   "name": "Skippy and the Mogres"
+   "name": "Skippy and the Mogres",
+   "points": 0
   },
   {
    "id": 136,
-   "name": "The Slug Menace"
+   "name": "The Slug Menace",
+   "points": 1
   },
   {
    "id": 137,
-   "name": "Song of the Elves"
+   "name": "Song of the Elves",
+   "points": 4
   },
   {
    "id": 138,
-   "name": "A Soul's Bane"
+   "name": "A Soul's Bane",
+   "points": 1
   },
   {
    "id": 139,
-   "name": "Spirits of the Elid"
+   "name": "Spirits of the Elid",
+   "points": 2
   },
   {
    "id": 140,
-   "name": "Swan Song"
+   "name": "Swan Song",
+   "points": 2
   },
   {
    "id": 141,
-   "name": "Tai Bwo Wannai Trio"
+   "name": "Tai Bwo Wannai Trio",
+   "points": 2
   },
   {
    "id": 142,
-   "name": "A Tail of Two Cats"
+   "name": "A Tail of Two Cats",
+   "points": 2
   },
   {
    "id": 143,
-   "name": "Tale of the Righteous"
+   "name": "Tale of the Righteous",
+   "points": 1
   },
   {
    "id": 144,
-   "name": "A Taste of Hope"
+   "name": "A Taste of Hope",
+   "points": 1
   },
   {
    "id": 145,
-   "name": "Tears of Guthix"
+   "name": "Tears of Guthix",
+   "points": 1
   },
   {
    "id": 146,
-   "name": "Temple of Ikov"
+   "name": "Temple of Ikov",
+   "points": 1
   },
   {
    "id": 147,
-   "name": "Throne of Miscellania"
+   "name": "Throne of Miscellania",
+   "points": 1
   },
   {
    "id": 148,
-   "name": "The Tourist Trap"
+   "name": "The Tourist Trap",
+   "points": 2
   },
   {
    "id": 149,
-   "name": "Tower of Life"
+   "name": "Tower of Life",
+   "points": 2
   },
   {
    "id": 150,
-   "name": "Tree Gnome Village"
+   "name": "Tree Gnome Village",
+   "points": 2
   },
   {
    "id": 151,
-   "name": "Tribal Totem"
+   "name": "Tribal Totem",
+   "points": 1
   },
   {
    "id": 152,
-   "name": "Troll Romance"
+   "name": "Troll Romance",
+   "points": 2
   },
   {
    "id": 153,
-   "name": "Troll Stronghold"
+   "name": "Troll Stronghold",
+   "points": 1
   },
   {
    "id": 154,
-   "name": "Underground Pass"
+   "name": "Underground Pass",
+   "points": 5
   },
   {
    "id": 155,
-   "name": "Vampyre Slayer"
+   "name": "Vampyre Slayer",
+   "points": 3
   },
   {
    "id": 156,
-   "name": "Wanted!"
+   "name": "Wanted!",
+   "points": 1
   },
   {
    "id": 157,
-   "name": "Watchtower"
+   "name": "Watchtower",
+   "points": 4
   },
   {
    "id": 158,
-   "name": "Waterfall Quest"
+   "name": "Waterfall Quest",
+   "points": 1
   },
   {
    "id": 159,
-   "name": "What Lies Below"
+   "name": "What Lies Below",
+   "points": 1
   },
   {
    "id": 160,
-   "name": "Witch's House"
+   "name": "Witch's House",
+   "points": 4
   },
   {
    "id": 161,
-   "name": "Witch's Potion"
+   "name": "Witch's Potion",
+   "points": 1
   },
   {
    "id": 162,
-   "name": "X Marks the Spot"
+   "name": "X Marks the Spot",
+   "points": 1
   },
   {
    "id": 163,
-   "name": "Zogre Flesh Eaters"
+   "name": "Zogre Flesh Eaters",
+   "points": 1
   },
   {
    "id": 164,
-   "name": "The Frozen Door"
+   "name": "The Frozen Door",
+   "points": 0
   },
   {
    "id": 165,
-   "name": "Land of the Goblins"
+   "name": "Land of the Goblins",
+   "points": 2
   },
   {
    "id": 166,
-   "name": "Hopespear's Will"
+   "name": "Hopespear's Will",
+   "points": 0
   },
   {
    "id": 167,
-   "name": "Temple of the Eye"
+   "name": "Temple of the Eye",
+   "points": 1
   },
   {
    "id": 168,
-   "name": "Beneath Cursed Sands"
+   "name": "Beneath Cursed Sands",
+   "points": 2
   },
   {
    "id": 169,
-   "name": "Sleeping Giants"
+   "name": "Sleeping Giants",
+   "points": 1
   },
   {
    "id": 180,
-   "name": "The Garden of Death"
+   "name": "The Garden of Death",
+   "points": 1
   },
   {
    "id": 2306,
-   "name": "Into the Tombs"
+   "name": "Into the Tombs",
+   "points": 0
   },
   {
    "id": 2307,
-   "name": "Recipe for Disaster - Another Cook's Quest"
+   "name": "Recipe for Disaster - Another Cook's Quest",
+   "points": 1
   },
   {
    "id": 2308,
-   "name": "Recipe for Disaster - Mountain Dwarf"
+   "name": "Recipe for Disaster - Mountain Dwarf",
+   "points": 1
   },
   {
    "id": 2309,
-   "name": "Recipe for Disaster - Wartface & Bentnoze"
+   "name": "Recipe for Disaster - Wartface & Bentnoze",
+   "points": 1
   },
   {
    "id": 2310,
-   "name": "Recipe for Disaster - Pirate Pete"
+   "name": "Recipe for Disaster - Pirate Pete",
+   "points": 1
   },
   {
    "id": 2311,
-   "name": "Recipe for Disaster - Lumbridge Guide"
+   "name": "Recipe for Disaster - Lumbridge Guide",
+   "points": 1
   },
   {
    "id": 2312,
-   "name": "Recipe for Disaster - Evil Dave"
+   "name": "Recipe for Disaster - Evil Dave",
+   "points": 1
   },
   {
    "id": 2313,
-   "name": "Recipe for Disaster - Skrach Uglogwee"
+   "name": "Recipe for Disaster - Skrach Uglogwee",
+   "points": 1
   },
   {
    "id": 2314,
-   "name": "Recipe for Disaster - Sir Amik Varze"
+   "name": "Recipe for Disaster - Sir Amik Varze",
+   "points": 1
   },
   {
    "id": 2315,
-   "name": "Recipe for Disaster - King Awowogei"
+   "name": "Recipe for Disaster - King Awowogei",
+   "points": 1
   },
   {
    "id": 2316,
-   "name": "Recipe for Disaster - Culinaromancer"
+   "name": "Recipe for Disaster - Culinaromancer",
+   "points": 1
   },
   {
    "id": 2338,
-   "name": "Secrets of the North"
+   "name": "Secrets of the North",
+   "points": 2
   },
   {
    "id": 2343,
-   "name": "Desert Treasure II - The Fallen Empire"
+   "name": "Desert Treasure II - The Fallen Empire",
+   "points": 5
   },
   {
    "id": 3250,
-   "name": "His Faithful Servants"
+   "name": "His Faithful Servants",
+   "points": 0
   },
   {
    "id": 3425,
-   "name": "The Path of Glouphrie"
+   "name": "The Path of Glouphrie",
+   "points": 2
   },
   {
    "id": 3450,
-   "name": "Children of the Sun"
+   "name": "Children of the Sun",
+   "points": 1
   },
   {
    "id": 3451,
-   "name": "Barbarian Training"
+   "name": "Barbarian Training",
+   "points": 0
   },
   {
    "id": 3466,
-   "name": "Defender of Varrock"
+   "name": "Defender of Varrock",
+   "points": 2
   },
   {
    "id": 3467,
-   "name": "While Guthix Sleeps"
+   "name": "While Guthix Sleeps",
+   "points": 5
   },
   {
    "id": 3512,
-   "name": "Twilight's Promise"
+   "name": "Twilight's Promise",
+   "points": 1
   },
   {
    "id": 3513,
-   "name": "At First Light"
+   "name": "At First Light",
+   "points": 1
   },
   {
    "id": 3514,
-   "name": "Perilous Moons"
+   "name": "Perilous Moons",
+   "points": 2
   },
   {
    "id": 3515,
-   "name": "The Ribbiting Tale of a Lily Pad Labour Dispute"
+   "name": "The Ribbiting Tale of a Lily Pad Labour Dispute",
+   "points": 1
   },
   {
    "id": 3710,
-   "name": "The Heart of Darkness"
+   "name": "The Heart of Darkness",
+   "points": 2
   },
   {
    "id": 3711,
-   "name": "Death on the Isle"
+   "name": "Death on the Isle",
+   "points": 2
   },
   {
    "id": 3712,
-   "name": "Meat and Greet"
+   "name": "Meat and Greet",
+   "points": 1
   },
   {
    "id": 3713,
-   "name": "Ethically Acquired Antiquities"
+   "name": "Ethically Acquired Antiquities",
+   "points": 1
   },
   {
    "id": 3937,
-   "name": "The Curse of Arrav"
+   "name": "The Curse of Arrav",
+   "points": 2
   },
   {
    "id": 5189,
-   "name": "The Final Dawn"
+   "name": "The Final Dawn",
+   "points": 3
   },
   {
    "id": 5190,
-   "name": "Shadows of Custodia"
+   "name": "Shadows of Custodia",
+   "points": 2
   },
   {
    "id": 5191,
-   "name": "Scrambled!"
+   "name": "Scrambled!",
+   "points": 1
   },
   {
    "id": 5194,
-   "name": "Vale Totems"
+   "name": "Vale Totems",
+   "points": 0
   },
   {
    "id": 7103,
-   "name": "Pandemonium"
+   "name": "Pandemonium",
+   "points": 1
   },
   {
    "id": 7104,
-   "name": "Prying Times"
+   "name": "Prying Times",
+   "points": 1
   },
   {
    "id": 7105,
-   "name": "Current Affairs"
+   "name": "Current Affairs",
+   "points": 1
   },
   {
    "id": 7106,
-   "name": "Troubled Tortugans"
+   "name": "Troubled Tortugans",
+   "points": 1
   },
   {
    "id": 7107,
-   "name": "The Red Reef"
+   "name": "The Red Reef",
+   "points": 2
   },
   {
    "id": 7133,
-   "name": "Fallen From Grace"
+   "name": "Fallen From Grace",
+   "points": 2
   },
   {
    "id": 9643,
-   "name": "Learning the Ropes"
+   "name": "Learning the Ropes",
+   "points": 1
   },
   {
    "id": 9645,
-   "name": "The Ides of Milk"
+   "name": "The Ides of Milk",
+   "points": 1
   },
   {
    "id": 13708,
-   "name": "A New Leaf"
+   "name": "A New Leaf",
+   "points": 2
   },
   {
    "id": 13730,
-   "name": "Rag and Bone Man III"
+   "name": "Rag and Bone Man III",
+   "points": 3
   },
   {
    "id": 16414,
-   "name": "The Blood Moon Rises"
+   "name": "The Blood Moon Rises",
+   "points": 4
   },
   {
    "id": 16971,
-   "name": "A Ruff Situation"
+   "name": "A Ruff Situation",
+   "points": 1
   },
   {
    "id": 16972,
-   "name": "Crab Quest"
+   "name": "Crab Quest",
+   "points": 1
   },
   {
    "id": 17027,
-   "name": "The Fractured Archive"
+   "name": "The Fractured Archive",
+   "points": 0
   },
   {
    "id": 17229,
-   "name": "Daddy's Home"
+   "name": "Daddy's Home",
+   "points": 1
   },
   {
    "id": 17230,
-   "name": "Mudfoot's Big Adventure"
+   "name": "Mudfoot's Big Adventure",
+   "points": 1
   },
   {
    "id": 17231,
-   "name": "The Writing's on the Wall"
+   "name": "The Writing's on the Wall",
+   "points": 1
   },
   {
    "id": 17315,
-   "name": "A Shell of a Friend"
+   "name": "A Shell of a Friend",
+   "points": 2
   },
   {
    "id": 17316,
-   "name": "The Birds and the Wasps"
+   "name": "The Birds and the Wasps",
+   "points": 1
   },
   {
    "id": 17328,
-   "name": "The Graveyard"
+   "name": "The Graveyard",
+   "points": 3
   }
- ]
+ ],
+ "total_quest_points": 357
 }

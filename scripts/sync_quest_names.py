@@ -14,7 +14,10 @@ of the quest count (suggestion #272). A new id is a quest unless it is added to
 one of them: each new id is printed with a reminder to check the wiki's
 Category:Miniquests (a miniquest's page may carry a "(miniquest)" suffix).
 
-Dry-run by default; ``--write`` saves the file. Run it when a quest ships::
+Each quest's ``points`` (from ``scripts.sync_quest_points``) are kept by id.
+
+Dry-run by default; ``--write`` saves the file. Runs weekly from
+``droptracker-quest-reference.timer``, before ``sync_quest_points``::
 
     ./venv/bin/python -m scripts.sync_quest_names
     ./venv/bin/python -m scripts.sync_quest_names --write
@@ -87,11 +90,21 @@ def main() -> int:
     if not args.write:
         print("Dry run. --write saves data/quests.json.")
         return 0
-    with open(OUT_PATH, "w", encoding="utf-8") as fh:
-        json.dump({"source": "RuneLite net.runelite.api.Quest", "retired": retired,
-                   "miniquests": miniquests, "subquests": subquests,
-                   "quests": quests}, fh, indent=1, ensure_ascii=False)
+    # Quest points belong to scripts.sync_quest_points; carry them over by id
+    # so a name sync never erases them. A new id has none until that runs.
+    points = {int(q["id"]): q["points"] for q in current.get("quests", []) if "points" in q}
+    for quest in quests:
+        if quest["id"] in points:
+            quest["points"] = points[quest["id"]]
+    out = {"source": "RuneLite net.runelite.api.Quest", "retired": retired,
+           "miniquests": miniquests, "subquests": subquests, "quests": quests}
+    if "total_quest_points" in current:
+        out["total_quest_points"] = current["total_quest_points"]
+    tmp = OUT_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, indent=1, ensure_ascii=False)
         fh.write("\n")
+    os.replace(tmp, OUT_PATH)
     print(f"Wrote {OUT_PATH}")
     return 0
 

@@ -374,6 +374,10 @@ def _apply_snapshot(player_name, acc_hash, snapshot):
         db_session.close()
 
 
+#: Far above the game's total (357 in 2026-12); a bound against a bad client.
+MAX_QUEST_POINTS = 1000
+
+
 def _upsert_state(db_session, player_id, snapshot, skills, kill_counts=None):
     row = db_session.query(PlayerState).filter(PlayerState.player_id == player_id).first()
     if row is None:
@@ -395,6 +399,15 @@ def _upsert_state(db_session, player_id, snapshot, skills, kill_counts=None):
     if isinstance(clog_slots, int) and isinstance(clog_total, int) and clog_total > 0:
         row.clog_slots = clog_slots
         row.clog_slots_total = clog_total
+
+    # The game's own quest-point count (ticket #574). Older clients send
+    # nothing, and a zero means the varp was unread (every account has the
+    # Tutorial Island point), so only a plausible positive value is kept.
+    quest_points = snapshot.get("quest_points")
+    if (isinstance(quest_points, int) and not isinstance(quest_points, bool)
+            and 0 < quest_points <= MAX_QUEST_POINTS):
+        row.quest_points = quest_points
+        row.quest_points_at = datetime.now()
 
     manifest_version = snapshot.get("manifest_version")
     if isinstance(manifest_version, str):
