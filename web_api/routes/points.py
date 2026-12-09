@@ -99,6 +99,12 @@ BEHAVIOR_BOOL_KEYS = (
     "stacks_award_points",
     "point_sharing",
     "points_require_group_only",
+    # Sub-option of points_require_group_only: solo drops earn nothing either.
+    # Mirrors data/submissions/point_awards.GROUP_CONTENT_ONLY_KEY.
+    "points_group_content_only",
+    # Opt-in: clan chat broadcast records earn points. Mirrors
+    # data/submissions/point_awards.CLAN_CHAT_POINTS_KEY.
+    "points_from_clan_chat",
     "points_leaderboard_public",
     # Display-only: sums a Discord user's in-group RSNs into one standing. The
     # ledger stays per-player, so flipping it re-draws boards and never rewrites
@@ -118,6 +124,8 @@ BEHAVIOR_DEFAULTS = {
     "point_sharing": False,
     "point_sharing_method": "equal_split",
     "points_require_group_only": False,
+    "points_group_content_only": False,
+    "points_from_clan_chat": False,
     "points_leaderboard_public": True,
     "points_combine_accounts": False,
     "points_ephemeral_messages": False,

@@ -25,9 +25,11 @@ row is deliberately second-class next to a plugin submission:
   double-count race (broadcast relays beat the subject's own submission by
   seconds routinely; both directions are covered by deciding late).
 - Rows are written ``authed=False``, ``source='clan_chat'`` — the single
-  filter handle every surface can use. Events v2, group/global points and
-  split credits are never fed from here (this processor simply never calls
-  those hooks). Groups the subject belongs to that did NOT opt in get durable
+  filter handle every surface can use. Events v2, global points and split
+  credits are never fed from here (this processor simply never calls those
+  hooks). Clan points are opt-in per group (``points_from_clan_chat``, off by
+  default; :func:`_award_chat_points`) and always the subject's alone — a
+  chat line carries no party roster. Groups the subject belongs to that did NOT opt in get durable
   ``drop_group_moderation`` exclusions, exactly like manual-policy withholds,
   so board rebuilds keep chat drops off their boards too.
 
@@ -1328,6 +1330,80 @@ async def _record_for_subject(
     return SubmissionResponse(True, f"Broadcast kind '{parsed.kind}' is not tracked")
 
 
+_NO_POINTS = {
+    "receiver_points_awarded": 0,
+    "receiver_current_points": 0,
+    "total_points_awarded": 0,
+    "awarded_members": [],
+}
+
+
+def _points_fields(result) -> dict:
+    """The ``group_points_*`` notification fields, as the plugin processors
+    fill them from a ``check_and_award_points`` result."""
+    result = result or _NO_POINTS
+    members = result.get("awarded_members", []) or []
+    return {
+        "group_points_awarded": int(result.get("receiver_points_awarded", 0) or 0),
+        "group_points_receiver_total": int(result.get("receiver_current_points", 0) or 0),
+        "group_points_member_count": len(members),
+        "group_points_members_awarded": members,
+    }
+
+
+async def _award_chat_points(session, reason, group_ids, subject, value, *,
+                             entry_id=None, guid=None, stamp=None, item_id=None,
+                             npc_id=None, quantity=None, plan_pet=None) -> dict:
+    """Clan points for a chat record, in the groups that opted in.
+
+    Off unless the group set ``points_from_clan_chat`` (and runs points at
+    all). A chat line carries no party roster, so the award is the subject's
+    alone: no split, and ``points_group_content_only`` treats a chat drop as
+    solo content. Errors never fail the record; ``check_and_award_points``
+    already isolates its writes in a SAVEPOINT.
+
+    ``plan_pet`` = ``(pet_name, pet_item_id)`` applies the pet once-per-group
+    and duplicate rules (pet_points.plan_live_pet), as pet_processor does.
+    Returns ``{group_id: result}`` for groups that ran the award pass.
+    """
+    from .common import check_group_point_system_active
+    from .point_awards import CLAN_CHAT_POINTS_KEY, check_and_award_points, group_flag_enabled
+
+    out = {}
+    for gid in sorted(set(group_ids or ())):
+        try:
+            if not group_flag_enabled(gid, CLAN_CHAT_POINTS_KEY, session):
+                continue
+            if not check_group_point_system_active(gid, session):
+                continue
+            extra = {}
+            if plan_pet is not None:
+                from .pet_points import DUPLICATE_ENTRY_TYPE, DUPLICATE_REASON, plan_live_pet
+
+                plan = plan_live_pet(session, gid, subject.player_id, plan_pet[0], plan_pet[1])
+                if not plan.award:
+                    continue
+                if plan.duplicate:
+                    extra = {
+                        "ledger_reason": DUPLICATE_REASON,
+                        "entry_type": DUPLICATE_ENTRY_TYPE,
+                        "fixed_award": plan.duplicate_award,
+                    }
+            out[gid] = await check_and_award_points(
+                reason, gid, subject.player_id, value,
+                players_included=None, item_id=item_id, npc_id=npc_id,
+                quantity=quantity, entry_id=entry_id, submission_guid=guid,
+                submission_timestamp=int(stamp.timestamp()) if stamp else None,
+                external_session=session, **extra,
+            )
+            if int(out[gid].get("total_points_awarded", 0) or 0) > 0:
+                _stat(f"points_{reason}")
+        except Exception as e:
+            reraise_if_session_broken(e)
+            print(f"[ClanBroadcast] {reason} points failed for group {gid}: {e}")
+    return out
+
+
 def _process_chat_delve(session, use_external_session, parsed, subject, stamp):
     """Raise the subject's deepest Doom delve (the Hall of Fame board) through
     the plugin path's own atomic GREATEST upsert. No notification: deepest
@@ -1479,8 +1555,15 @@ async def _process_chat_drop(
     except Exception as e:
         print(f"[ClanBroadcast] Redis update failed for drop {drop.drop_id}: {e}")
 
+    # Clan points only where the group opted in (points_from_clan_chat);
+    # never events or splits — deliberate (see module docstring).
+    points = await _award_chat_points(
+        session, "drop", qualifying, subject, total_value,
+        entry_id=drop.drop_id, guid=cc_guid, stamp=stamp, item_id=item.item_id,
+        npc_id=npc_id, quantity=parsed.quantity,
+    )
+
     # Notifications for qualifying groups, mirroring drop_processor's gates.
-    # No points, no events, no splits — deliberate (see module docstring).
     from utils import group_config as gc
 
     group_config_values = gc.get_bulk(
@@ -1506,12 +1589,9 @@ async def _process_chat_drop(
             "image_url": None,
             "video_key": None,
             "attachment_type": None,
-            "points_awarded": 0,
-            "has_awarded_points": False,
-            "group_points_awarded": 0,
-            "group_points_receiver_total": 0,
-            "group_points_member_count": 0,
-            "group_points_members_awarded": [],
+            **_points_fields(points.get(gid)),
+            "points_awarded": _points_fields(points.get(gid))["group_points_awarded"],
+            "has_awarded_points": int((points.get(gid) or {}).get("total_points_awarded", 0) or 0) > 0,
             "world_type": "main",
             "plugin_version": broadcast_data.get("p_v"),
             "via_clan_broadcast": True,
@@ -1541,8 +1621,9 @@ async def _process_chat_pb(
     CREATE a bracket row or IMPROVE it — a stored faster time is never
     overwritten. Bracket comes from the broadcast itself for raids
     ("(Team Size: N)"); everything else is Solo, the same default the plugin
-    path applies. Unknown activities skip rather than minting NPCs. No group
-    points, no DMs — chat rows stay second-class (module docstring).
+    path applies. Unknown activities skip rather than minting NPCs. Clan
+    points only where the group opted in; no DMs — chat rows stay
+    second-class (module docstring).
     """
     if not await ensure_can_create(session, cc_guid, "pb"):
         _stat("duplicate_guid")
@@ -1621,6 +1702,10 @@ async def _process_chat_pb(
     else:
         session.commit()
     _stat("pbs_recorded")
+    points = await _award_chat_points(
+        session, "pb", subject_group_ids, subject, 1,
+        entry_id=getattr(row, "id", None), guid=cc_guid, stamp=stamp,
+    )
 
     # Near-real-time HOF refresh + top-25 ticker, mirroring pb_processor.
     try:
@@ -1686,10 +1771,7 @@ async def _process_chat_pb(
             "kill_time_ms": time_ms,
             "image_url": "",
             "video_key": None,
-            "group_points_awarded": 0,
-            "group_points_receiver_total": 0,
-            "group_points_member_count": 0,
-            "group_points_members_awarded": [],
+            **_points_fields(points.get(gid)),
             "speed_tier": speed_tier,
             "world_type": "main",
             "plugin_version": None,
@@ -1813,6 +1895,15 @@ async def _process_chat_pet(
 
     # The broadcast line itself says whether it is a duplicate.
     pet_is_duplicate = is_duplicate(is_new_pet, bool(parsed.extra.get("duplicate")))
+    points = {}
+    if pet_item_id:
+        # Once-per-group + duplicate rules decide (plan_live_pet), exactly as
+        # pet_processor; an unresolvable pet name earns nothing.
+        points = await _award_chat_points(
+            session, "pet", subject_group_ids, subject, 1,
+            entry_id=pet_item_id, guid=cc_guid, stamp=stamp, item_id=pet_item_id,
+            plan_pet=(parsed.item_name, pet_item_id),
+        )
     enabled = _notify_enabled_groups(session, subject_group_ids, "notify_pets")
     already_told = _groups_told_unnamed_pet(session, subject.player_id, stamp)
     notified = 0
@@ -1845,10 +1936,7 @@ async def _process_chat_pet(
             "npc_id": None,
             "is_new_pet": is_new_pet,
             "is_duplicate": pet_is_duplicate,
-            "group_points_awarded": 0,
-            "group_points_receiver_total": 0,
-            "group_points_member_count": 0,
-            "group_points_members_awarded": [],
+            **_points_fields(points.get(gid)),
             "world_type": "main",
             "plugin_version": None,
             "via_clan_broadcast": True,
@@ -1862,7 +1950,10 @@ async def _process_chat_pet(
 
 
 async def _record_chat_clog(session, use_external_session, parsed, subject, item, cc_guid, stamp):
-    """Write the broadcast's collection-log slot unless the subject has it."""
+    """Write the broadcast's collection-log slot unless the subject has it.
+
+    Returns the new row, or ``None`` when nothing was written (replay, slot
+    already owned, no source row)."""
     from db.models import CollectionLogEntry
 
     if not await ensure_can_create(session, cc_guid, "clog"):
@@ -1886,28 +1977,31 @@ async def _record_chat_clog(session, use_external_session, parsed, subject, item
         npc_id = await _ensure_sentinel_npc_id(session)
         if npc_id is None:
             return
+    entry = CollectionLogEntry(
+        player_id=subject.player_id,
+        item_id=item.item_id,
+        npc_id=npc_id,
+        reported_slots=parsed.extra.get("log_slots"),
+        unique_id=cc_guid,
+        used_api=False,
+        date_added=stamp,
+        date_updated=stamp,
+    )
     try:
         # SAVEPOINT like the pet path: a GUID replay discards only this row.
         with session.begin_nested():
-            session.add(CollectionLogEntry(
-                player_id=subject.player_id,
-                item_id=item.item_id,
-                npc_id=npc_id,
-                reported_slots=parsed.extra.get("log_slots"),
-                unique_id=cc_guid,
-                used_api=False,
-                date_added=stamp,
-                date_updated=stamp,
-            ))
+            session.add(entry)
             session.flush()
         if use_external_session:
             session.flush()
         else:
             session.commit()
         _stat("clogs_recorded")
+        return entry
     except Exception as e:
         reraise_if_session_broken(e)
         debug_print(f"[ClanBroadcast] Clog row create failed (likely replay): {e}")
+    return None
 
 
 async def _process_chat_clog(
@@ -1932,8 +2026,19 @@ async def _process_chat_clog(
         pass
 
     item = await ensure_item_by_name(session, parsed.item_name)
+    points = {}
     if item is not None:
-        await _record_chat_clog(session, use_external_session, parsed, subject, item, cc_guid, stamp)
+        entry = await _record_chat_clog(
+            session, use_external_session, parsed, subject, item, cc_guid, stamp,
+        )
+        if entry is not None:
+            # Only a newly written slot pays, so a slot the subject already
+            # owned (or a replay) can never earn twice.
+            points = await _award_chat_points(
+                session, "clog", subject_group_ids, subject, 1,
+                entry_id=getattr(entry, "log_id", None), guid=cc_guid, stamp=stamp,
+                item_id=item.item_id, npc_id=entry.npc_id,
+            )
     # The line never names a source, so {npc_name} used to render as "None"
     # (ticket #476). Use the item's only real source when it has one, like
     # the drop path does, else say where it came from.
@@ -1975,10 +2080,7 @@ async def _process_chat_clog(
             "log_total": parsed.extra.get("log_total"),
             "completed_collection": completed_collection,
             "collection_name": completed_collection,
-            "group_points_awarded": 0,
-            "group_points_receiver_total": 0,
-            "group_points_member_count": 0,
-            "group_points_members_awarded": [],
+            **_points_fields(points.get(gid)),
             "world_type": "main",
             "plugin_version": None,
             "via_clan_broadcast": True,

@@ -764,6 +764,21 @@ async def _check_and_award_points(
     # solo drop look like an unaccompanied group kill.
     require_group_only = await check_points_require_group_only_mode(group_id, external_session)
     point_log(f"require_group_only={require_group_only}")
+    # Stricter sub-option of require_group_only: solo content earns nothing
+    # either, so a drop pays only when at least one other member of this
+    # group was there AND the source is shared content (force_no_split
+    # sources — pickpockets, slayer, a no_split rule — are solo by
+    # definition). Drops only: they are the one reason that carries a party
+    # roster, so "solo" has no meaning for PBs, clogs, CAs or pets.
+    if require_group_only and reason == "drop" and group_flag_enabled(
+        group_id, GROUP_CONTENT_ONLY_KEY, external_session
+    ):
+        if force_no_split or not in_group_participants:
+            point_log(
+                f"group_content_only blocked solo content for reason={reason} "
+                f"force_no_split={force_no_split} in_group={len(in_group_participants)}"
+            )
+            return result
     if require_group_only and included_player_names and not force_no_split and not in_group_participants:
         point_log(
             f"require_group_only blocked all points for reason={reason}"
@@ -1118,6 +1133,36 @@ async def get_group_submission_point_limits(group_id, external_session=None):
     min_submission_pts = _read_or_create("min_submission_pts", "0")
     max_submission_pts = _read_or_create("max_submission_pts", "0")
     return min_submission_pts, max_submission_pts
+
+
+#: Sub-option of ``points_require_group_only``: also deny solo drops, so only
+#: group content done with another member of the group pays. Written "1"/"0"
+#: by web_api/routes/points.py (BEHAVIOR_BOOL_KEYS); absent = off.
+GROUP_CONTENT_ONLY_KEY = "points_group_content_only"
+#: Opt-in (absent = off): records made from relayed clan chat broadcasts
+#: (data/submissions/clan_broadcast.py, source='clan_chat') earn clan points.
+CLAN_CHAT_POINTS_KEY = "points_from_clan_chat"
+
+
+def group_flag_enabled(group_id, key, external_session=None) -> bool:
+    """A points behavior toggle, read fresh: strictly "1" is on, the way the
+    settings route reads it back. Absent or unreadable is off; no row is
+    created for an absent key."""
+    from data.submissions.common import select_session_and_flag
+    try:
+        session, _use_ext = select_session_and_flag(external_session)
+        row = (
+            session.query(GroupConfiguration)
+            .filter(
+                GroupConfiguration.group_id == group_id,
+                GroupConfiguration.config_key == key,
+            )
+            .first()
+        )
+    except Exception as e:
+        print(f"[PointAwards] {key} unreadable for group {group_id}: {e}")
+        return False
+    return row is not None and str(row.config_value or "").strip() == "1"
 
 
 async def check_points_require_group_only_mode(group_id, external_session=None):
