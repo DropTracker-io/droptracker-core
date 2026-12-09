@@ -34,6 +34,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     SmallInteger,
     String,
@@ -227,7 +228,12 @@ class PlayerStatSnapshot(Base):
     """
 
     __tablename__ = "player_stat_snapshots"
-    __table_args__ = ({"extend_existing": True},)
+    # taken_at index (web175a): retention reads by time alone, and the
+    # primary key leads with player_id.
+    __table_args__ = (
+        Index("ix_player_stat_snapshots_taken_at", "taken_at"),
+        {"extend_existing": True},
+    )
 
     player_id = Column(Integer, primary_key=True, autoincrement=False)
     taken_at = Column(DateTime, primary_key=True)
