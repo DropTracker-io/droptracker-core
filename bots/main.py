@@ -1805,15 +1805,19 @@ async def notification_force():
 
 @Task.create(IntervalTrigger(seconds=60))
 async def heartbeat_check():
-    """Check if the bot is still connected and reconnect if needed"""
+    """Log a not-ready gateway and keep the notification loop alive.
+
+    Never calls ``bot.astart()``: the library reconnects its own shard (an
+    invalidated session re-identifies, and ``is_ready`` is False until READY
+    lands), and ``run_bot()`` re-runs ``astart()`` once a previous one has
+    actually returned. A second ``astart()`` on the live Client opened a second
+    gateway connection, so every Discord event was dispatched twice (clan chat
+    bridge lines reached the game twice, bug #280, 2026-12-09 20:50) and the
+    Client's default listeners were re-added (ticket t207)."""
     global bot
-    
+
     if not bot.is_ready:
-        app_logger.log(log_type="warning", data="Bot is not ready, attempting to reconnect", app_name="main", description="heartbeat_check")
-        try:
-            await bot.astart(bot_token)
-        except Exception as e:
-            app_logger.log(log_type="error", data=f"Failed to reconnect bot: {e}", app_name="main", description="heartbeat_check")
+        app_logger.log(log_type="warning", data="Bot is not ready; waiting for the gateway to reconnect", app_name="main", description="heartbeat_check")
     # Ensure notification service loop is alive
     global notification_service
     if notification_service is not None and hasattr(notification_service, "is_running"):
