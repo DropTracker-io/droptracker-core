@@ -736,3 +736,43 @@ class TestBonusInGameDelivery:
     def test_switching_bonus_awards_off_silences_the_game_too(self, monkeypatch):
         off = json.dumps({"toggles": {"event_competition_bonus": False}})
         assert self._run(monkeypatch, message_config=off) == []
+
+
+# ── event-wide announcements in game follow the event's switch (bug #266) ──
+
+class TestEventBroadcastInGameSwitch:
+    """A bingo with "Lead changes" switched off still popped LEAD CHANGE up in
+    every participant's game (event 237). Event-wide announcements now follow
+    the organiser's switch in game too; team-scoped news does not."""
+
+    def _run(self, monkeypatch, ntype, message_config):
+        _en_path = os.path.join(_ROOT, "services", "event_notifications.py")
+        _en_spec = importlib.util.spec_from_file_location("_en_for_bc_ut", _en_path)
+        en = importlib.util.module_from_spec(_en_spec)
+        _en_spec.loader.exec_module(en)
+        monkeypatch.setitem(sys.modules, "services.event_notifications", en)
+        calls = []
+        fake_pn = SimpleNamespace(
+            fan_out_event_notification=lambda s, t, ev, data, only_player_ids=None:
+                calls.append(t) or 1,
+        )
+        monkeypatch.setitem(sys.modules, "services.plugin_notifications", fake_pn)
+        event = {"id": 237, "name": "Bingo", "message_config": message_config}
+        # player_id None: returns right after the fan-out, before any DB write.
+        engine._enqueue_notification(None, ntype, event, None, {"team_id": 1})
+        return calls
+
+    def test_lead_change_switched_off_stays_out_of_the_game(self, monkeypatch):
+        off = json.dumps({"toggles": {"event_lead_change": False}})
+        assert self._run(monkeypatch, "event_lead_change", off) == []
+
+    def test_lead_change_on_by_default_still_reaches_the_game(self, monkeypatch):
+        assert self._run(monkeypatch, "event_lead_change", None) == ["event_lead_change"]
+
+    def test_event_start_follows_its_switch(self, monkeypatch):
+        off = json.dumps({"toggles": {"event_started": False}})
+        assert self._run(monkeypatch, "event_started", off) == []
+
+    def test_team_completions_stay_a_player_preference(self, monkeypatch):
+        off = json.dumps({"toggles": {"event_completion": False}})
+        assert self._run(monkeypatch, "event_completion", off) == ["event_completion"]

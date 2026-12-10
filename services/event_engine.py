@@ -3697,6 +3697,39 @@ def _publish(event_id: int, data: dict) -> None:
         pass
 
 
+#: Event-wide announcements (plugin_notifications.AUDIENCE_EVENT: every
+#: participant hears them) that follow the organiser's switch in game as well as
+#: on Discord. With the switch off, a bingo still popped "LEAD CHANGE" up for
+#: every player in the clan (bug #266, event 237). Team-scoped news (your own
+#: team's completions, lines) stays a per-player preference. Duplicated, not
+#: imported: unit tests load this file with services stubbed.
+IN_GAME_FOLLOWS_EVENT_SWITCH = frozenset({
+    "event_lead_change",
+    "event_started",
+    "event_ended",
+    "event_window_opened",
+    "event_window_closed",
+})
+
+
+def _event_broadcast_in_game_wanted(event: dict, notification_type: str) -> bool:
+    """Whether an event-wide announcement may go out in game: the event's
+    switch for that message, the one that also mutes its Discord post."""
+    if notification_type not in IN_GAME_FOLLOWS_EVENT_SWITCH:
+        return True
+    try:
+        from services.event_notifications import (effective_message_config,
+                                                  should_send_event_message)
+    except ImportError:  # unit-test stubs
+        return True
+    try:
+        return should_send_event_message(
+            effective_message_config((event or {}).get("message_config")),
+            notification_type)
+    except Exception:
+        return True
+
+
 def _enqueue_notification(session, notification_type: str, event: dict,
                           player_id: int, data: dict) -> None:
     """Insert a notification_queue row (create_notification pattern —
@@ -3704,12 +3737,15 @@ def _enqueue_notification(session, notification_type: str, event: dict,
     # In-game plugin inbox fan-out (docs/EVENT_PLUGIN_NOTIFICATIONS_PLAN.md):
     # deliberately ahead of both the player_id guard (event-wide types carry a
     # representative player; the in-game audience is resolved from rosters)
-    # and the Discord mute gate below — a player's in-game notifications are
-    # independent of the event's Discord verbosity config. Best-effort.
+    # and the Discord mute gate below — a player's team-scoped in-game
+    # notifications are independent of the event's Discord verbosity config.
+    # Event-wide announcements are the exception: they follow the organiser's
+    # switch (IN_GAME_FOLLOWS_EVENT_SWITCH, bug #266). Best-effort.
     # event_task_progress is excluded: its Discord enqueue is itself gated on
     # message_config, so _maybe_enqueue_progress fans it out directly on every
     # increment instead.
-    if notification_type != "event_task_progress":
+    if (notification_type != "event_task_progress"
+            and _event_broadcast_in_game_wanted(event, notification_type)):
         try:
             from services.plugin_notifications import fan_out_event_notification
             fan_out_event_notification(session, notification_type, event, data)
