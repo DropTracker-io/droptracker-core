@@ -2,6 +2,7 @@ from .base import Base, session, xenforo_engine, XenforoSession, Session, db_ses
 from .associations import user_group_association
 from .user import User
 from .npc import NpcList
+from .loot_rush import EventLootRush, EventLootRushDrop, EventLootRushCredit
 from .item import ItemList
 from .item_value_override import ItemValueOverride
 from .plugin_manifest import PluginManifestSection
@@ -522,6 +523,9 @@ __all__ = [
     "EventType",
     "EventTypeTestGroup",
     "EventCompetition",
+    "EventLootRush",
+    "EventLootRushDrop",
+    "EventLootRushCredit",
     "EventPointConfig",
     "EventPointAward",
     "EVENT_POINT_AWARD_MODES",
