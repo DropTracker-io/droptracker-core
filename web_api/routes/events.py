@@ -3971,18 +3971,84 @@ async def get_loot_rush_standings(event_id: int):
     return private_no_store(jsonify(payload))
 
 
+def _loot_rush_config_payload(s, event_id, config):
+    """Rules plus the selected bosses' names (the editor groups variant IDs
+    under one name)."""
+    names = {}
+    ids = ((config or {}).get("sources") or {}).get("npc_ids") or []
+    if ids:
+        from db.models import NpcList
+
+        for npc_id, name in (s.query(NpcList.npc_id, NpcList.npc_name)
+                             .filter(NpcList.npc_id.in_(ids)).all()):
+            names[str(npc_id)] = name
+    return {"event_id": event_id, "config": config, "npc_names": names}
+
+
+def _load_loot_rush_admin(s, user_id, event_id):
+    ev = _load_event_or_404(s, event_id)
+    if (getattr(ev, "kind", None) or "standard") != "loot_rush":
+        abort_problem(404, "Not found", "This event is not a Loot Rush.")
+    _assert_event_admin(s, user_id, ev)
+    return ev
+
+
+@events_bp.get("/events/<int:event_id>/loot-rush/config")
+async def get_loot_rush_config(event_id: int):
+    """The event's Loot Rush rules (null until saved). Event admins."""
+    actor = current_user_id()
+
+    def _load():
+        from db.models import EventLootRush
+
+        with db_session() as s:
+            _load_loot_rush_admin(s, actor, event_id)
+            row = s.get(EventLootRush, event_id)
+            return _loot_rush_config_payload(s, event_id, row.config if row else None)
+
+    return private_no_store(jsonify(await asyncio.to_thread(_load)))
+
+
+@events_bp.put("/events/<int:event_id>/loot-rush/config")
+async def put_loot_rush_config(event_id: int):
+    """Save a draft's Loot Rush rules. Event admins; drafts only."""
+    actor = current_user_id()
+    body = await request.get_json(silent=True)
+
+    def _save():
+        from services.loot_rush_setup import save_draft
+
+        with db_session() as s:
+            ev = _load_loot_rush_admin(s, actor, event_id)
+            try:
+                save_draft(s, actor_id=actor, group_id=ev.group_id or 0, event_id=event_id,
+                           config=body)
+            except PermissionError:
+                abort_problem(404, "Not found", "Event unavailable.")
+            except ValueError as exc:
+                abort_problem(422, "Invalid Loot Rush rules", str(exc))
+            from db.models import EventLootRush
+
+            payload = _loot_rush_config_payload(s, event_id, s.get(EventLootRush, event_id).config)
+            s.commit()
+            return payload
+
+    return private_no_store(jsonify(await asyncio.to_thread(_save)))
+
+
 @events_bp.get("/events/<int:event_id>/loot-rush/review")
 async def get_loot_rush_reviews(event_id: int):
+    """Drops waiting on a decision (clan moderation or confirmation policy).
+    Event admins, like the completion review queue."""
     actor = current_user_id()
 
     def _load():
         from services.loot_rush_runtime import review_queue
 
         with db_session() as s:
+            ev = _load_loot_rush_admin(s, actor, event_id)
             try:
-                return review_queue(s, _load_event_or_404(s, event_id), actor)
-            except PermissionError:
-                abort_problem(403, "Forbidden", "Site staff only.")
+                return review_queue(s, ev)
             except ValueError as exc:
                 abort_problem(409, "Unavailable", str(exc))
 
@@ -3998,10 +4064,9 @@ async def review_loot_rush_drop(event_id: int):
         from services.loot_rush_runtime import review
 
         with db_session() as s:
+            ev = _load_loot_rush_admin(s, actor, event_id)
             try:
-                payload = review(s, _load_event_or_404(s, event_id), actor, body, datetime.now())
-            except PermissionError:
-                abort_problem(403, "Forbidden", "Site staff only.")
+                payload = review(s, ev, actor, body, datetime.now())
             except ValueError as exc:
                 abort_problem(409, "Review failed", str(exc))
             s.commit()
@@ -4844,6 +4909,9 @@ async def create_event():
     ping_config = _parse_ping_config(body.get("pings"))
     if mode == "clan_vs_clan" and kind in COMPETITION_EVENT_KINDS:
         abort_problem(*_COMPETITION_CLAN_LOCK)
+    if kind == "loot_rush" and (mode != "standard" or group_id is None):
+        abort_problem(422, "Loot Rush runs inside one clan",
+                      "A Loot Rush is a single-clan event: create it from your clan.")
     if formation_mode == "solo":
         from services.event_signup import solo_blocked_reason
 
@@ -5271,6 +5339,11 @@ async def update_event(event_id: int):
                     if (new_kind in COMPETITION_EVENT_KINDS
                             and (getattr(ev, "mode", None) or "standard") == "clan_vs_clan"):
                         abort_problem(*_COMPETITION_CLAN_LOCK)
+                    if new_kind == "loot_rush" and (
+                            (getattr(ev, "mode", None) or "standard") != "standard"
+                            or ev.group_id is None):
+                        abort_problem(422, "Loot Rush runs inside one clan",
+                                      "A Loot Rush is a single-clan event.")
                     prev_kind = getattr(ev, "kind", None) or "standard"
                     ev.kind = new_kind
                     # SOTW/BOTW scaffold follows the kind: build it on the way

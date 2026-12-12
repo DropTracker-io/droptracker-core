@@ -150,7 +150,7 @@ EVENT_MODES = ("standard", "clan_vs_clan")
 # allowlist) — see services/event_types.py. Existing events of a disabled
 # kind keep running; the gate binds at creation only.
 EVENT_KINDS = ("standard", "bingo", "board_game", "loot_sweep", "sotw", "botw",
-               "conquest")
+               "conquest", "loot_rush")
 
 # The kinds implemented by services/competition.py (one hidden "competition"
 # task, individual standings, optional WOM linkage). Kept here so the model

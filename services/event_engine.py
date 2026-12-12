@@ -2478,6 +2478,21 @@ def load_matcher_state(session, now: Optional[datetime] = None) -> MatcherState:
     event_ids = [e.id for e in events]
     state.events = {e.id: _event_to_dict(e) for e in events}
 
+    # Loot Rush: the selected sources (None = every source), so intake only
+    # notes drops that can count. An event without saved rules notes nothing.
+    rush_ids = [e.id for e in events if getattr(e, "kind", None) == "loot_rush"]
+    if rush_ids:
+        from db.models import EventLootRush
+
+        for event_id in rush_ids:
+            state.events[event_id]["loot_rush_npcs"] = frozenset()
+        for event_id, config in (session.query(EventLootRush.event_id, EventLootRush.config)
+                                 .filter(EventLootRush.event_id.in_(rush_ids)).all()):
+            sources = (config or {}).get("sources") or {"mode": "all"}
+            state.events[event_id]["loot_rush_npcs"] = (
+                None if sources.get("mode") == "all"
+                else frozenset(sources.get("npc_ids") or ()))
+
     # Recurring schedules (web82a): attach each scheduled event's compiled
     # scoring windows. Windows are static data (rule edits rewrite the rows
     # and bump the matcher), so the per-envelope gate needs no Redis — plain
@@ -6427,12 +6442,15 @@ def handle_envelope(session, redis_conn, state: MatcherState, envelope: dict,
         if not accepts_submission_source(event, envelope):
             continue
 
+        # Loot Rush has no tasks: note the drop in the event's ledger (one
+        # duplicate-safe insert, no event lock); the lifecycle sweep scores it.
         if event.get("kind") == "loot_rush":
             data = envelope.get("data") or {}
-            if envelope.get("kind") == "drop" and data.get("split_expected") is False:
-                from services.loot_rush_runtime import record_solo
+            npcs = event.get("loot_rush_npcs", frozenset())
+            if envelope.get("kind") == "drop" and (npcs is None or data.get("npc_id") in npcs):
+                from services.loot_rush_runtime import note_drop
 
-                record_solo(session, event_id, player_id, data.get("source_id"))
+                note_drop(session, event_id, data.get("source_id"), submitted_at)
             continue
 
         # Bingo EHB: record the kill as effort regardless of whether anything

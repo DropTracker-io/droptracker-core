@@ -1,14 +1,15 @@
-"""Internal draft configuration for Loot Rush. No public creation or activation yet.
+"""Draft configuration for Loot Rush events.
 
-The caller supplies authenticated identity and owns the transaction. As in other
-event services, run this synchronous SQLAlchemy work on the DB worker.
+The caller authenticates and authorizes the actor (event admin of the draft's
+group) and owns the transaction. As in other event services, run this
+synchronous SQLAlchemy work on the DB worker.
 """
 
 from __future__ import annotations
 
 from sqlalchemy import select
 
-from db.models import Event, EventLootRush, NpcList, User
+from db.models import Event, EventLootRush, NpcList
 from services.loot_rush import Rules
 from services.split_credits import group_has_split_tracking
 
@@ -55,11 +56,12 @@ def _sources(session, sources):
 
 def save_draft(session, *, actor_id: int, group_id: int, event_id: int, config: dict) -> Rules:
     """Validate and upsert one versioned configuration, without committing."""
-    if any(type(i) is not int or i <= 0 for i in (actor_id, group_id, event_id)):
-        raise ValueError("invalid actor, group or event")
-    staff = session.scalar(select(User.is_superadmin).where(User.user_id == actor_id))
-    if not staff:
-        raise PermissionError("Loot Rush setup requires site staff")
+    # User IDs run through 0 and below (user 0 is a real account), so the
+    # actor only has to be an integer. Authorization is the caller's.
+    if type(actor_id) is not int:
+        raise ValueError("invalid actor")
+    if any(type(i) is not int or i <= 0 for i in (group_id, event_id)):
+        raise ValueError("invalid group or event")
 
     # Lock the parent even on first insert. Read live state instead of a cached ORM object.
     event = session.execute(
@@ -85,8 +87,6 @@ def save_draft(session, *, actor_id: int, group_id: int, event_id: int, config: 
         or event.ended_at is not None
     ):
         raise ValueError("expected an unstarted single-clan Loot Rush draft")
-    if event.starts_at is None or event.ends_at is None:
-        raise ValueError("both start and end are required")
 
     required = {"version", "ranking", "credit", "sources"}
     if (
@@ -98,10 +98,13 @@ def save_draft(session, *, actor_id: int, group_id: int, event_id: int, config: 
     ):
         raise ValueError("invalid version 1 Loot Rush configuration")
     # Invert web_api.routes.events._dt, which uses datetime.fromtimestamp.
+    start = int(event.starts_at.timestamp()) if event.starts_at else 0
+    end = int(event.ends_at.timestamp()) if event.ends_at else start + 1
     rules = Rules(
         group_id=group_id,
-        start=int(event.starts_at.timestamp()),
-        end=int(event.ends_at.timestamp()),
+        # Dates may still be unset on a draft; activation requires them.
+        start=start,
+        end=end,
         ranking=config["ranking"],
         credit=config["credit"],
         competitors=config.get("competitors", "individual"),

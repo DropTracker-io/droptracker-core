@@ -57,12 +57,42 @@ async def _exercise_routes():
 
     event.status = "active"
     events.current_user_id = lambda: 2
-    for method in ("GET", "POST"):
-        response = await client.open(path + "/review", method=method, json={})
+    admins = set()
+
+    def assert_admin(_s, user_id, _ev):
+        if user_id not in admins:
+            events.abort_problem(403, "Forbidden", "Event admins only.")
+
+    events._assert_event_admin = assert_admin
+    admin_paths = [("GET", "/review"), ("POST", "/review"), ("GET", "/config"), ("PUT", "/config")]
+    for method, suffix in admin_paths:
+        response = await client.open(path + suffix, method=method, json={})
         assert response.status_code == 403
     session.commit.assert_not_called()
+
+    # Event admins (user 0 included) may save a draft's rules.
+    admins.add(0)
+    events.current_user_id = lambda: 0
+    saved = []
+    import services.loot_rush_setup as setup
+
+    setup.save_draft = lambda s, **kw: saved.append(kw)
+    session.get.return_value = SimpleNamespace(config={"version": 1})
+    event.group_id = 8
+    response = await client.put(path + "/config", json={"version": 1})
+    assert response.status_code == 200 and saved[0]["actor_id"] == 0
+    assert (await response.get_json())["config"] == {"version": 1}
+    session.commit.assert_called_once()
+
+    def invalid(s, **kw):
+        raise ValueError("bad rules")
+
+    setup.save_draft = invalid
+    assert (await client.put(path + "/config", json={})).status_code == 422
+
     event.kind = "standard"
     assert (await client.get(path)).status_code == 404
+    assert (await client.get(path + "/config")).status_code == 404
 
 
 if __name__ == "__main__":

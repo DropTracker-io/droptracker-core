@@ -382,6 +382,17 @@ def _retract_group_notification(session, drop_id: int, group_id: int) -> dict:
     return {"dequeued": dequeued, "deleted": deleted}
 
 
+def _loot_rush_changed(session, drop_id: int) -> None:
+    """A moderation decision changes whether the drop counts in a Loot Rush:
+    have any ledger holding it re-resolve it. Never raises."""
+    try:
+        from services.loot_rush_runtime import mark_drops_changed
+
+        mark_drops_changed(session, [drop_id])
+    except Exception as e:
+        print(f"[ManualReview] Loot Rush refresh mark failed for drop {drop_id}: {e}")
+
+
 def _load_moderation_row(session, drop_id: int, group_id: int):
     from db.models import DropGroupModeration
 
@@ -417,6 +428,7 @@ def approve_drop_for_group(session, drop_id: int, group_id: int,
     row.reviewed_by_user_id = reviewer_user_id
     row.reviewed_at = datetime.now()
     session.flush()
+    _loot_rush_changed(session, drop_id)
 
     total_value = int(drop.value or 0) * int(drop.quantity or 0)
     drop_dt = drop.date_added or datetime.now()
@@ -447,6 +459,7 @@ def reject_drop_for_group(session, drop_id: int, group_id: int,
     row.reviewed_by_user_id = reviewer_user_id
     row.reviewed_at = datetime.now()
     session.flush()
+    _loot_rush_changed(session, drop_id)
     return {"drop_id": drop_id, "group_id": group_id, "status": "rejected"}
 
 
@@ -490,6 +503,7 @@ def undo_review_for_group(session, drop_id: int, group_id: int,
     row.reviewed_by_user_id = None
     row.reviewed_at = None
     session.flush()
+    _loot_rush_changed(session, drop_id)
 
     debited = 0
     notification = {"dequeued": 0, "deleted": 0}

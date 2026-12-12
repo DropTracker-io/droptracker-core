@@ -572,6 +572,17 @@ def _delete_points_for_drop(drop_id: int, group_id: int, db):
     ).delete(synchronize_session="fetch")
 
 
+def _mark_loot_rush_changed(db, drop_id: int) -> None:
+    """Hiding/unhiding changes whether the drop counts in a Loot Rush: have
+    any ledger holding it re-resolve it. Never raises."""
+    try:
+        from services.loot_rush_runtime import mark_drops_changed
+
+        mark_drops_changed(db, [drop_id])
+    except Exception as e:
+        print(f"[EntryModifier] Loot Rush refresh mark failed for drop {drop_id}: {e}")
+
+
 def _delete_points_for_drop_all_groups(drop_id: int, db):
     """Delete all PlayerPoints rows linked to this drop across ALL groups."""
     db.query(PlayerPoints).filter(
@@ -1138,6 +1149,7 @@ class EntryModifier(Extension):
                 drop.hidden = True
                 _delete_points_for_drop_all_groups(drop.drop_id, db)
                 notified.status = "hidden"
+                _mark_loot_rush_changed(db, drop.drop_id)
                 db.commit()
 
                 # Reverse split GP credits (preserve DropSplit rows for unhide)
@@ -1169,6 +1181,7 @@ class EntryModifier(Extension):
 
                 drop.hidden = False
                 notified.status = "sent"
+                _mark_loot_rush_changed(db, drop.drop_id)
                 db.commit()
 
                 # Re-award points for all groups this player is in

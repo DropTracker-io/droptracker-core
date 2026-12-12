@@ -183,7 +183,7 @@ def activation_blocker_items(session, event, now: Optional[datetime] = None) -> 
         try:
             validate_activation(session, event)
         except ValueError as exc:
-            blockers.append({"code": "loot_rush_setup", "target": "settings", "message": str(exc)})
+            blockers.append({"code": "loot_rush_setup", "target": "loot_rush", "message": str(exc)})
 
     # SOTW/BOTW (competition kinds): the race needs a scoreable config, and a
     # WOM-linked/-created event needs its linkage in place before going live
@@ -1464,10 +1464,13 @@ def end_event(session, event, *, actor_user_id=None,
         raise LifecycleError(409, "Already ended", "This event has already ended.")
 
     if getattr(event, "kind", None) == "loot_rush":
-        from services.loot_rush_runtime import refresh
+        # Freeze the standings before the flip, so the end announcement reads
+        # them. Pending drops are reported, not counted (like pending
+        # completions elsewhere), so they never hold the end up.
+        from services.loot_rush_runtime import finalize
 
         try:
-            refresh(session, event, now, final=True)
+            finalize(session, event, now)
         except ValueError as exc:
             raise LifecycleError(409, "Cannot finalize Loot Rush", str(exc)) from exc
 
@@ -2238,18 +2241,30 @@ def run_lifecycle_sweep(session, redis_conn=None, now: Optional[datetime] = None
                 session.rollback()
             summary["failed"].append({"id": event_id, "detail": detail})
 
-    for event in rows:
-        if getattr(event, "kind", None) == "loot_rush" and event.status == "active":
-            from services.loot_rush_runtime import refresh
+    # Loot Rush: resolve each live event's new/changed drops (incremental;
+    # see services/loot_rush_runtime). One event's failure never blocks another.
+    rush = [e.id for e in rows if getattr(e, "kind", None) == "loot_rush" and e.status == "active"]
+    if rush:
+        from services import loot_rush_runtime
 
-            event_id = event.id
+        for event_id in rush:
             try:
-                refresh(session, event, now)
+                event = session.get(Event, event_id)
+                if event is not None and event.status == "active":
+                    loot_rush_runtime.tick(session, event, now)
                 session.commit()
             except Exception:
                 session.rollback()
-                log.exception("Loot Rush refresh failed for event %s", event_id)
-                summary["failed"].append({"id": event_id, "detail": "Loot Rush refresh failed"})
+                log.exception("Loot Rush tick failed for event %s", event_id)
+                summary["failed"].append({"id": event_id, "detail": "Loot Rush tick failed"})
+    try:
+        from services import loot_rush_runtime
+
+        loot_rush_runtime.prune(session, now)
+        session.commit()
+    except Exception:
+        session.rollback()
+        log.exception("Loot Rush ledger prune failed")
 
     # t274: a scheduled end waits while a recovery could still deliver
     # submissions received before it (see utils.event_end_hold). Held events

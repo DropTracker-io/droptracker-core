@@ -2140,17 +2140,22 @@ class TestDistinctRequirementGroups:
             [_Row("Torag's helm", quantity=3)], config, 3) == 3
 
 
-def test_loot_rush_uses_only_explicit_solo_evidence(monkeypatch):
+def test_loot_rush_notes_roster_drops_from_selected_sources(monkeypatch):
     from types import SimpleNamespace
 
-    markers = []
+    noted = []
     monkeypatch.setitem(sys.modules, "services.loot_rush_runtime", SimpleNamespace(
-        record_solo=lambda *args: markers.append(args)))
+        note_drop=lambda session, event_id, drop_id, when: noted.append((event_id, drop_id))))
+    events = {
+        10: _event(id=10, kind="loot_rush", loot_rush_npcs=None),  # every source
+        11: _event(id=11, kind="loot_rush", loot_rush_npcs=frozenset({7})),
+        12: _event(id=12, kind="loot_rush"),  # no saved rules: notes nothing
+    }
     state = engine.MatcherState(
-        events={10: _event(kind="loot_rush")}, tasks_by_event={10: []},
-        participants={5: [(10, 77, None)]},
+        events=events, tasks_by_event={k: [] for k in events},
+        participants={5: [(10, 77, None), (11, 78, None), (12, 79, None)]},
     )
-    for payload in [{}, {"split_expected": True}, {"split_expected": False}]:
-        env = _env("drop", {"source_id": 42, **payload})
-        assert engine.handle_envelope(None, _FakeRedis(), state, env) == []
-    assert markers == [(None, 10, 5, 42)]
+    for data in [{"source_id": 42, "npc_id": 7}, {"source_id": 43, "npc_id": 8}]:
+        assert engine.handle_envelope(None, _FakeRedis(), state, _env("drop", data)) == []
+    assert engine.handle_envelope(None, _FakeRedis(), state, _env("pb", {"npc_id": 7})) == []
+    assert noted == [(10, 42), (11, 42), (10, 43)]
