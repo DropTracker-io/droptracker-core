@@ -17,6 +17,8 @@ def upgrade():
         sa.Column("config", sa.JSON(), nullable=False),
         sa.Column("updated_by", sa.Integer(), nullable=False),
         sa.Column("updated_at", sa.DateTime(), server_default=sa.func.now(), nullable=False),
+        sa.Column("roster", sa.JSON(), nullable=True),
+        sa.Column("live_standings", sa.JSON(), nullable=True),
         sa.Column("final_standings", sa.JSON(), nullable=True),
         sa.Column("finalized_at", sa.DateTime(), nullable=True),
         sa.ForeignKeyConstraint(["event_id"], ["web_events.id"], ondelete="CASCADE"),
@@ -29,6 +31,9 @@ def upgrade():
         sa.Column("revision", sa.BigInteger(), nullable=False),
         sa.Column("received_at", sa.DateTime(), nullable=False),
         sa.Column("outcome", sa.String(length=16), nullable=False),
+        sa.Column("fingerprint", sa.String(64), nullable=True),
+        sa.Column("review", sa.String(16), nullable=True),
+        sa.Column("evidence_player_id", sa.Integer(), nullable=True),
         sa.Column("reason", sa.String(length=255), nullable=True),
         sa.Column("updated_at", sa.DateTime(), server_default=sa.func.now(), nullable=False),
         sa.CheckConstraint(

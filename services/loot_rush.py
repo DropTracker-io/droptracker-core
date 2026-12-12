@@ -8,8 +8,9 @@ from the latest snapshot after edits. All timestamps are UTC epoch seconds.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable, Literal, Mapping
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,10 @@ class Rules:
 class Entrant:
     joined_at: int
     team_id: int | None = None
+    left_at: int | None = None
+
+    def eligible(self, when: int) -> bool:
+        return self.joined_at <= when and (self.left_at is None or when < self.left_at)
 
 
 @dataclass(frozen=True)
@@ -87,7 +92,7 @@ def _latest(group_id: int, drops: Iterable[Drop]) -> Iterable[Drop]:
     return latest.values()
 
 
-def _credits(drop: Drop, policy: str) -> dict[int, int] | None:
+def credits_for_drop(drop: Drop, policy: str) -> dict[int, int] | None:
     if type(drop.total_gp) is not int or drop.total_gp < 0:
         raise ValueError("expected nonnegative integer GP")
     if policy == "full_value" or drop.shares == ():
@@ -121,14 +126,14 @@ def score(rules: Rules, roster: Mapping[int, Entrant], drops: Iterable[Drop]) ->
             continue
         if rules.npc_ids is not None and drop.npc_id not in rules.npc_ids:
             continue
-        credits = _credits(drop, rules.credit)
+        credits = credits_for_drop(drop, rules.credit)
         if credits is None:
             pending.append(drop.drop_id)
             continue
 
         per_drop = Counter()
         for player, gp in credits.items():
-            if player in roster and roster[player].joined_at <= drop.received_at:
+            if player in roster and roster[player].eligible(drop.received_at):
                 per_drop[competitors[player]] += gp
         for key, gp in per_drop.items():
             if rules.ranking == "largest_drop":

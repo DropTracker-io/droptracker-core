@@ -6427,6 +6427,14 @@ def handle_envelope(session, redis_conn, state: MatcherState, envelope: dict,
         if not accepts_submission_source(event, envelope):
             continue
 
+        if event.get("kind") == "loot_rush":
+            data = envelope.get("data") or {}
+            if envelope.get("kind") == "drop" and data.get("split_expected") is False:
+                from services.loot_rush_runtime import record_solo
+
+                record_solo(session, event_id, player_id, data.get("source_id"))
+            continue
+
         # Bingo EHB: record the kill as effort regardless of whether anything
         # below matches — that is the entire point (a week at a boss with no
         # drop should still show). Deliberately outside the task loop (effort

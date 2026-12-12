@@ -177,6 +177,14 @@ def activation_blocker_items(session, event, now: Optional[datetime] = None) -> 
             "message": "The end date is in the past — move it into the future first.",
         })
 
+    if getattr(event, "kind", None) == "loot_rush":
+        from services.loot_rush_runtime import validate_activation
+
+        try:
+            validate_activation(session, event)
+        except ValueError as exc:
+            blockers.append({"code": "loot_rush_setup", "target": "settings", "message": str(exc)})
+
     # SOTW/BOTW (competition kinds): the race needs a scoreable config, and a
     # WOM-linked/-created event needs its linkage in place before going live
     # (the poller starts crediting from the linked competition immediately).
@@ -948,6 +956,10 @@ def final_standings(session, event_id: int, limit: int = 5) -> list:
     from db.models import COMPETITION_EVENT_KINDS, Event, EventTeam
 
     event = session.query(Event).filter(Event.id == event_id).first()
+    if event is not None and getattr(event, "kind", None) == "loot_rush":
+        from services.loot_rush_runtime import placements
+
+        return placements(session, event, limit)
     if event is not None and getattr(event, "kind", None) == "board_game":
         return _board_final_standings(session, event, limit)
     if event is not None and getattr(event, "kind", None) in COMPETITION_EVENT_KINDS:
@@ -1450,6 +1462,14 @@ def end_event(session, event, *, actor_user_id=None,
                              "A draft event cannot be ended — it never started.")
     if event.status == "past":
         raise LifecycleError(409, "Already ended", "This event has already ended.")
+
+    if getattr(event, "kind", None) == "loot_rush":
+        from services.loot_rush_runtime import refresh
+
+        try:
+            refresh(session, event, now, final=True)
+        except ValueError as exc:
+            raise LifecycleError(409, "Cannot finalize Loot Rush", str(exc)) from exc
 
     before = {"status": event.status, "ended_at": _ts(event.ended_at)}
 
@@ -2217,6 +2237,19 @@ def run_lifecycle_sweep(session, redis_conn=None, now: Optional[datetime] = None
             except Exception:
                 session.rollback()
             summary["failed"].append({"id": event_id, "detail": detail})
+
+    for event in rows:
+        if getattr(event, "kind", None) == "loot_rush" and event.status == "active":
+            from services.loot_rush_runtime import refresh
+
+            event_id = event.id
+            try:
+                refresh(session, event, now)
+                session.commit()
+            except Exception:
+                session.rollback()
+                log.exception("Loot Rush refresh failed for event %s", event_id)
+                summary["failed"].append({"id": event_id, "detail": "Loot Rush refresh failed"})
 
     # t274: a scheduled end waits while a recovery could still deliver
     # submissions received before it (see utils.event_end_hold). Held events

@@ -239,3 +239,194 @@ def test_setup_respects_caller_rollback(modules, db):
     save(modules, db)
     tx.rollback()
     assert db.get(EventLootRush, 5) is None
+
+
+@pytest.fixture
+def pilot(modules, db, monkeypatch):
+    from types import SimpleNamespace
+
+    load("utils/event_window.py", "utils.event_window", monkeypatch)
+    runtime = load("services/loot_rush_runtime.py", "services.loot_rush_runtime", monkeypatch)
+    save(
+        modules,
+        db,
+        dict(CONFIG, credit="recorded_shares", competitors="team", ranking="largest_drop"),
+        group_id=8,
+        event_id=6,
+    )
+    schema = """
+    UPDATE web_events SET status='active' WHERE id=6;
+    CREATE TABLE web_event_team_members(event_id INTEGER,player_id INTEGER,team_id INTEGER,joined_at DATETIME);
+    CREATE TABLE web_event_teams(event_id INTEGER,id INTEGER,name TEXT);
+    CREATE TABLE players(player_id INTEGER,player_name TEXT);
+    CREATE TABLE drops(drop_id INTEGER PRIMARY KEY,player_id INTEGER,npc_id INTEGER,value BIGINT,
+      quantity INTEGER,date_added DATETIME,source TEXT,hidden BOOLEAN DEFAULT 0);
+    CREATE TABLE drop_splits(group_id INTEGER,drop_id INTEGER,player_id INTEGER,split_value BIGINT);
+    CREATE TABLE drop_group_moderation(group_id INTEGER,drop_id INTEGER,status TEXT);
+    CREATE TABLE web_event_windows(event_id INTEGER,starts_at DATETIME,ends_at DATETIME);
+    CREATE TABLE audit_log(id INTEGER PRIMARY KEY, actor_user_id INTEGER, group_id INTEGER,
+      event_id INTEGER,action TEXT,target TEXT,before TEXT,after TEXT,created_at DATETIME);
+    INSERT INTO web_event_teams VALUES (6,10,'Red'),(6,20,'Blue');
+    INSERT INTO players VALUES (1,'One'),(2,'Two'),(3,'Three');
+    INSERT INTO web_event_team_members VALUES (6,1,10,'2026-01-01 00:00:00'),
+      (6,2,10,'2026-01-01 00:00:00'),(6,3,20,'2026-01-01 00:02:00');
+    INSERT INTO drops VALUES (100,1,12,500,2,'2026-01-01 00:05:00',NULL,0)
+    """
+    for sql in schema.split(";"):
+        db.execute(sa.text(sql))
+    ev = SimpleNamespace(
+        id=6,
+        group_id=8,
+        kind="loot_rush",
+        status="active",
+        mode="standard",
+        starts_at=datetime(2026, 1, 1),
+        ends_at=datetime(2026, 1, 1, 1),
+        activated_at=None,
+        submission_policy="confirm_non_api",
+        requires_confirmation=False,
+        schedule_config=None,
+    )
+    return runtime, ev, ev.ends_at
+
+
+def test_replay_late_splits_and_freeze(pilot, db):
+    r, e, t = pilot
+    r.validate_activation(db, e)
+    db.execute(sa.text("INSERT INTO drop_splits VALUES (7,100,2,500)"))
+    first = r.refresh(db, e, t)
+    assert first["pending_count"] == 1 and not r.placements(db, e, 5)
+    with pytest.raises(ValueError, match="pending"):
+        r.refresh(db, e, t, final=True)
+    assert not db.get(EventLootRush, 6).finalized_at
+    db.execute(sa.text("INSERT INTO drop_splits VALUES (8,100,2,250),(8,100,3,250)"))
+    live = r.refresh(db, e, t)
+    assert [v["gp"] for v in live["standings"]] == ["500", "250"]
+    assert r.refresh(db, e, t) == live and db.get(EventLootRushDrop, (6, 100)).revision == 2
+    db.execute(sa.text("UPDATE web_event_team_members SET team_id=20 WHERE player_id=2"))
+    assert r.refresh(db, e, t) == live
+    frozen = r.refresh(db, e, t, final=True)
+    e.status = "past"
+    db.execute(sa.text("DELETE FROM drops"))
+    assert r.standings(db, e) == frozen and r.placements(db, e, 5)[0]["score_text"] == "500 GP"
+    with pytest.raises(ValueError):
+        r.refresh(db, e, t)
+    assert "drop_id" not in str(frozen)
+
+
+def test_outside_looter_and_moderation(pilot, db):
+    r, e, t = pilot
+    db.execute(sa.text("UPDATE drops SET player_id=99"))
+    db.execute(sa.text("INSERT INTO drop_splits VALUES (8,100,3,333),(7,100,1,500)"))
+    assert r.refresh(db, e, t)["standings"][0]["name"] == "Blue"
+    assert db.query(EventLootRushCredit).one().gp == 333
+    db.execute(
+        sa.text("INSERT INTO drop_group_moderation VALUES (7,100,'excluded'),(8,100,'pending')")
+    )
+    assert r.refresh(db, e, t)["pending_count"] == 1
+    db.execute(sa.text("UPDATE drop_group_moderation SET status='approved' WHERE group_id=8"))
+    assert r.refresh(db, e, t)["standings"][0]["gp"] == "333"
+    db.execute(sa.text("DELETE FROM drop_splits"))
+    assert r.refresh(db, e, t)["pending_count"] == 0
+    assert not db.query(EventLootRushCredit).count()
+
+
+def test_solo_and_rebuild(pilot, db):
+    r, e, t = pilot
+    r.record_solo(db, 6, 2, 100)
+    assert r.refresh(db, e, t)["pending_count"] == 1
+    r.record_solo(db, 6, 1, 100)
+    r.record_solo(db, 6, 1, 100)
+    assert r.refresh(db, e, t)["standings"][0]["gp"] == "1000"
+    db.execute(sa.text("UPDATE drops SET hidden=1"))
+    assert r.refresh(db, e, t)["standings"][0]["rank"] is None
+    db.execute(sa.text("UPDATE drops SET hidden=0,value=5000000000000001"))
+    assert r.refresh(db, e, t)["standings"][0]["gp"] == "10000000000000002"
+    db.execute(sa.text("DELETE FROM drops"))
+    r.refresh(db, e, t)
+    assert not db.query(EventLootRushCredit).count()
+
+
+@pytest.mark.parametrize(
+    "shares",
+    [
+        "(8,100,2,600)",
+        "(8,100,1,300)",
+        "(8,100,2,300),(8,100,2,300)",
+        "(8,100,2,-1)",
+        "(8,100,2,200),(8,100,3,300)",
+    ],
+)
+def test_bad_shares(pilot, db, shares):
+    r, e, t = pilot
+    db.execute(sa.text("INSERT INTO drop_splits VALUES " + shares))
+    assert r.refresh(db, e, t)["pending_count"] == 1 and not db.query(EventLootRushCredit).count()
+
+
+def test_review_guard(pilot, db):
+    r, e, t = pilot
+    db.execute(sa.text("UPDATE drops SET source='manual'"))
+    r.refresh(db, e, t)
+    with pytest.raises(PermissionError):
+        r.review_queue(db, e, 2)
+    assert r.review_queue(db, e, 1) == [{"drop_id": 100, "revision": 1, "reason": "confirmation"}]
+    body = {"drop_id": 100, "revision": 1, "decision": "solo"}
+    with pytest.raises(PermissionError):
+        r.review(db, e, 2, body, t)
+    with pytest.raises(ValueError):
+        r.review(db, e, 1, dict(body, gp=123), t)
+    assert r.review(db, e, 1, body, t)["pending_count"] == 0
+    assert db.scalar(sa.text("SELECT actor_user_id FROM audit_log")) == 1
+    with pytest.raises(ValueError):
+        r.review(db, e, 1, body, t)
+    db.execute(sa.text("UPDATE drops SET value=600"))
+    assert r.refresh(db, e, t)["pending_count"] == 1
+    e.submission_policy = "api_only"
+    assert r.refresh(db, e, t)["pending_count"] == 0 and not r.placements(db, e, 5)
+
+
+def test_windows_and_join_cutoff(pilot, db):
+    r, e, t = pilot
+    row = db.get(EventLootRush, 6)
+    row.config = dict(row.config, credit="full_value", ranking="total_gp", competitors="individual")
+    db.flush()
+    db.execute(
+        sa.text("""INSERT INTO drops VALUES
+    (101,1,11,50,1,'2026-01-01 00:00:00.000000',NULL,0),
+    (102,1,11,70,1,'2026-01-01 01:00:00.000000',NULL,0),
+    (103,3,11,90,1,'2026-01-01 00:01:00',NULL,0),
+    (104,1,13,80,1,'2026-01-01 00:03:00',NULL,0)""")
+    )
+    assert r.refresh(db, e, t)["standings"][0]["gp"] == "1050"
+    e.schedule_config = "{}"
+    db.execute(
+        sa.text(
+            "INSERT INTO web_event_windows VALUES(6,'2026-01-01 00:00:00','2026-01-01 00:05:00')"
+        )
+    )
+    assert r.refresh(db, e, t)["standings"][0]["gp"] == "50"
+
+
+def test_observed_departure_and_tracking_disabled(pilot, db):
+    r, e, t = pilot
+    r.record_solo(db, 6, 1, 100)
+    r.refresh(db, e, datetime(2026, 1, 1, 0, 10))
+    db.execute(sa.text("DELETE FROM web_event_team_members WHERE player_id=1"))
+    r.refresh(db, e, datetime(2026, 1, 1, 0, 15))
+    db.execute(sa.text("INSERT INTO drops VALUES (105,1,12,9000,2,'2026-01-01 00:30:00',NULL,0)"))
+    r.record_solo(db, 6, 1, 105)
+    assert r.refresh(db, e, t)["standings"][0]["gp"] == "1000"
+    db.execute(sa.text("DELETE FROM group_configurations"))
+    with pytest.raises(ValueError):
+        r.validate_activation(db, e)
+    assert r.refresh(db, e, t)["pending_count"] == 1
+
+
+def test_early_close_and_no_auto_awards(pilot, db, monkeypatch):
+    r, e, _t = pilot
+    awards = load("services/event_point_awards.py", "_lr_awards", monkeypatch)
+    assert awards.award_auto(None, e) == []
+    early = datetime(2026, 1, 1, 0, 3)
+    result = r.refresh(db, e, early, final=True)
+    assert result["ends_at"] == int(early.timestamp()) and not result["pending_count"]
+    assert all(v["rank"] is None for v in result["standings"])

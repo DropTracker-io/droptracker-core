@@ -787,6 +787,7 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
                     # races judge the kill on these; nothing else reads them.
                     "party": list(players_included or []),
                     "party_size": raid_party_size,
+                    "split_expected": bool(players_included or split_size or (raid_party_size or 0) > 1),
                 },
                 world_type=world_type, player_name=player_name,
                 # The envelope's used_api means "came from the plugin" to the

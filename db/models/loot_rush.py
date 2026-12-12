@@ -24,6 +24,8 @@ class EventLootRush(Base):
     config = Column(JSON, nullable=False)
     updated_by = Column(Integer, nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    roster = Column(JSON, nullable=True)
+    live_standings = Column(JSON, nullable=True)
     final_standings = Column(JSON, nullable=True)
     finalized_at = Column(DateTime, nullable=True)
 
@@ -46,6 +48,9 @@ class EventLootRushDrop(Base):
     revision = Column(BigInteger, nullable=False)
     received_at = Column(DateTime, nullable=False)
     outcome = Column(String(16), nullable=False)
+    fingerprint = Column(String(64), nullable=True)
+    review = Column(String(16), nullable=True)
+    evidence_player_id = Column(Integer, nullable=True)
     reason = Column(String(255), nullable=True)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 

@@ -2138,3 +2138,19 @@ class TestDistinctRequirementGroups:
             {"mode": "any_of", "need": 3, "items": ["Torag's helm", "Dharok's helm"]}]}
         assert engine._grouped_progress_from_rows(
             [_Row("Torag's helm", quantity=3)], config, 3) == 3
+
+
+def test_loot_rush_uses_only_explicit_solo_evidence(monkeypatch):
+    from types import SimpleNamespace
+
+    markers = []
+    monkeypatch.setitem(sys.modules, "services.loot_rush_runtime", SimpleNamespace(
+        record_solo=lambda *args: markers.append(args)))
+    state = engine.MatcherState(
+        events={10: _event(kind="loot_rush")}, tasks_by_event={10: []},
+        participants={5: [(10, 77, None)]},
+    )
+    for payload in [{}, {"split_expected": True}, {"split_expected": False}]:
+        env = _env("drop", {"source_id": 42, **payload})
+        assert engine.handle_envelope(None, _FakeRedis(), state, env) == []
+    assert markers == [(None, 10, 5, 42)]

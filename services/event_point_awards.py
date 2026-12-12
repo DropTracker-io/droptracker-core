@@ -1022,6 +1022,10 @@ def award_auto(session, event, *, now: Optional[datetime] = None) -> list:
     and the sweep's retry of deferred ones). Commits per clan so one clan's
     failure never loses another's award. Returns announcement results for the
     clans that paid out."""
+    # Pilot GP standings must never pay clan points, including deferred retries.
+    if getattr(event, "kind", None) == "loot_rush":
+        return []
+
     from db.models import EventPointConfig
 
     now = now or datetime.now()

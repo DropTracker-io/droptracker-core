@@ -3951,6 +3951,65 @@ def competition_payload(s, ev):
     return payload
 
 
+@events_bp.get("/events/<int:event_id>/loot-rush")
+async def get_loot_rush_standings(event_id: int):
+    viewer_id = optional_user_id()
+
+    def _load():
+        from services.loot_rush_runtime import standings
+
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            if _is_restricted(ev) and not _can_view_restricted(s, viewer_id, ev):
+                _deny_restricted(ev, viewer_id)
+                return None
+            return standings(s, ev)
+
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
+        abort_problem(404, "Not found", "Loot Rush standings unavailable.")
+    return private_no_store(jsonify(payload))
+
+
+@events_bp.get("/events/<int:event_id>/loot-rush/review")
+async def get_loot_rush_reviews(event_id: int):
+    actor = current_user_id()
+
+    def _load():
+        from services.loot_rush_runtime import review_queue
+
+        with db_session() as s:
+            try:
+                return review_queue(s, _load_event_or_404(s, event_id), actor)
+            except PermissionError:
+                abort_problem(403, "Forbidden", "Site staff only.")
+            except ValueError as exc:
+                abort_problem(409, "Unavailable", str(exc))
+
+    return private_no_store(jsonify(await asyncio.to_thread(_load)))
+
+
+@events_bp.post("/events/<int:event_id>/loot-rush/review")
+async def review_loot_rush_drop(event_id: int):
+    actor = current_user_id()
+    body = await request.get_json(silent=True)
+
+    def _review():
+        from services.loot_rush_runtime import review
+
+        with db_session() as s:
+            try:
+                payload = review(s, _load_event_or_404(s, event_id), actor, body, datetime.now())
+            except PermissionError:
+                abort_problem(403, "Forbidden", "Site staff only.")
+            except ValueError as exc:
+                abort_problem(409, "Review failed", str(exc))
+            s.commit()
+            return payload
+
+    return private_no_store(jsonify(await asyncio.to_thread(_review)))
+
+
 @events_bp.get("/events/<int:event_id>/competition")
 async def get_competition_standings(event_id: int):
     """SOTW/BOTW read model: the competition config + merged, ranked
