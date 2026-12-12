@@ -109,6 +109,10 @@ def standings_lines(standings, limit: int, loc: str = "en") -> str:
     scores (same shape event_embed_spec used, kept here so both paths agree).
     An entry's ``score_text`` (competition standings: "2.48M XP" / "312 KC" /
     "270 pts") wins over the bare-number "pts" rendering."""
+    if standings and "loot_rush_line" in standings[0]:
+        from services.loot_rush_discord import lines as rush_lines
+
+        return rush_lines(standings, limit)
     lines = []
     for i, team in enumerate((standings or [])[:limit]):
         medal = _MEDALS[i] if i < len(_MEDALS) else f"`#{i + 1}`"
@@ -1564,7 +1568,7 @@ def render_event_components(
     layout = load_layout(session, group_id, message_type,
                          event_id=event_id or (context or {}).get("event_id"),
                          locale=locale)
-    enabled = deeplink_enabled()
+    enabled = deeplink_enabled() and not context.get("loot_rush")
     footer = event_footer_line(
         context.get("event_name"),
         context.get("starts_at_unix"),
@@ -1929,6 +1933,8 @@ def notification_context(notification_type: str, data: dict,
     # pass-through and drops cleanly for every other kind.
     if data.get("minutes_left"):
         put("time_left_text", _fmt_minutes_left(data["minutes_left"], loc))
+    if data.get("loot_rush"):
+        context["loot_rush"] = True
     put("competition_metric_line", data.get("competition_metric_line"))
     put("competition_summary_line", data.get("competition_summary_line"))
     put("milestone_line", data.get("milestone_line"))

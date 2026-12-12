@@ -312,7 +312,7 @@ def _window_state(session, event) -> dict | None:
         return None
 
 
-def _board_context(session, event, config: dict, loc: str = "en") -> dict:
+def _board_context(session, event, config: dict, loc: str = "en", *, rush=None) -> dict:
     from db.models import EventTeam
     from services.event_notifications import event_url
 
@@ -320,7 +320,10 @@ def _board_context(session, event, config: dict, loc: str = "en") -> dict:
     # SOTW/BOTW: "1 team" would be a meaningless status on an individual race;
     # count entrants (and teams, on a team race) and add the summary headline.
     comp_summary, comp_count = None, None
-    if _is_competition(event):
+    if rush is not None:
+        comp_summary, _, count = rush
+        comp_count = tr("{count} ranked", loc, count=count)
+    elif _is_competition(event):
         _rows, comp_summary, comp_count = _competition_board_data(session, event, 0, loc)
     if event.status == "past":
         status_line = tr("Final standings", loc) + " \U0001F3C1"
@@ -328,7 +331,9 @@ def _board_context(session, event, config: dict, loc: str = "en") -> dict:
         # Recurring schedules (web82a): between scoring windows the event is
         # still live but nothing counts — say so, and when it resumes.
         window_state = _window_state(session, event)
-        if window_state and not window_state["open"]:
+        if rush is not None and event.ends_at and event.ends_at <= datetime.now():
+            bits = [tr("Awaiting final results", loc)]
+        elif window_state and not window_state["open"]:
             bits = ["⏸️ " + tr("Paused", loc)]
             if window_state["next_start"]:
                 bits.append(tr("Resumes {time}", loc,
@@ -358,7 +363,13 @@ def _board_context(session, event, config: dict, loc: str = "en") -> dict:
         "starts_at_unix": int(event.starts_at.timestamp()) if event.starts_at else None,
         "ends_at_unix": int(event.ends_at.timestamp()) if event.ends_at else None,
     }
-    if _is_competition(event):
+    if rush is not None:
+        from services.loot_rush_discord import safe_name
+
+        context["event_name"] = safe_name(event.name)
+        context["competition_summary_line"] = comp_summary
+        context.pop("team_count", None)
+    elif _is_competition(event):
         # The task summary is meaningless for a race (one hidden task); the
         # competition headline replaces it (its own layout token).
         if comp_summary:
@@ -483,14 +494,23 @@ async def _refresh_event_board_locked(bot, session, event, *,
                 top_n)
             # SOTW/BOTW: player standings on an individual race (not its one
             # roster team); team standings on a team race.
-            standings = (_competition_board_data(session, event, top_n, loc)[0]
-                         if _is_competition(event)
-                         else _standings(session, event.id, top_n, event=event, loc=loc))
+            rush = None
+            if getattr(event, "kind", None) == "loot_rush":
+                from services.loot_rush_discord import board_view
+
+                rush = board_view(session, event, loc, limit=top_n)
+                standings = rush[1]
+            elif _is_competition(event):
+                standings = _competition_board_data(session, event, top_n, loc)[0]
+            else:
+                standings = _standings(session, event.id, top_n, event=event, loc=loc)
             # Threads/announcement channels can't host a LAUNCH_ACTIVITY
             # callback — render an Activity Link URL button (client-side
             # launch) instead.
             enabled, supported = deeplink_enabled(), channel_supports_launch(channel)
-            context = _board_context(session, event, config, loc)
+            # The Activity does not yet implement GP standings. Keep the website link.
+            enabled = enabled and rush is None
+            context = _board_context(session, event, config, loc, rush=rush)
             spec = render_message_spec(
                 layout,
                 context,

@@ -770,6 +770,10 @@ def load_group_destinations(session, event) -> list:
 # Embed content specs
 # --------------------------------------------------------------------------- #
 def _standings_lines(standings, limit: int, loc: str = "en") -> str:
+    if standings and "loot_rush_line" in standings[0]:
+        from services.loot_rush_discord import lines as rush_lines
+
+        return rush_lines(standings, limit)
     lines = []
     for i, team in enumerate((standings or [])[:limit]):
         medal = _MEDALS[i] if i < len(_MEDALS) else "•"
@@ -824,6 +828,10 @@ def event_embed_spec(notification_type: str, data: dict, standings=None,
 
     def pts(value):
         return tr("`{points} pts`", loc, points=value)
+
+    if (data.get("loot_rush") and data.get("competition_metric_line")
+            and notification_type != "event_ending_soon"):
+        field(tr("Scoring", loc), data["competition_metric_line"], inline=False)
 
     if notification_type == "event_started":
         spec["title"] = "\U0001F3C1 " + tr("{event} has started!", loc, event=event_name)

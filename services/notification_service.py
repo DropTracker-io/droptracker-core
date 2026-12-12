@@ -3742,7 +3742,14 @@ class NotificationService:
             # weekend's wrap-up post is the natural place to see who's ahead
             # going into the break. Resolved live here like the others, not
             # from the queued payload, so a row sent late isn't stale.
-            if notification_type in ('event_lead_change', 'event_ended',
+            if (getattr(event, "kind", None) == "loot_rush"
+                    and notification_type in ("event_started", "event_ended", "event_window_closed",
+                                              "event_window_opened", "event_ending_soon",
+                                              "event_lead_change")):
+                from services.loot_rush_discord import announcement
+
+                standings = announcement(db_session, event, group_locale(db_session, event.group_id), data)
+            elif notification_type in ('event_lead_change', 'event_ended',
                                      'event_window_closed', 'event_ending_soon'):
                 limit = (3 if notification_type in ('event_lead_change',
                                                     'event_ending_soon') else 5)

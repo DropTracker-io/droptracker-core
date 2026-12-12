@@ -106,6 +106,40 @@ class UserCommands(Extension):
         return session.query(Group).filter(Group.group_id == guild.group_id).first()
 
 
+    @slash_command(
+        name="loot-rush",
+        description=ldesc("Show this clan's Loot Rush or Jackpot standings"),
+    )
+    @slash_option(
+        name="event_id", description=ldesc("Event ID from the website, including past events. Defaults to the latest active race."),
+        opt_type=OptionType.INTEGER, required=False, min_value=1, max_value=2147483647,
+    )
+    @slash_option(
+        name="page", description=ldesc("Standings page, starting at 1"),
+        opt_type=OptionType.INTEGER, required=False, min_value=1, max_value=2147483647,
+    )
+    async def loot_rush_cmd(self, ctx: SlashContext, event_id: int = None, page: int = 1):
+        from services.loot_rush_discord import load_command
+
+        loc = ctx_locale(ctx)
+        if not ctx.guild_id:
+            return await ctx.send(tr("Use this command inside your clan's Discord server.", loc),
+                                  ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        try:
+            view = await asyncio.to_thread(load_command, ctx.guild_id, ctx.author.id,
+                                           event_id, page, loc)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("Loot Rush standings lookup failed")
+            return await ctx.send(tr("Standings unavailable. Please try again later.", loc),
+                                  ephemeral=True)
+        if view is None:
+            return await ctx.send(tr("No visible Loot Rush standings for that event or page.", loc),
+                                  ephemeral=True)
+        await ctx.send(embeds=[Embed(**view, color=0xD4A017)], ephemeral=True)
+
     @slash_command(name="help",
                    description=ldesc("View helpful commands/links for the DropTracker"))
     async def help(self, ctx: SlashContext):
