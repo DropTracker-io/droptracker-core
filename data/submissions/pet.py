@@ -56,6 +56,78 @@ def pet_from_candidates(pet_name, candidates):
 _NEW_SLOT_LOOKBACK = timedelta(minutes=2)
 
 
+#: How long to wait, once, for the collection log row when a pet arrives
+#: with a name that is not a pet and no recent row names one yet. The two
+#: submissions race through separate queue workers.
+_CLOG_RACE_WAIT_SECONDS = 3
+
+
+def pick_recent_pet(item_names) -> str | None:
+    """The first name in ``item_names`` (newest first) that is a known pet,
+    in its canonical spelling, or None."""
+    from utils.osrs_pets import canonical_pet_name
+
+    for name in item_names or ():
+        known = canonical_pet_name((name or "").strip())
+        if known:
+            return known
+    return None
+
+
+def _recent_clog_item_names(session, player_id, world_type) -> list:
+    """Item names of the player's collection log rows from the last
+    :data:`_NEW_SLOT_LOOKBACK`, newest first. Never raises."""
+    try:
+        from db.models import CollectionLogEntry, ItemList
+
+        clog_model = get_world_model(world_type, "collection_log", CollectionLogEntry)
+        rows = (
+            session.query(ItemList.item_name)
+            .join(clog_model, clog_model.item_id == ItemList.item_id)
+            .filter(
+                clog_model.player_id == player_id,
+                clog_model.date_added >= datetime.now() - _NEW_SLOT_LOOKBACK,
+            )
+            .order_by(clog_model.date_added.desc())
+            .limit(10)
+            .all()
+        )
+        return [r[0] for r in rows]
+    except Exception as e:
+        debug_print(f"recent collection log lookup for pet failed: {e}")
+        return []
+
+
+async def resolve_misnamed_pet(session, pet_name, player_id, world_type, wait=True):
+    """Correct a plugin pet whose name is not a pet.
+
+    Without the manifest (Use API off) the plugin treats every "New item added
+    to your collection log" line as a possible pet and keeps the name until the
+    next pet roll, so a pet could arrive named after an earlier collection log
+    item ("Jar of sand" for a Kalphite Princess). The game also logs the pet
+    itself, so the newest pet in the player's recent collection log rows is the
+    real one. Returns ``pet_name`` unchanged when it is already a pet or no
+    recent row names one."""
+    import asyncio
+
+    from utils.osrs_pets import canonical_pet_name
+
+    if canonical_pet_name(pet_name) or player_id is None:
+        return pet_name
+    found = pick_recent_pet(_recent_clog_item_names(session, player_id, world_type))
+    if found is None and wait:
+        await asyncio.sleep(_CLOG_RACE_WAIT_SECONDS)
+        try:
+            session.expire_all()
+        except Exception:
+            pass
+        found = pick_recent_pet(_recent_clog_item_names(session, player_id, world_type))
+    if found:
+        debug_print(f"Pet named {pet_name!r} is not a pet; using {found!r} from the collection log")
+        return found
+    return pet_name
+
+
 def _new_to_collection_log(session, pet_data, player_id, pet_item_id, world_type) -> bool:
     """Whether the game said "New item added to your collection log" for this
     pet (bug #244): the plugin's own field (6.1.25+), else the marker the
@@ -152,6 +224,9 @@ async def pet_processor(pet_data, external_session=None, world_type="main"):
         debug_print("User failed auth check")
         return
     apply_account_type(player, pet_data.get("account_type"), world_type)
+
+    if pet_data.get("intake_source") != "manual":
+        pet_name = await resolve_misnamed_pet(session, pet_name, player_id, world_type)
 
     pet_item = await ensure_item_by_name(session, pet_name)
     if not pet_item:
