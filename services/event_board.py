@@ -415,6 +415,10 @@ async def refresh_event_board(bot, session, event, *, force: bool = False) -> bo
     sweep) queue behind the lock, and the later one re-reads the rows
     (populate_existing in _board_rows) so it edits the just-posted message
     instead of posting a duplicate."""
+    from utils.event_window import hidden_before_start
+
+    if hidden_before_start(event):
+        return False
     async with _refresh_lock(getattr(event, "id", 0) or 0):
         return await _refresh_event_board_locked(bot, session, event,
                                                  force=force)

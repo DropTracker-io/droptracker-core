@@ -76,18 +76,10 @@ def feature_enabled() -> bool:
 
 
 def event_is_public(event) -> bool:
-    """Whether ``event``'s content may be shown to anyone at all.
+    """Boards land on public image URLs. Match the event content gate."""
+    from utils.event_window import hidden_before_start
 
-    The inverse of ``web_api.routes.events._is_restricted``, mirrored rather
-    than imported (that module is the Quart route stack, which this subprocess
-    must not load). Same definition: an event is restricted iff an admin set
-    ``visibility='private'``. Draft status is deliberately NOT restricting
-    there either; here a draft produces no partitions anyway, so it renders
-    nothing regardless.
-
-    Anything a board renders lands on a public, enumerable ``/img`` URL, so a
-    restricted event must never reach :func:`render_team_board`."""
-    return (getattr(event, "visibility", None) or "public") != "private"
+    return not hidden_before_start(event) and getattr(event, "visibility", None) != "private"
 
 
 # --------------------------------------------------------------------------- #

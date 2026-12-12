@@ -133,3 +133,12 @@ class TestPrivacyCache:
         # Still refused on the second call: only "is it private" is cached, the
         # per-viewer decision is always recomputed.
         assert rt._may_watch_event(None, 7) is False
+
+
+def test_draft_can_be_hidden_after_public_subscription(monkeypatch):
+    event = _event()
+    event.status = "draft"
+    _install(monkeypatch, event)
+    assert rt._may_watch_event(None, 7)
+    event.hide_until_start = True
+    assert not rt._may_watch_event(None, 7)

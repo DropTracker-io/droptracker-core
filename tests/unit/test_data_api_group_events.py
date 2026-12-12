@@ -283,3 +283,12 @@ def test_include_private_refused_for_any_other_key(monkeypatch):
                 {"owner_type": "global", "group_id": None, "scope": "global"}):
         state["key"] = key
         assert asyncio.run(call("/v2/groups/7/events?include_private=true")) == 403
+
+
+def test_hidden_upcoming_event_is_omitted_even_for_clan_keys():
+    from data_api.routes.events import classify
+
+    row = _row(99, "draft", starts=NOW + timedelta(days=1))
+    row.hide_until_start = True
+    assert classify(row, NOW) is None
+    assert classify(row, NOW, include_private=True) is None

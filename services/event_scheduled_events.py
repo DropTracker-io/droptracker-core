@@ -87,7 +87,9 @@ def desired_guild_ids(event, participant_guild_ids=()) -> set:
     opted-in participants' linked guilds as ``participant_guild_ids`` (see
     :func:`_participant_guild_ids`).
     """
-    if getattr(event, "status", None) == "past":
+    from utils.event_window import hidden_before_start
+
+    if hidden_before_start(event) or getattr(event, "status", None) == "past":
         return set()
     if (
         getattr(event, "status", None) == "draft"

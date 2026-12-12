@@ -204,3 +204,48 @@ class TestMemberGroupIdsOwnedAccounts:
 
     def test_anonymous_viewer_belongs_nowhere(self):
         assert evr._member_group_ids(object(), None) == set()
+
+
+@pytest.mark.parametrize("visibility", ["public", "private"])
+async def test_sealed_draft_is_missing_even_for_members(client, monkeypatch, visibility):
+    from datetime import datetime, timedelta
+
+    ev = _event("draft", visibility)
+    ev.hide_until_start = True
+    ev.starts_at = datetime.now() + timedelta(days=1)
+    monkeypatch.setattr(evr, "render_token_authorized", lambda: False)
+    monkeypatch.setattr(evr, "db_session", lambda: _StubSession(ev))
+    monkeypatch.setattr(evr, "_member_group_ids", lambda *a: {10})
+    monkeypatch.setattr(evr, "participating_group_ids", lambda *a: {10})
+    monkeypatch.setattr(evr, "_is_event_admin", lambda s, uid, e: uid == 5)
+    monkeypatch.setattr(evr, "_detail", lambda s, ev, viewer_id=None: {"id": ev.id})
+    for viewer, expected in [(None, 404), (7, 404), (5, 200)]:
+        monkeypatch.setattr(evr, "optional_user_id", lambda: viewer)
+        assert (await client.get("/api/v1/events/42")).status_code == expected
+    ev.starts_at = datetime.now() - timedelta(seconds=1)
+    assert evr._can_view_restricted(None, 7, ev)
+    assert evr._is_restricted(ev) == (visibility == "private")
+
+
+def test_reveal_boundary_and_reschedule():
+    from datetime import datetime, timedelta
+    from utils.event_window import hidden_before_start
+
+    ev = _event("draft")
+    ev.hide_until_start = True
+    now = datetime(2026, 12, 1)
+    assert hidden_before_start(ev, now)
+    ev.starts_at = now
+    assert hidden_before_start(ev, now - timedelta(microseconds=1))
+    assert not hidden_before_start(ev, now)
+    ev.starts_at += timedelta(days=1)
+    assert hidden_before_start(ev, now)
+    ev.status = "active"
+    assert not hidden_before_start(ev, now)
+
+
+def test_reveal_requires_boolean():
+    assert evr._reveal_setting({}) is False
+    assert evr._reveal_setting({"hide_until_start": True})
+    with pytest.raises(ProblemException):
+        evr._reveal_setting({"hide_until_start": "false"})

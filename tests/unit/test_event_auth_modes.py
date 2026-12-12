@@ -440,6 +440,10 @@ class TestActivationBlockersStandard:
         ev = _event(status="draft", ends_at=datetime.now() + timedelta(days=1))
         assert lc.activation_blockers(_S([_team(1)]), ev) == []
 
+    def test_solo_can_launch_without_teams(self):
+        ev = _event(status="draft", formation_mode="solo", ends_at=datetime.now() + timedelta(days=1))
+        assert lc.activation_blockers(_S([]), ev) == []
+
     def test_needs_a_team(self):
         ev = _event(status="draft")
         blockers = lc.activation_blockers(_S([]), ev)
@@ -449,3 +453,37 @@ class TestActivationBlockersStandard:
         ev = _event(status="draft", ends_at=datetime.now() - timedelta(days=1))
         blockers = lc.activation_blockers(_S([_team(1)]), ev)
         assert any("end date" in b for b in blockers)
+
+
+async def test_hidden_event_cannot_be_joined_by_id(client, monkeypatch):
+    s = _S([_event(status="draft", hide_until_start=True)])
+    _wire(monkeypatch, s)
+    r = await client.post("/api/v1/events/1/join", json={"player_id": 3})
+    assert r.status_code == 404 and not s.committed
+
+
+async def test_solo_refuses_shared_team_creation(client, monkeypatch):
+    s = _S([_event(formation_mode="solo")])
+    _wire(monkeypatch, s)
+    monkeypatch.setattr(evr, "_assert_event_admin", lambda *args: None)
+    r = await client.post("/api/v1/events/1/teams", json={"name": "Alpha"})
+    assert r.status_code == 409 and not s.committed
+
+
+@pytest.mark.parametrize("admin, expected", [(False, []), (True, [{"id": 1}])])
+async def test_hidden_draft_listing(client, monkeypatch, admin, expected):
+    ev = _event(status="draft", hide_until_start=True)
+    _wire(monkeypatch, _S([ev]))
+    monkeypatch.setattr(evr, "optional_user_id", lambda: 7)
+    monkeypatch.setattr(evr, "load_user", lambda *a: None)
+    monkeypatch.setattr(evr, "is_superadmin", lambda user: False)
+    monkeypatch.setattr(evr, "manageable_guild_ids", lambda uid: set())
+    monkeypatch.setattr(evr, "resolve_group_role", lambda *a, **kw: "member")
+    monkeypatch.setattr(evr, "is_event_manager", lambda *a: admin)
+    monkeypatch.setattr(evr, "_is_event_admin", lambda *a: admin)
+    monkeypatch.setattr(evr, "_member_group_ids", lambda *a: {42})
+    monkeypatch.setattr(evr, "_add_list_context", lambda *a: None)
+    monkeypatch.setattr(evr, "_summary", lambda e: {"id": e.id})
+    res = await client.get("/api/v1/events")
+    assert res.status_code == 200
+    assert await res.get_json() == expected

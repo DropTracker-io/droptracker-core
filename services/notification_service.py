@@ -3531,6 +3531,15 @@ class NotificationService:
                 db_session.commit()
                 return
 
+            from utils.event_window import hidden_before_start
+
+            if hidden_before_start(event):
+                notification.status = 'skipped'
+                notification.error_message = 'skipped: event hidden until start'
+                notification.processed_at = datetime.now()
+                db_session.commit()
+                return
+
             # An ended event is over — manual premature ends included. The end
             # announcement is the last player-facing message; everything else
             # still queued (backlog, video-deferred completions, failed-send

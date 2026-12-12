@@ -229,6 +229,7 @@ def mini_db(monkeypatch):
         __tablename__ = "players"
         player_id = Column(Integer, primary_key=True)
         user_id = Column(Integer)
+        player_name = Column(String(80))
         date_updated = Column(DateTime)
 
     uga = Table("user_group_association", Base.metadata,
@@ -241,6 +242,8 @@ def mini_db(monkeypatch):
         id = Column(Integer, primary_key=True)
         event_id = Column(Integer)
         group_id = Column(Integer)
+        name = Column(String(80))
+        score = Column(Integer)
         auto_clan = Column(Boolean, default=False)
 
     class EventTeamMember(Base):
@@ -411,7 +414,20 @@ class TestAddSignups:
         assert (guest.player_id, guest.added_by) == (6, 11)
         assert s.query(m.EventTeamMember).count() == 1   # never placed
 
-    def test_only_pool_events(self, mini_db):
+    def test_solo_without_precreated_teams(self, mini_db):
+        s, m = mini_db.s, mini_db.m
+        for pid in (1, 2, 3):
+            mini_db.member(pid, 5)
+            s.get(m.Player, pid).player_name = f"User{pid}"
+        ev = _ev(formation_mode="solo")
+        players = [(1, "User1", None), (2, "User2", None)]
+        assert sus.add_signups(s, ev, players)["added"] == [1, 2]
+        assert not sus.add_signups(s, ev, players)["added"]
+        assert sus.signup_all_members(s, ev)["placed"] == 1
+        assert {t.name for t in s.query(m.EventTeam)} == {"User1", "User2", "User3"}
+        assert len({v.team_id for v in s.query(m.EventTeamMember)}) == 3
+
+    def test_other_team_modes_refused(self, mini_db):
         with pytest.raises(sus.SignupError) as exc:
             sus.add_signups(mini_db.s, _ev(formation_mode="auto_assign"), [(1, "A", None)])
         assert exc.value.status == 409

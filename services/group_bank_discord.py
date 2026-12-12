@@ -381,9 +381,13 @@ def queue_entry_posts(session, group_id: int, entries: list) -> int:
             .filter(Player.player_id.in_(pids)).all()
         ) if pids else {}
         eids = {e.event_id for e in wanted if e.event_id is not None}
-        event_names = dict(
-            session.query(Event.id, Event.name).filter(Event.id.in_(eids)).all()
-        ) if eids else {}
+        from utils.event_window import hidden_before_start
+
+        event_names = {
+            row.id: row.name for row in session.query(
+                Event.id, Event.name, Event.status, Event.starts_at, Event.hide_until_start
+            ).filter(Event.id.in_(eids)).all() if not hidden_before_start(row)
+        } if eids else {}
         balances: dict = {}
         for e in wanted:
             asset = getattr(e, "asset", None) or "gp"

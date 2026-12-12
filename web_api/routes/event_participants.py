@@ -55,6 +55,7 @@ from web_api.event_scope import is_staff_hosted
 from web_api.routes.events import (
     _assert_event_admin,
     _effective_status,
+    hidden_before_start,
     _load_event_or_404,
     _purge_team,
     _summary,
@@ -627,7 +628,7 @@ async def list_recruiting():
             out = []
             seen = set()
             for r, ev, gname in rows:
-                if ev.id in seen or _effective_status(ev) == "past":
+                if ev.id in seen or hidden_before_start(ev) or _effective_status(ev) == "past":
                     continue
                 seen.add(ev.id)
                 if my_pids:

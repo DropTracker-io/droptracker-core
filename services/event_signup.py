@@ -1196,9 +1196,7 @@ def mark_guests(session, ev, player_ids, added_by: Optional[int] = None) -> None
 
 def add_signups(session, ev, players, *, scope_group_ids: Optional[set] = None,
                 added_by: Optional[int] = None) -> dict:
-    """Manager action: put chosen players into a sign-up pool by hand (the
-    pool panel's "Add players" box). Pool events only; other formation modes
-    add straight to a team.
+    """Manager action: add chosen players to the pool or give each a solo entry.
 
     ``players`` are ``(player_id, player_name, user_id)`` rows, already
     resolved. Each is checked like a self sign-up, but reported rather than
@@ -1212,7 +1210,7 @@ def add_signups(session, ev, players, *, scope_group_ids: Optional[set] = None,
     from db.models import EventSignup, EventTeam, EventTeamMember, Player
 
     formation = getattr(ev, "formation_mode", None) or "admin_assign"
-    if formation != "signup_pool":
+    if formation not in ("signup_pool", "solo"):
         raise SignupError(409, "Not a sign-up pool",
                           "This event's teams are its roster. Add players to a team instead.")
 
@@ -1298,6 +1296,10 @@ def add_signups(session, ev, players, *, scope_group_ids: Optional[set] = None,
         added.append(pid)
         if kind == GUEST:
             guests.append(pid)
+    if formation == "solo" and added:
+        session.flush()
+        placements = create_solo_teams(session, ev, added)
+        sync_buyin_teams(session, ev.id, dict(placements))
     if guests:
         mark_guests(session, ev, guests, added_by)
     return {"added": added, "guests": guests, "skipped": skipped}

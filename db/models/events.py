@@ -505,6 +505,8 @@ class Event(Base):
     # default so existing events keep behaving as they do today.
     effort_visibility = Column(String(16), nullable=False,
                                default="public", server_default="public")
+    # Hide the draft from members independently of its permanent audience.
+    hide_until_start = Column(Boolean, nullable=False, default=False, server_default="0")
     # Late sign-ups (web70a): OFF (default) closes self sign-ups the moment the
     # event begins — the Discord prompt retires its button, the join panel and
     # the API refuse. ON restores the pre-web70a behaviour: players may still

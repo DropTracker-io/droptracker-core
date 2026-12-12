@@ -67,7 +67,10 @@ def _linked_players(discord_id) -> list:
 
 
 def _load_event(event_id: int):
-    return session.query(Event).filter(Event.id == event_id).first()
+    from utils.event_window import hidden_before_start
+
+    ev = session.query(Event).filter(Event.id == event_id).first()
+    return None if hidden_before_start(ev) else ev
 
 
 async def _need_account_link(ctx, loc: str = "en") -> None:

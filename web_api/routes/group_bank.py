@@ -304,10 +304,10 @@ def _entry_row(e: GroupBankEntry, names: dict, events: dict, users: dict, can_ma
         "note": e.note if can_manage else None,
         "review_note": e.review_note if can_manage else None,
         "proof_url": e.proof_url,
-        "event_id": e.event_id,
+        "event_id": e.event_id if can_manage or e.event_id in events else None,
         # A DropTracker event's current name, or the clan's own name for an
         # event run elsewhere.
-        "event_name": events.get(e.event_id) or e.event_label,
+        "event_name": events.get(e.event_id) if e.event_id is not None else e.event_label,
         "outside_event": e.event_id is None and bool(e.event_label),
         # Whose keeping this moved GP into or out of (see the module doc).
         "holder_player_id": e.holder_player_id,
@@ -328,9 +328,13 @@ def _decorate(s, rows, can_manage: bool) -> list:
     names = dict(
         s.query(Player.player_id, Player.player_name).filter(Player.player_id.in_(pids)).all()
     ) if pids else {}
-    events = dict(
-        s.query(Event.id, Event.name).filter(Event.id.in_(eids)).all()
-    ) if eids else {}
+    from utils.event_window import hidden_before_start
+
+    events = {
+        row.id: row.name for row in s.query(
+            Event.id, Event.name, Event.status, Event.starts_at, Event.hide_until_start
+        ).filter(Event.id.in_(eids)).all() if can_manage or not hidden_before_start(row)
+    } if eids else {}
     users = dict(
         s.query(User.user_id, User.username).filter(User.user_id.in_(uids)).all()
     ) if uids else {}

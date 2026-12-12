@@ -49,6 +49,8 @@ from sqlalchemy import case, func
 from sqlalchemy import or_ as sa_or
 from sqlalchemy.exc import IntegrityError
 
+from utils.event_window import hidden_before_start
+
 from db import (
     AuditLog,
     Event,
@@ -350,6 +352,7 @@ def _summary(ev: Event) -> dict:
         "description": ev.description or None,
         "status": _effective_status(ev),
         "visibility": getattr(ev, "visibility", None) or "public",
+        "hide_until_start": bool(getattr(ev, "hide_until_start", False)),
         "starts_at": _ts(ev.starts_at),
         "ends_at": _ts(ev.ends_at),
         "has_bingo": bool(ev.has_bingo),
@@ -419,7 +422,7 @@ def _schedule_summary(ev: Event) -> str | None:
 def _signups_open(ev: Event) -> bool:
     from services.event_signup import signups_closed
 
-    return signups_closed(ev) is None
+    return not hidden_before_start(ev) and signups_closed(ev) is None
 
 
 def _signup_close_at(ev: Event):
@@ -623,17 +626,15 @@ def _member_group_ids(s, viewer_id) -> set[int]:
 
 
 def _is_restricted(ev: Event) -> bool:
-    """Whether ``ev``'s CONTENT is hidden from the general public — i.e. an
-    admin marked it ``private``, which limits the audience to event admins +
-    participating-group members (see :func:`_can_view_restricted`).
+    """Ordinary public drafts still open by link. Sealed drafts are admin-only."""
+    return hidden_before_start(ev) or getattr(ev, "visibility", None) == "private"
 
-    Being a draft is deliberately NOT restricting (web74a). A public draft is
-    readable by direct link so the "the event is coming, here's the board —
-    sign up!" Discord link opens for everyone, signed in or not; it is only
-    kept OUT of the public listing (see :func:`_is_unlisted`). Clans that want
-    their board secret before the start use ``visibility='private'``, which
-    hides drafts exactly as before."""
-    return (getattr(ev, "visibility", None) or "public") == "private"
+
+def _reveal_setting(body):
+    value = body.get("hide_until_start", False)
+    if not isinstance(value, bool):
+        abort_problem(422, "Invalid visibility", "hide_until_start must be a boolean.")
+    return value
 
 
 def _is_unlisted(ev: Event) -> bool:
@@ -647,36 +648,17 @@ def _is_unlisted(ev: Event) -> bool:
 
 
 def _can_view_restricted(s, viewer_id, ev: Event) -> bool:
-    """Audience for a restricted (private) event, and for the listing of an
-    unlisted one: event admins, plus MEMBERS of any participating group.
-    Members get the event page (and its sign-up panel) as soon as the event
-    exists, so a private event stays visible to the clan running it. Denials
-    go through :func:`_deny_restricted`: signed-in outsiders get a reasoned
-    403, anonymous viewers the anonymized 404."""
+    """Only admins before a requested reveal, then the ordinary clan audience."""
     if _is_event_admin(s, viewer_id, ev):
         return True
-    if viewer_id is None:
+    if viewer_id is None or hidden_before_start(ev):
         return False
     return bool(participating_group_ids(s, ev) & _member_group_ids(s, viewer_id))
 
 
 def _deny_restricted(ev: Event, viewer_id) -> None:
-    """Deny a restricted (private) event to a viewer who failed
-    :func:`_can_view_restricted`.
-
-    Signed-in viewers get a 403 carrying a machine-readable ``code``
-    (``event_private``) so the site can say WHY instead of a blank 404
-    (web57a). This deliberately reveals that the event exists to any signed-in
-    account — but nothing else about it. Anonymous viewers RETURN instead of
-    aborting: the caller falls through to its usual missing-resource 404, so
-    logged-out probing still can't distinguish a restricted event from a
-    nonexistent one.
-
-    Privacy is the only denial reason left since web74a made public drafts
-    publicly readable — a private draft is denied for being private, which is
-    the durable reason (it stays denied once it goes live).
-    """
-    if viewer_id is None:
+    """Let callers return 404 for unrevealed events, even to signed-in users."""
+    if viewer_id is None or hidden_before_start(ev):
         return
     abort_problem(
         403,
@@ -1217,6 +1199,8 @@ async def list_events():
 
             out = []
             for ev in events:
+                if hidden_before_start(ev) and not _is_event_admin(s, viewer_id, ev):
+                    continue
                 eff = _effective_status(ev)
                 # Unlisted = draft (not started yet) OR private: both stay out
                 # of an outsider's listing, and both stay in the listing of
@@ -4974,6 +4958,7 @@ async def create_event():
                 description=(body.get("description") or None),
                 status="draft",
                 visibility=visibility,
+                hide_until_start=_reveal_setting(body),
                 starts_at=_dt(body.get("starts_at")),
                 ends_at=_dt(body.get("ends_at")),
                 has_bingo=False,
@@ -5134,6 +5119,7 @@ def _event_settings_snapshot(ev) -> dict:
     return {
         "name": getattr(ev, "name", None),
         "visibility": getattr(ev, "visibility", None),
+        "hide_until_start": bool(getattr(ev, "hide_until_start", False)),
         "mode": getattr(ev, "mode", None),
         "kind": getattr(ev, "kind", None),
         "formation_mode": getattr(ev, "formation_mode", None),
@@ -5184,6 +5170,11 @@ async def update_event(event_id: int):
                 ev.name = name
             if "description" in body:
                 ev.description = body.get("description") or None
+            if "hide_until_start" in body:
+                value = _reveal_setting(body)
+                if ev.status != "draft" and value != bool(getattr(ev, "hide_until_start", False)):
+                    abort_problem(409, "Event already started", "Only drafts can change the reveal.")
+                ev.hide_until_start = value
             if "visibility" in body:
                 vis = body.get("visibility") or "public"
                 if vis not in EVENT_VISIBILITIES:
@@ -5587,7 +5578,25 @@ async def update_event(event_id: int):
                 from services.event_schedule import parse_config
 
                 _apply_schedule(s, ev, parse_config(ev.schedule_config))
-            if any(k in body for k in ("name", "description", "starts_at", "ends_at")):
+            if "hide_until_start" in body or (
+                    "starts_at" in body and getattr(ev, "hide_until_start", False)):
+                if hidden_before_start(ev):
+                    # Changing a privacy setting must not delete existing Discord
+                    # conversations, roles or scheduled events as a side effect.
+                    from db.models import EventGuild, EventTeamDiscord
+
+                    if (s.query(EventTeamDiscord.id).filter(
+                            EventTeamDiscord.event_id == event_id,
+                            sa_or(EventTeamDiscord.channel_id.isnot(None),
+                                  EventTeamDiscord.role_id.isnot(None),
+                                  EventTeamDiscord.voice_channel_id.isnot(None))).first()
+                            or s.query(EventGuild.id).filter(
+                                EventGuild.event_id == event_id,
+                                EventGuild.discord_scheduled_event_id.isnot(None)).first()):
+                        abort_problem(409, "Already published to Discord",
+                                      "Remove the Discord event or team channels and roles before hiding this draft.")
+                _sync_team_discord(s, ev)
+            if any(k in body for k in ("name", "description", "starts_at", "ends_at", "hide_until_start")):
                 # Flip synced guild rows back to pending so the bot edits the
                 # live Discord scheduled event (never re-creates: the row
                 # keeps its discord_scheduled_event_id).
@@ -7418,6 +7427,8 @@ async def add_team(event_id: int):
                 abort_problem(404, "Event not found", f"No event {event_id}.")
             _assert_event_admin(s, user_id, ev)
             _assert_event_not_past(ev)
+            if getattr(ev, "formation_mode", None) == "solo":
+                abort_problem(409, "Free-for-all", "Add individual players through sign-ups.")
             if (getattr(ev, "kind", None) or "standard") in COMPETITION_EVENT_KINDS:
                 from services.competition_setup import event_race_format
 
@@ -7776,6 +7787,8 @@ async def join_event(event_id: int):
         with db_session() as s:
             ev = _load_event_or_404(s, event_id)
             _assert_roster_open(ev)
+            if hidden_before_start(ev):
+                abort_problem(404, "Event not found", f"No event {event_id}.")
             # Self sign-ups shut when the event begins unless it allows late
             # ones (web70a); admin placement is unaffected (roster_open above).
             _assert_signups_open(ev)
@@ -7987,6 +8000,8 @@ async def admin_add_member(event_id: int, team_id: int):
                 abort_problem(404, "Team not found", f"No team {team_id} in this event.")
             # web119a: a staff-hosted clan's leaders manage their own roster.
             as_staff = _assert_team_manager(s, user_id, ev, team)
+            if getattr(ev, "formation_mode", None) == "solo":
+                abort_problem(409, "Free-for-all", "Add individual players through sign-ups.")
             if not isinstance(player_id, int):
                 abort_problem(422, "Invalid player_id", "'player_id' must be an integer.")
             player = s.query(Player).filter(Player.player_id == player_id).first()
@@ -8137,6 +8152,8 @@ async def admin_add_members_bulk(event_id: int, team_id: int):
             if not team:
                 abort_problem(404, "Team not found", f"No team {team_id} in this event.")
             as_staff = _assert_team_manager(s, user_id, ev, team)
+            if getattr(ev, "formation_mode", None) == "solo":
+                abort_problem(409, "Free-for-all", "Add individual players through sign-ups.")
 
             hits = _resolve_bulk_names(s, cleaned, seen_keys)
             resolved_ids = list({h.player_id for h in hits.values() if h is not None})
@@ -8724,7 +8741,7 @@ async def signup_all_members_route(event_id: int):
 
 @events_bp.post("/events/<int:event_id>/signups")
 async def add_event_signups(event_id: int):
-    """Managers add chosen players to a sign-up pool by hand: body
+    """Managers add chosen players to a sign-up pool or free-for-all: body
     ``{player_ids: [int]}`` (picked from search) or ``{names: [str]}`` (a
     pasted list, resolved like the team bulk add), plus an optional
     ``group_id`` scoping a clan-vs-clan event to one clan. Same permissions as
@@ -8803,6 +8820,9 @@ async def add_event_signups(event_id: int):
                     added_by=user_id)
             except SignupError as e:
                 abort_problem(e.status, e.title, e.detail)
+            except IntegrityError:
+                s.rollback()
+                abort_problem(409, "Sign-ups changed", "Refresh the roster and try again.")
             label = {pid: name for pid, name, _ in players}
             guests = set(result.get("guests") or ())
             added = [{"id": pid, "name": label[pid], "guest": pid in guests}
@@ -8810,6 +8830,8 @@ async def add_event_signups(event_id: int):
             skipped += [{"name": label[pid], "reason": reason}
                         for pid, reason in result["skipped"].items()]
             if added:
+                if ev.formation_mode == "solo":
+                    _sync_team_discord(s, ev)
                 s.add(AuditLog(
                     actor_user_id=user_id, group_id=ev.group_id or scope_gid,
                     event_id=ev.id,
@@ -8919,6 +8941,8 @@ async def post_signup_message(event_id: int):
                 abort_problem(422, "Sign-ups closed",
                               "Set the event to let players sign up first "
                               "(self-join, auto-assign, or sign-up pool).")
+            if hidden_before_start(ev):
+                abort_problem(409, "Event hidden", "Wait until the event starts to post sign-ups.")
             # Don't post a button nobody can use (web70a).
             shut = signups_closed(ev)
             if shut:

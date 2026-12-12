@@ -330,3 +330,14 @@ def test_task_page_paths_and_refusals(monkeypatch):
         pe._task_page(s, _ev(), _detail(tasks_hidden=True), 1, None)
     with pytest.raises(pe._Missing):
         pe._task_page(s, _ev(kind="loot_sweep"), _detail(), 1, None)
+
+
+def test_hidden_draft_denies_rostered_plugin_viewer(monkeypatch):
+    import web_api.routes.events as routes
+
+    event = _ev(status="draft", hide_until_start=True, starts_at=None)
+    monkeypatch.setattr(routes, "_is_event_admin", lambda s, uid, ev: uid == 7)
+    monkeypatch.setattr(pe, "_team_of", lambda *a: object())
+    player = SimpleNamespace(player_id=1)
+    assert not pe.can_view(None, event, player, 2)
+    assert pe.can_view(None, event, player, 7)

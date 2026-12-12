@@ -135,9 +135,11 @@ def _may_watch_event(user_id, event_id: int) -> bool:
             if ev is None:
                 return False
             restricted = _is_restricted(ev)
-            _event_privacy_cache[event_id] = (
-                _time.monotonic() + _EVENT_PRIVACY_TTL, restricted
-            )
+            # A draft may be concealed or rescheduled at any moment.
+            if ev.status != "draft":
+                _event_privacy_cache[event_id] = (
+                    _time.monotonic() + _EVENT_PRIVACY_TTL, restricted
+                )
             if not restricted:
                 return True
             if user_id is None:

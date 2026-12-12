@@ -272,3 +272,10 @@ class TestSyncEventGuilds:
         se.sync_event_guilds(s, ev(discord_guild_id="111"))
         assert zombie.sync_status == "delete_pending"
         assert s.added == []
+
+
+def test_hidden_draft_suppresses_immediate_discord_mirror():
+    event = ev(hide_until_start=True, discord_guild_id="7", discord_event_policy="immediate")
+    assert se.desired_guild_ids(event, ["9"]) == set()
+    event.status = "active"
+    assert se.desired_guild_ids(event, ["9"]) == {"7", "9"}

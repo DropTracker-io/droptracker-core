@@ -143,6 +143,10 @@ def can_view(s, ev, player, user_id, group_ids=None) -> bool:
     """Roster, event admin, or a member of a group taking part."""
     from web_api.routes.events import _is_event_admin, participating_group_ids
 
+    from utils.event_window import hidden_before_start
+
+    if hidden_before_start(ev):
+        return user_id is not None and _is_event_admin(s, user_id, ev)
     if _team_of(s, ev.id, player.player_id) is not None:
         return True
     if user_id is not None and _is_event_admin(s, user_id, ev):
@@ -876,9 +880,14 @@ def list_events(s, player, now=None) -> list:
         group_names = dict(s.query(Group.group_id, Group.group_name)
                            .filter(Group.group_id.in_(owner_ids)).all())
 
+    from utils.event_window import hidden_before_start
+    from web_api.routes.events import _is_event_admin
+
     order = {"active": 0, "draft": 1, "past": 2}
     out = []
     for ev, team in list(rostered.values()) + [(ev, None) for ev in group_events.values()]:
+        if hidden_before_start(ev, now) and not _is_event_admin(s, _user_id(player), ev):
+            continue
         status = _effective_status(ev)
         entry = {"id": ev.id, "name": clean(ev.name, 80) or "Event",
                  "status": status, "subtitle": _subtitle(ev, status, now),

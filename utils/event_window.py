@@ -15,7 +15,16 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
+
+
+def hidden_before_start(event, now=None) -> bool:
+    """Explicit launch reveals immediately. A scheduled reveal needs no sweep."""
+    if not getattr(event, "hide_until_start", False) or event.status != "draft":
+        return False
+    start = getattr(event, "starts_at", None)
+    return start is None or (now or datetime.now(start.tzinfo)) < start
+
 
 # An activation this long after starts_at, or sooner, still counts from
 # starts_at. Later than that, the event runs from when it actually started.

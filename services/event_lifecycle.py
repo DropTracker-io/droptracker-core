@@ -1950,7 +1950,11 @@ def run_reminder_sweep(session, redis_conn, rows, due, now: datetime) -> None:
     contained (the sweep's poison-event philosophy)."""
     from services import event_engine
 
+    from utils.event_window import hidden_before_start
+
     for event in rows:
+        if hidden_before_start(event, now):
+            continue
         if event.status == "draft":
             _autostart_heads_up(session, redis_conn, event, now)
             if _is_staff_hosted(event):

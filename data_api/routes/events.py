@@ -69,6 +69,10 @@ def classify(row, now: datetime, include_private: bool = False) -> str | None:
     its end reads as past before the sweep flips it) plus the public-list
     rule for drafts described in the module docstring.
     """
+    from utils.event_window import hidden_before_start
+
+    if hidden_before_start(row, now):
+        return None
     if (row.visibility or "public") == "private" and not include_private:
         return None
     if row.status == "past":
@@ -133,7 +137,7 @@ def build_group_events(session, group_id: int, past_limit: int,
     # and drafts are filtered in SQL as far as SQL can say it, then exactly by
     # classify() so the rule lives in one place.
     rows = session.execute(text("""
-        SELECT e.id, e.group_id, e.name, e.description, e.status, e.visibility,
+        SELECT e.id, e.group_id, e.name, e.description, e.status, e.visibility, e.hide_until_start,
                e.starts_at, e.ends_at, e.kind, e.mode, e.formation_mode,
                e.allow_late_signups, e.activated_at
           FROM web_events e

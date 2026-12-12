@@ -550,7 +550,9 @@ def sync_event_team_discord(session, event) -> None:
             .all())
     if getattr(event, "status", None) == "past":
         return
-    desired = _desired_rows(session, event)
+    from utils.event_window import hidden_before_start
+
+    desired = {} if hidden_before_start(event) else _desired_rows(session, event)
     if desired:
         # No auto-created team roles/channels in a server whose events a relay
         # integration delivers (web153a) — our bot does not act there.

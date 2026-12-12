@@ -349,8 +349,14 @@ class TestQueueEntryPosts:
         # A pot transfer looks its event up (the group name, then event names:
         # no player query without a player).
         pot = _row(id=6, kind="event_transfer", source="staff", amount=-5, rsn=None, event_id=12)
-        gbd.queue_entry_posts(_Session(players=[(12, "BOTW")]), 363, [pot])
+        event = SimpleNamespace(id=12, name="BOTW", status="draft", starts_at=None,
+                                hide_until_start=False)
+        gbd.queue_entry_posts(_Session(players=[event]), 363, [pot])
         assert "the **BOTW** prize pot" in queue["sent"][1]["embed"]["description"]
+        event.hide_until_start = True
+        gbd.queue_entry_posts(_Session(players=[event]), 363, [pot])
+        assert "BOTW" not in queue["sent"][2]["embed"]["description"]
+        assert "an event prize pot" in queue["sent"][2]["embed"]["description"]
 
     def test_bond_entry_posts_bonds_and_the_bond_balance(self, queue):
         gbd.queue_entry_posts(_Session(), 363, [_row(asset="bond", source="staff", amount=3)])
