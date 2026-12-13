@@ -194,7 +194,7 @@ def build_embed(payload: dict, loc: str = "en") -> Optional[dict]:
     footer = tr("Full breakdown on the website", loc)
     wom = (payload.get("coverage") or {}).get("wom")
     if wom in ("missing", "unlinked"):
-        footer += " · " + tr("XP and kill counts need a Wise Old Man group", loc)
+        footer += " · " + tr("No XP or kill counts recorded for this period yet", loc)
     return {
         "title": f"{group.get('name') or tr('Clan', loc)} · {period_label(period, loc)}",
         "url": stats_url(group.get("id") or 0, period),

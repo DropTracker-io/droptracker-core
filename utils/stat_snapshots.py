@@ -842,6 +842,47 @@ def readings_now(db_session, player_ids: List[int], now: Optional[datetime] = No
     return {pid: _merge_rows(rows) for pid, rows in rows_by_player.items() if rows}
 
 
+def readings_at(db_session, player_ids: List[int], when: datetime) -> Dict[int, dict]:
+    """`reading_at(when)` for many players at once: `readings_now` for a
+    moment in the past. Same two passes (the 36 hours up to ``when`` first,
+    the rest of history only for what that did not settle), and nothing
+    taken after ``when`` is used. Players with no reading by then are absent.
+    """
+    recent_from = when - RECENT_WINDOW
+    recent = _edge_rows(db_session, player_ids, newest=True, after=recent_from, until=when)
+    rows_by_player: Dict[int, list] = {int(pid): list(rows) for pid, rows in recent.items()}
+    unsettled: Dict[str, List[int]] = {}
+    for pid in {int(p) for p in player_ids}:
+        have = {row.source for row in rows_by_player.get(pid, [])}
+        for name in (SOURCE_PLUGIN, SOURCE_HISCORES):
+            if name not in have:
+                unsettled.setdefault(name, []).append(pid)
+    for name, ids in unsettled.items():
+        older = _edge_rows(db_session, ids, newest=True, before=recent_from, sources=(name,))
+        for pid, rows in older.items():
+            rows_by_player.setdefault(int(pid), []).extend(rows)
+    return {pid: _merge_rows(rows) for pid, rows in rows_by_player.items() if rows}
+
+
+def baseline_readings(db_session, player_ids: List[int], start: datetime,
+                      max_age: timedelta) -> Dict[int, dict]:
+    """For many players at once, what they stood at when ``start`` arrived:
+    the newest row of each source taken in ``[start - max_age, start)``,
+    merged as `values_at` merges. Players with no row in that stretch are
+    absent.
+
+    The opposite choice to `first_readings_in_window`, for a period total
+    rather than an event: a reading from shortly before a month opens still
+    says what the player had on its first day (XP does not move while
+    logged out), so a player whose next reading comes a week in is not
+    robbed of that week. ``max_age`` bounds how stale a baseline may be:
+    past it, play nobody recorded (another client, no hiscores read) would
+    be credited to the period.
+    """
+    rows = _edge_rows(db_session, player_ids, newest=True, after=start - max_age, before=start)
+    return {pid: _merge_rows(found) for pid, found in rows.items() if found}
+
+
 def first_readings_in_window(db_session, player_ids: List[int], start: datetime,
                              end: datetime) -> Dict[int, dict]:
     """For many players at once, each one's reading at the moment of their

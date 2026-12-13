@@ -15,16 +15,16 @@ Where each number comes from:
   (``player:{id}:{YYYYMM}:total_loot``, ``leaderboard:all``).
 * **Items, sources, activity** — the hourly rollups, ranged on ``date_hour``
   (see the ``services/recap`` notes: never ``partition =``).
-* **XP, levels, boss KC, EHB, EHP, clues** — Wise Old Man. A closed month comes
-  from ``recap_wom_gains.metrics``; the month in progress is read live (cached
-  an hour); the all-time view uses current hiscores. All via
-  ``services.recap_ehb``.
+* **XP, levels, boss KC, EHB, EHP, clues** — our own snapshots
+  (``player_stat_snapshots``: plugin state sync + the hiscores poller), via
+  ``services.group_stats_store``. Months before ``STORE_SINCE`` come from the
+  Wise Old Man gains already harvested for recaps (``recap_wom_gains``). No
+  Wise Old Man call is made and no WOM group is needed (t421, ticket #589).
 * **Achievements and events** — our own event tables, roster ``IN`` + date
   range, each indexed on ``player_id``.
 
-The compute here is synchronous and reads only what is already stored. The
-WOM reads that may touch the network happen in :func:`prepare_wom`, which the
-async callers await first.
+The compute here is synchronous and reads only what is already stored; the
+async entry point runs it, stats included, in a worker thread.
 
 Omit, never zero: a source we have no data for is ``None`` in ``totals`` and
 reported in ``coverage``, so readers can hide it instead of printing 0.
@@ -203,15 +203,23 @@ def cache_ttl(window: Window) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# WOM inputs (async; awaited before the sync compute)
+# Player-stat inputs (XP, levels, KC, EHP, EHB)
 # --------------------------------------------------------------------------- #
+#: The first month our own snapshot store covers from its first day. Earlier
+#: months come from the Wise Old Man gains already harvested for recaps
+#: (``recap_wom_gains``); nothing here calls WOM.
+STORE_SINCE = "2026-12"
+
+
 @dataclass
-class WomInputs:
-    """What Wise Old Man could tell us for this window.
+class StatInputs:
+    """What we know about members' stats for this window.
 
     ``gains``: ``{player_id: {metric: [gained, start, end]}}`` (month/year).
     ``hiscores``: ``{player_id: {...}}`` current totals (all-time view).
-    ``status``: "stored" | "live" | "partial" | "missing" | "unlinked".
+    ``status``: "stored" | "live" | "partial" | "missing". (The payload still
+    carries it as ``coverage.wom``; "unlinked" is no longer produced, since
+    no Wise Old Man group is needed.)
     """
     gains: dict = field(default_factory=dict)
     hiscores: dict = field(default_factory=dict)
@@ -219,65 +227,77 @@ class WomInputs:
     months_covered: list[str] = field(default_factory=list)
 
 
-async def prepare_wom(session, group_id: int, window: Window, player_ids: list[int]) -> WomInputs:
-    """Gather the WOM side, harvesting a missing closed month on the way.
+# The recap card builds one of these from stored gains.
+WomInputs = StatInputs
 
-    Never raises; a WOM outage leaves the XP/KC columns empty and the rest of
+
+def _merge_gains(into: dict, more: dict) -> None:
+    """Fold a later stretch's gains into an earlier one's: gains add, the
+    start stays the earliest, the end becomes the latest."""
+    for pid, metrics in (more or {}).items():
+        merged = into.setdefault(int(pid), {})
+        for metric, values in metrics.items():
+            held = merged.get(metric)
+            if held is None:
+                merged[metric] = list(values)
+            else:
+                held[0] = (held[0] or 0) + (values[0] or 0)
+                held[2] = values[2]
+
+
+def _as_datetime(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+
+
+def gather_stats(session, window: Window, player_ids: list[int],
+                 now: Optional[datetime] = None) -> StatInputs:
+    """The stats side of the page, from our own snapshots
+    (``services.group_stats_store``) plus, for months before the store
+    existed, stored Wise Old Man gains.
+
+    Never raises; a failure leaves the XP/KC columns empty and the rest of
     the page intact.
     """
-    from services import recap_ehb
+    from services import group_stats_store as store
 
-    out = WomInputs()
+    out = StatInputs()
+    if not player_ids:
+        return out
     try:
-        wom_id = recap_ehb._group_wom_id(session, group_id)
         if window.kind == "all":
-            if not wom_id:
-                out.status = "unlinked"
-                return out
-            hiscores = await recap_ehb.group_hiscores(group_id)
-            if hiscores is not None:
-                out.hiscores = hiscores
-                out.status = "live"
+            out.hiscores = store.current_totals(session, player_ids, now)
+            out.status = "live" if out.hiscores else "missing"
             return out
 
-        closed = [m for m in window.months if not (window.in_progress and m == window.months[-1])]
-        have = recap_ehb.harvested_periods(session, player_ids, closed)
-        # A month with no full-metric rows yet is fetched once, on demand. Only
-        # a few per request: a year view of an un-harvested clan would
-        # otherwise be twelve calls in one page load.
-        if wom_id:
-            for month in [m for m in closed if m not in have][:3]:
-                await recap_ehb.ensure_group_month(group_id, month)
-            have = recap_ehb.harvested_periods(session, player_ids, closed)
-        gains = recap_ehb.stored_metrics(session, player_ids, sorted(have)) if have else {}
-        covered = sorted(have)
+        gains: dict = {}
+        covered: list[str] = []
+        legacy = [m for m in window.months if m < STORE_SINCE]
+        ours = [m for m in window.months if m >= STORE_SINCE]
+        if legacy:
+            from services import recap_ehb
 
-        if window.in_progress and wom_id:
-            live = await recap_ehb.live_group_gains(group_id, window.months[-1])
-            if live is not None:
-                covered.append(window.months[-1])
-                for pid, metrics in live.items():
-                    merged = gains.setdefault(int(pid), {})
-                    for metric, values in metrics.items():
-                        held = merged.get(metric)
-                        if held is None:
-                            merged[metric] = list(values)
-                        else:
-                            held[0] = (held[0] or 0) + (values[0] or 0)
-                            held[2] = values[2]
+            _merge_gains(gains, recap_ehb.stored_metrics(session, player_ids, legacy))
+            covered.extend(sorted(recap_ehb.harvested_periods(session, player_ids, legacy)))
+        if ours:
+            start = max(_as_datetime(window.start), _as_datetime(f"{STORE_SINCE}-01 00:00:00"))
+            measured = store.period_gains(session, player_ids, start, _as_datetime(window.end), now)
+            if measured:
+                _merge_gains(gains, measured)
+                covered.extend(ours)
         out.gains = gains
         out.months_covered = covered
-        if not wom_id and not covered:
-            out.status = "unlinked"
-        elif not covered:
+        if not covered:
             out.status = "missing"
         elif len(covered) == len(window.months):
             out.status = "live" if window.in_progress else "stored"
         else:
             out.status = "partial"
     except Exception as e:
-        logger.warning("clan stats WOM inputs failed for group %s %s: %s",
-                       group_id, window.period, e, exc_info=True)
+        logger.warning("clan stats player stats failed for %s: %s", window.period, e, exc_info=True)
+        try:
+            session.rollback()
+        except Exception:
+            pass
     return out
 
 
@@ -850,7 +870,7 @@ def _sum_or_none(members: list[dict], key: str, available: bool):
 # --------------------------------------------------------------------------- #
 # Compute
 # --------------------------------------------------------------------------- #
-def member_table(session, player_ids: list[int], window: Window, wom: WomInputs,
+def member_table(session, player_ids: list[int], window: Window, wom: StatInputs,
                  *, with_items: bool = True) -> dict:
     """Everything except the group header and the feeds — the part the recap
     card reuses. Synchronous; reads only stored data plus ``wom``."""
@@ -912,7 +932,7 @@ def member_table(session, player_ids: list[int], window: Window, wom: WomInputs,
     }
 
 
-def compute(session, group_id: int, window: Window, wom: WomInputs) -> Optional[dict]:
+def compute(session, group_id: int, window: Window, wom: Optional[StatInputs] = None) -> Optional[dict]:
     """The full clan stats payload, or None for an unknown group."""
     from services.recap import MAX_ROSTER_FOR_RECAP, _visible_group_player_ids
 
@@ -925,6 +945,8 @@ def compute(session, group_id: int, window: Window, wom: WomInputs) -> Optional[
     player_ids = _visible_group_player_ids(session, group_id)
     if len(player_ids) > MAX_ROSTER_FOR_RECAP:
         return None
+    if wom is None:
+        wom = gather_stats(session, window, player_ids)
 
     table = member_table(session, player_ids, window, wom) if player_ids else {
         "members": [], "totals": {"members_total": 0, "members_active": 0},
@@ -967,8 +989,11 @@ def compute(session, group_id: int, window: Window, wom: WomInputs) -> Optional[
         "data_since": DATA_SINCE,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "coverage": {
+            # Named for where these numbers used to come from; the web's
+            # schema keys on it. ``stats_source`` says where they come from.
             "wom": wom.status,
             "wom_months": wom.months_covered,
+            "stats_source": "droptracker",
             "sources": npc_ok,
             "items": window.kind != "all",
         },
@@ -1053,21 +1078,7 @@ async def get_group_stats(group_id: int, period: Optional[str]) -> Optional[dict
                 break
 
     try:
-        from db import Session
-
-        session = Session()
-        try:
-            from services.recap import _visible_group_player_ids
-
-            player_ids = _visible_group_player_ids(session, group_id)
-            wom = await prepare_wom(session, group_id, window, player_ids)
-            session.rollback()
-            payload = await asyncio.to_thread(_compute_in_thread, group_id, window, wom)
-        finally:
-            try:
-                session.close()
-            except Exception:
-                pass
+        payload = await asyncio.to_thread(_compute_in_thread, group_id, window)
         if payload is not None and conn is not None:
             try:
                 conn.setex(key, cache_ttl(window),
@@ -1083,12 +1094,12 @@ async def get_group_stats(group_id: int, period: Optional[str]) -> Optional[dict
                 pass
 
 
-def _compute_in_thread(group_id: int, window: Window, wom: WomInputs) -> Optional[dict]:
+def _compute_in_thread(group_id: int, window: Window) -> Optional[dict]:
     from db import Session
 
     session = Session()
     try:
-        return compute(session, group_id, window, wom)
+        return compute(session, group_id, window)
     finally:
         try:
             session.rollback()
