@@ -947,6 +947,31 @@ def _stamp_member_sync(wom_id, ok: bool) -> None:
         pass
 
 
+def _rank_role_wom_ids(wom_by_group: dict) -> set:
+    """WOM ids of the groups with clan rank → Discord role sync on. They sync
+    on a shorter interval because their ranks come from this sync. Empty on
+    any error: they then keep their normal interval."""
+    try:
+        from services.rank_roles import enabled_group_ids
+
+        return {wom_by_group[gid] for gid in enabled_group_ids() if gid in wom_by_group}
+    except Exception:
+        return set()
+
+
+def _request_rank_role_pass(group_db_id: int) -> None:
+    """Fresh ranks and roster just landed: ask the core bot for a rank-role
+    pass now rather than at its next 30-minute check. Only for groups that
+    have the sync on. Best-effort."""
+    try:
+        from services import rank_roles
+
+        if group_db_id in rank_roles.enabled_group_ids():
+            rank_roles.request_sync(group_db_id)
+    except Exception:
+        pass
+
+
 def _scheduled_sync_due(wom_ids: list) -> list:
     """The WOM group ids whose scheduled sync is due this round.
 
@@ -961,14 +986,17 @@ def _scheduled_sync_due(wom_ids: list) -> list:
         wom_by_group = {int(gid): str(wom) for gid, wom in rows}
         paid = {wom_by_group[int(gid)] for gid in effective_group_tiers(session, list(wom_by_group))
                 if int(gid) in wom_by_group}
+        ranked = _rank_role_wom_ids(wom_by_group)
         due = due_wom_ids(
             wom_ids, paid,
             redis_client.client.hgetall(SYNC_OK_HASH),
             redis_client.client.hgetall(SYNC_FAIL_HASH),
             time.time(),
+            ranked,
         )
         app_logger.log(log_type="access",
-                       data=f"Scheduled WOM member sync: {len(due)} of {len(wom_ids)} groups due ({len(paid)} on a paid tier)",
+                       data=(f"Scheduled WOM member sync: {len(due)} of {len(wom_ids)} groups due "
+                             f"({len(paid)} on a paid tier, {len(ranked)} syncing rank roles)"),
                        app_name="core", description="update_group_members")
         return due
     except Exception as e:
@@ -1179,6 +1207,7 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
         )
         session.rollback()
 
+    _request_rank_role_pass(group_db_id)
     return {"added": added_count, "removed": removed_count, "skipped_removals": skip_removals, "fetched": True}
 
 

@@ -1,8 +1,9 @@
 """Scheduling logic for the WOM group-membership sync.
 
 The round still fires hourly, but since 2026-11-11 each round only syncs the
-groups that are DUE: every 12 hours, or every 6 for a group on a paid tier
-(see ``group_sync_due`` at the bottom). WiseOldMan asked us to cut request
+groups that are DUE: every 12 hours, or every 6 for a group on a paid tier,
+or every 2 for a group syncing Discord roles from clan ranks (see
+``group_sync_due`` at the bottom). WiseOldMan asked us to cut request
 volume and this sync was 59% of everything we sent them.
 
 The "pure half" of ``bots.main.start_group_sync`` (same pattern as
@@ -119,6 +120,11 @@ SYNC_FAIL_HASH = "wom:member_sync:fail"
 
 FREE_SYNC_SECONDS = int(float(os.getenv("WOM_MEMBER_SYNC_HOURS", "12")) * 3600)
 PAID_SYNC_SECONDS = int(float(os.getenv("WOM_MEMBER_SYNC_PAID_HOURS", "6")) * 3600)
+# A group that syncs Discord roles from clan ranks (services/rank_roles)
+# reads them from this sync, so 12 hours left a new member on the wrong role
+# for half a day (ticket #588). Few groups use it, so the extra WOM calls are
+# small. The round's 60-minute tick is the floor.
+RANK_ROLE_SYNC_SECONDS = int(float(os.getenv("WOM_MEMBER_SYNC_RANK_ROLE_HOURS", "2")) * 3600)
 # A fetch that returned nothing (WOM error, empty or deleted group) is retried
 # sooner than a full interval, but not every round.
 FAILED_SYNC_RETRY_SECONDS = int(float(os.getenv("WOM_MEMBER_SYNC_RETRY_HOURS", "3")) * 3600)
@@ -127,8 +133,9 @@ FAILED_SYNC_RETRY_SECONDS = int(float(os.getenv("WOM_MEMBER_SYNC_RETRY_HOURS", "
 DUE_SLACK_SECONDS = 600
 
 
-def sync_interval_seconds(is_paid: bool) -> int:
-    return PAID_SYNC_SECONDS if is_paid else FREE_SYNC_SECONDS
+def sync_interval_seconds(is_paid: bool, rank_roles: bool = False) -> int:
+    interval = PAID_SYNC_SECONDS if is_paid else FREE_SYNC_SECONDS
+    return min(interval, RANK_ROLE_SYNC_SECONDS) if rank_roles else interval
 
 
 def _epoch(raw) -> Optional[float]:
@@ -142,13 +149,14 @@ def _epoch(raw) -> Optional[float]:
         return None
 
 
-def group_sync_due(last_ok, last_fail, is_paid: bool, now: float) -> bool:
+def group_sync_due(last_ok, last_fail, is_paid: bool, now: float,
+                   rank_roles: bool = False) -> bool:
     """Whether one group's scheduled membership sync is due. PURE.
 
     A group never synced (or with an unreadable stamp) is due. After a failed
     attempt it waits FAILED_SYNC_RETRY_SECONDS, never longer than its interval.
     """
-    interval = sync_interval_seconds(is_paid)
+    interval = sync_interval_seconds(is_paid, rank_roles)
     ok, fail = _epoch(last_ok), _epoch(last_fail)
     if ok is not None and now - ok < interval - DUE_SLACK_SECONDS:
         return False
@@ -157,7 +165,8 @@ def group_sync_due(last_ok, last_fail, is_paid: bool, now: float) -> bool:
     return True
 
 
-def due_wom_ids(wom_ids, paid_wom_ids, ok_stamps, fail_stamps, now: float) -> list:
+def due_wom_ids(wom_ids, paid_wom_ids, ok_stamps, fail_stamps, now: float,
+                rank_role_wom_ids=()) -> list:
     """The subset of ``wom_ids`` due now, in the order given. PURE.
 
     ``ok_stamps``/``fail_stamps`` are the two Redis hashes as read (keys and
@@ -173,7 +182,9 @@ def due_wom_ids(wom_ids, paid_wom_ids, ok_stamps, fail_stamps, now: float) -> li
 
     ok, fail = _norm(ok_stamps), _norm(fail_stamps)
     paid = {str(w) for w in (paid_wom_ids or ())}
+    ranked = {str(w) for w in (rank_role_wom_ids or ())}
     return [
         w for w in wom_ids
-        if group_sync_due(ok.get(str(w)), fail.get(str(w)), str(w) in paid, now)
+        if group_sync_due(ok.get(str(w)), fail.get(str(w)), str(w) in paid, now,
+                          str(w) in ranked)
     ]

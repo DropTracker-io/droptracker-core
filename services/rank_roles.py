@@ -2,9 +2,13 @@
 
 A group maps the in-game clan ranks its members hold to roles in its Discord
 server, and the core bot keeps those roles matched to the ranks. v1 reads the
-ranks from **WiseOldMan**: the hourly membership sync already caches every
+ranks from **WiseOldMan**: the membership sync already caches every
 member's WOM group role (``utils/clan_ranks.py``, ``clanrank:{wom_id}``), and
-WOM's roles are the OSRS clan rank list. Only members who have claimed an RSN
+WOM's roles are the OSRS clan rank list. That sync runs every 2 hours for a
+group with this on (``services/group_sync_gate.RANK_ROLE_SYNC_SECONDS``;
+12h/6h for other groups) and asks for a pass as soon as it lands, so a
+promotion or new member reaches Discord within about 2 hours, or straight
+away after ``/sync-wom``. Only members who have claimed an RSN
 (``players.user_id`` → ``users.discord_id``) can be given a role; there is no
 other way to know which Discord account is which clanmate.
 
@@ -994,8 +998,9 @@ async def _sync_group(bot, group_id: int, mode: str, status: dict, previous: dic
     rank_map = read_rank_map(ctx.wom_id)
     if rank_map is None:
         status["state"] = "waiting_for_ranks"
-        status["message"] = ("No clan ranks from WiseOldMan yet. They arrive with the hourly "
-                             "member sync once your WiseOldMan group has been synced in game.")
+        status["message"] = ("No clan ranks from WiseOldMan yet. They arrive with the next "
+                             "member sync (every 2 hours) once your WiseOldMan group has been "
+                             "synced in game.")
         return
 
     roles = [dict(r) for r in await http.get_roles(int(ctx.guild_id))]

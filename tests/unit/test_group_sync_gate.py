@@ -189,3 +189,30 @@ class TestDueWomIds:
             return count
         assert syncs_in_a_day(False) == 2
         assert syncs_in_a_day(True) == 4
+
+
+class TestRankRoleGroups:
+    """Groups syncing Discord roles from clan ranks read those ranks from this
+    sync, so they run on a short interval (ticket #588)."""
+
+    def test_rank_role_group_waits_two_hours(self):
+        assert not gate.group_sync_due(NOW - 1 * HOUR, None, False, NOW, rank_roles=True)
+        assert gate.group_sync_due(NOW - 2 * HOUR, None, False, NOW, rank_roles=True)
+
+    def test_never_slower_than_its_tier(self, monkeypatch):
+        monkeypatch.setattr(gate, "RANK_ROLE_SYNC_SECONDS", 24 * HOUR)
+        assert gate.sync_interval_seconds(True, rank_roles=True) == gate.PAID_SYNC_SECONDS
+        assert gate.sync_interval_seconds(False, rank_roles=True) == gate.FREE_SYNC_SECONDS
+
+    def test_due_wom_ids_uses_the_rank_role_set(self):
+        stamp = str(int(NOW - 3 * HOUR)).encode()
+        ok = {b"1": stamp, b"2": stamp}
+        assert gate.due_wom_ids([1, 2], set(), ok, {}, NOW, {"2"}) == [2]
+
+    def test_a_steady_day_is_twelve_syncs(self):
+        last, count = None, 0
+        for tick in range(24):
+            now = NOW + tick * HOUR
+            if gate.group_sync_due(last, None, False, now, rank_roles=True):
+                last, count = now + 240, count + 1
+        assert count == 12
