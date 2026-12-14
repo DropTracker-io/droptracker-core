@@ -799,6 +799,19 @@ async def pb_processor(pb_data, external_session=None, world_type="main"):
             if notify_reason == "config" and group_id in pb_withheld:
                 debug_print(f"PB not posted for group {group_id}: {pb_withheld[group_id]}")
                 notify_reason = None
+            if notify_reason is None:
+                # Always-announce list (bug #282): a listed NPC posts its new
+                # PBs even with notify_pbs off or the group's PB filters
+                # holding it back. Fail-closed, like the drop path.
+                try:
+                    from db.notification_always_list import always_announce_reason
+                    always_hit = always_announce_reason(session, group_id, npc_name=npc_name)
+                except Exception as e:
+                    always_hit = None
+                    print(f"[AlwaysList] PB lookup failed for group {group_id}: {e}")
+                if always_hit:
+                    notify_reason = "always_list"
+                    debug_print(f"Group {group_id}: {always_hit}")
             if notify_reason is None and int(group_points_result.get("total_points_awarded", 0)) > 0:
                 # notify_pbs is off (or the group's PB filters held it back) but points landed: the notify_points_awarded
                 # toggle (opt-in, default OFF) announces the PB so points are never

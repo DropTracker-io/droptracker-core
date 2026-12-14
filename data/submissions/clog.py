@@ -421,6 +421,22 @@ async def clog_processor(clog_data, external_session=None, world_type="main"):
                 from utils.clog_collections import suppressed_by_mode
                 if suppressed_by_mode(clog_modes[group_id], completed_collection, item_id, item_name):
                     notify_reason = None
+            if notify_reason is None:
+                # Always-announce list (bug #282): rewards that are handed out
+                # rather than dropped (fire cape, infernal cape) only ever reach
+                # us as a new slot, so a listed item or NPC posts here even with
+                # notify_clogs off or a "completed pages" mode. Fail-closed.
+                try:
+                    from db.notification_always_list import always_announce_reason
+                    always_hit = always_announce_reason(
+                        session, group_id, item_name=item_name, npc_name=npc
+                    )
+                except Exception as e:
+                    always_hit = None
+                    print(f"[AlwaysList] Clog lookup failed for group {group_id}: {e}")
+                if always_hit:
+                    notify_reason = "always_list"
+                    debug_print(f"Group {group_id}: {always_hit}")
             if notify_reason is None and int(group_points_result.get("total_points_awarded", 0)) > 0:
                 # notify_clogs is off (or the slot completes no page) but points landed: the notify_points_awarded
                 # toggle (opt-in, default OFF) announces the slot so points are never
