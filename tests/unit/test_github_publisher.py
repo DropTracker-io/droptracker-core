@@ -499,3 +499,53 @@ class TestUpdateGithubPagesWebhookGate:
                             lambda limit=120, urls=None: [f"enc-{u}" for u in urls])
         updater._update_github_pages(urls)
         assert json.loads(commits[0]["content/core.json"]) == [f"enc-url-{i}" for i in range(40)]
+
+
+class TestEncryptionKeyFiles:
+    """Today's AND tomorrow's key file go out in one run. Before 2026-12-15 only
+    the first missing one did, so after the publisher had been down, clients
+    already on tomorrow's date (UTC+ zones) waited another 30+ minutes."""
+
+    def _updater(self, monkeypatch):
+        from contextlib import contextmanager
+
+        row = SimpleNamespace(config_value="k" * 44)
+
+        class _Q:
+            def where(self, *a, **k):
+                return self
+
+            def first(self):
+                return row
+
+        @contextmanager
+        def _session():
+            yield SimpleNamespace(query=lambda *a, **k: _Q(), commit=lambda: None)
+
+        monkeypatch.setattr(gh, "Session", _session)
+        updater = gh.GithubPagesUpdater.__new__(gh.GithubPagesUpdater)
+        monkeypatch.setattr(updater, "_is_valid_fernet_key", lambda key: True)
+        return updater
+
+    def _dates(self):
+        from datetime import datetime, timedelta
+        now = datetime.now()
+        return now.strftime("%Y%m%d"), (now + timedelta(days=1)).strftime("%Y%m%d")
+
+    def test_both_missing_both_returned(self, monkeypatch):
+        updater = self._updater(monkeypatch)
+        today, tomorrow = self._dates()
+        files = updater._prepare_encryption_key_update(listing={})
+        assert [p for p, _ in files] == [f"content/{today}-k.txt", f"content/{tomorrow}-k.txt"]
+
+    def test_only_tomorrow_missing(self, monkeypatch):
+        updater = self._updater(monkeypatch)
+        today, tomorrow = self._dates()
+        files = updater._prepare_encryption_key_update(listing={f"content/{today}-k.txt": 1})
+        assert [p for p, _ in files] == [f"content/{tomorrow}-k.txt"]
+
+    def test_none_missing_is_empty(self, monkeypatch):
+        updater = self._updater(monkeypatch)
+        today, tomorrow = self._dates()
+        listing = {f"content/{today}-k.txt": 1, f"content/{tomorrow}-k.txt": 1}
+        assert updater._prepare_encryption_key_update(listing=listing) == []

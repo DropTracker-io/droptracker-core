@@ -307,9 +307,7 @@ class GithubPagesUpdater:
         if news_file:
             files_to_update.append(news_file)
 
-        encryption_key_file = self._prepare_encryption_key_update(listing)
-        if encryption_key_file:
-            files_to_update.append(encryption_key_file)
+        files_to_update.extend(self._prepare_encryption_key_update(listing) or [])
 
         encrypted_webhooks = []
         if publish_urls is None:
@@ -386,7 +384,8 @@ class GithubPagesUpdater:
     def _prepare_news_update(self, listing=None):
         """
         Prepare the news file update but don't commit it yet.
-        Returns a tuple of (file_path, content) if an update is needed, None otherwise.
+        Returns a list of (file_path, content) for every missing key file
+        (today's and tomorrow's), empty when both exist.
         ``listing`` is the pre-fetched ``content/`` directory dict; change
         detection compares blob shas so no per-file fetch is needed.
         """
@@ -460,17 +459,22 @@ class GithubPagesUpdater:
                             return False
                         raise
 
+                # Both days in one run. Returning only the first missing file
+                # meant tomorrow's key waited for the next run (30+ min), and
+                # webhook-mode clients already on tomorrow's date (UTC+ zones)
+                # cannot load their endpoints without it.
+                missing = []
                 try:
                     if not _exists(current_key_file):
                         print(f"Creating today's encryption key file: {current_key_file}")
-                        return (current_key_file, encryption_key_content)
+                        missing.append((current_key_file, encryption_key_content))
                     if not _exists(tomorrow_key_file):
                         print(f"Creating tomorrow's encryption key file: {tomorrow_key_file}")
-                        return (tomorrow_key_file, encryption_key_content)
+                        missing.append((tomorrow_key_file, encryption_key_content))
                 except github.GithubException as e:
                     print(f"Error checking encryption key file: {e}")
-                    return None
-        return None
+                return missing
+        return []
 
     def _is_valid_fernet_key(self, key):
         """
@@ -510,9 +514,8 @@ class GithubPagesUpdater:
         Updates the current encryption key.
         This is a standalone method that can be called independently.
         """
-        encryption_key_file = self._prepare_encryption_key_update()
-        if encryption_key_file:
-            self.update_file(encryption_key_file[0], encryption_key_file[1])
+        for path, content in self._prepare_encryption_key_update() or []:
+            self.update_file(path, content)
 
     def update_file(self, file_path, new_content):
         """

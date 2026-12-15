@@ -26,6 +26,7 @@ from services import redis_updates
 #from db.update_player_total import update_player_in_redis
 from lootboard.generator import generate_server_board
 from utils.github import GithubPagesUpdater
+from utils.supervised_task import supervise
 
 from utils.redis import redis_client
 
@@ -718,7 +719,17 @@ async def github_update_loop():
     app_logger.log(log_type="access", data=f"Started GitHub update loop", app_name="player_updates", description="github_update_loop")
 
     while not shutdown_event.is_set():
-        last_update = redis_client.client.get("github_update_last_timestamp")
+        # The Redis gate must sit inside error handling too. On 2026-12-12 the
+        # box rebooted, this first .get() hit "Redis is loading the dataset in
+        # memory", the exception ended the task, and nothing was published for
+        # three days: webhook-mode plugins could not load their dated endpoint
+        # file and stopped submitting. A Redis error now just retries shortly.
+        try:
+            last_update = redis_client.client.get("github_update_last_timestamp")
+        except Exception as e:
+            print(f"GitHub update loop: Redis gate read failed, retrying in 60s: {e}")
+            await sleep_with_watchdog_heartbeats(60)
+            continue
         last_update_dt = None
         if last_update:
             try:
@@ -738,7 +749,11 @@ async def github_update_loop():
             await sleep_with_watchdog_heartbeats(int(remaining.total_seconds()) + 1)
             continue
 
-        redis_client.client.set("github_update_last_timestamp", datetime.now().isoformat())
+        try:
+            redis_client.client.set("github_update_last_timestamp", datetime.now().isoformat())
+        except Exception as e:
+            # Publishing matters more than the gate; carry on without it.
+            print(f"GitHub update loop: could not set the Redis gate, publishing anyway: {e}")
         try:
             # Send watchdog heartbeat before GitHub update
             await send_watchdog_heartbeat()
@@ -768,17 +783,33 @@ async def github_update_loop():
         # ONLY publisher; heartbeat's competing 15-minute task was removed).
         await sleep_with_watchdog_heartbeats(600)
 
+async def _report_loop_crash(name, exc, crashes):
+    """A supervised loop raised: say so in the automation channel."""
+    from services.automation_updates import report_run
+    await report_run(name, ok=False, changes=[],
+                     error=f"crashed (#{crashes}), restarting: {exc!r}"[:400])
+
+
 # Background task for player updates
 @app.before_serving
 async def setup_background_tasks():
-    app.update_task = asyncio.create_task(update_players())
-    app.github_task = asyncio.create_task(github_update_loop())
-    app.npc_totals_task = asyncio.create_task(npc_totals_loop())
-    app.item_totals_task = asyncio.create_task(item_totals_loop())
-    app.rank_milestones_task = asyncio.create_task(rank_milestones_loop())
-    app.hiscores_poller_task = asyncio.create_task(hiscores_poller_loop())
-    app.plugin_release_task = asyncio.create_task(plugin_release_loop())
-    app.stat_derivations_task = asyncio.create_task(stat_derivations_loop())
+    # Every loop runs under supervise(): a loop that raises is reported and
+    # restarted instead of dying silently (the 2026-12-12 publisher outage).
+    def _start(name, loop_fn):
+        return asyncio.create_task(supervise(
+            name, loop_fn,
+            is_shutting_down=shutdown_event.is_set,
+            on_crash=_report_loop_crash,
+        ))
+
+    app.update_task = _start("update_players", update_players)
+    app.github_task = _start("github_update_loop", github_update_loop)
+    app.npc_totals_task = _start("npc_totals_loop", npc_totals_loop)
+    app.item_totals_task = _start("item_totals_loop", item_totals_loop)
+    app.rank_milestones_task = _start("rank_milestones_loop", rank_milestones_loop)
+    app.hiscores_poller_task = _start("hiscores_poller_loop", hiscores_poller_loop)
+    app.plugin_release_task = _start("plugin_release_loop", plugin_release_loop)
+    app.stat_derivations_task = _start("stat_derivations_loop", stat_derivations_loop)
     app_logger.log(log_type="access", data=f"Started background tasks", app_name="player_updates", description="setup_background_tasks")
 
 async def get_all_groups(session_to_use = None):
