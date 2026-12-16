@@ -82,6 +82,8 @@ def env(monkeypatch):
     monkeypatch.setattr(grr, "load_user", load)
     monkeypatch.setattr(deps, "load_user", load)
     monkeypatch.setattr(grr, "manageable_guild_ids", lambda uid: set())
+    # No linked Discord server unless a test says so (the `guild` fixture).
+    monkeypatch.setattr(grr, "_guild_roles", lambda s, gid: (None, [], False))
     return state
 
 
@@ -256,3 +258,91 @@ class TestAssignment:
     async def test_unknown_username_is_404(self, client, env):
         body = await (await client.get(URL)).get_json()
         assert (await _grant(client, _role(body, "Staff")["id"], "nobody")).status_code == 404
+
+
+# ── Phase 4: Discord role links + the bot's view ─────────────────────────────
+
+GUILD = "555000000000000000"
+D_HELPERS, D_OFFICERS = "111000000000000001", "111000000000000002"
+
+
+@pytest.fixture()
+def guild(monkeypatch):
+    roles = [{"id": D_HELPERS, "name": "Helpers"}, {"id": D_OFFICERS, "name": "Officers"}]
+    monkeypatch.setattr(grr, "_guild_roles", lambda s, gid: (GUILD, roles, False))
+
+
+class TestDiscordLinks:
+    async def test_off_by_default_and_lists_server_roles(self, client, env, guild):
+        body = await (await client.get(URL)).get_json()
+        assert body["discord_links"]["enabled"] is False
+        assert [r["id"] for r in body["discord_links"]["roles"]] == [D_HELPERS, D_OFFICERS]
+        assert all(r["discord_role_id"] is None for r in body["roles"])
+
+    async def test_link_and_enable(self, client, env, guild):
+        body = await (await client.get(URL)).get_json()
+        staff = _role(body, "Staff")["id"]
+        r = await client.put(f"{URL}/discord-links", json={"enabled": True, "links": {str(staff): D_HELPERS}})
+        body = await r.get_json()
+        assert body["discord_links"]["enabled"] is True
+        assert _role(body, "Staff")["discord_role_id"] == D_HELPERS
+        r = await client.put(f"{URL}/discord-links", json={"links": {str(staff): None}})
+        assert _role(await r.get_json(), "Staff")["discord_role_id"] is None
+
+    async def test_unknown_discord_role_refused(self, client, env, guild):
+        body = await (await client.get(URL)).get_json()
+        staff = _role(body, "Staff")["id"]
+        r = await client.put(f"{URL}/discord-links", json={"links": {str(staff): "123456789012345678"}})
+        assert r.status_code == 422
+        r = await client.put(f"{URL}/discord-links", json={"links": {str(staff): GUILD}})
+        assert r.status_code == 422
+
+    async def test_only_the_owner_links_admin(self, client, env, guild):
+        body = await (await client.get(URL)).get_json()
+        admin_role = _role(body, "Admin")["id"]
+        env.user = ADMIN
+        r = await client.put(f"{URL}/discord-links", json={"links": {str(admin_role): D_OFFICERS}})
+        assert r.status_code == 403
+        env.user = OWNER
+        r = await client.put(f"{URL}/discord-links", json={"links": {str(admin_role): D_OFFICERS}})
+        assert r.status_code == 200
+
+    async def test_deleting_a_role_drops_its_link(self, client, env, guild):
+        body = await (await _create(client, "Temp", ["members.view"])).get_json()
+        rid = _role(body, "Temp")["id"]
+        await client.put(f"{URL}/discord-links", json={"links": {str(rid): D_HELPERS}})
+        await client.delete(f"{URL}/{rid}")
+        with env.factory() as s:
+            assert gr.load_links(s, GID)["links"] == {}
+
+
+class TestBotPermissions:
+    def test_owner_and_legacy_list_hold_everything(self, env):
+        with env.factory() as s:
+            assert gr.bot_permissions(s, GID, DID[OWNER]) == gr.ALL_PERMISSIONS
+            s.add(GroupConfiguration(group_id=GID, config_key="authed_users",
+                                     config_value=f'["{DID[BOB]}"]'))
+            s.flush()
+            assert gr.bot_permissions(s, GID, DID[BOB]) == gr.ALL_PERMISSIONS
+            assert gr.bot_permissions(s, GID, DID[ALICE]) == frozenset()
+
+    def test_roles_count_including_pending_rows(self, env):
+        with env.factory() as s:
+            gr.grant_role(s, GID, gr.STAFF, user_id=ALICE)
+            gr.grant_role(s, GID, gr.EVENT_MANAGER, discord_id=PENDING_DID)
+            s.flush()
+            assert gr.bot_permissions(s, GID, DID[ALICE]) == gr.SYSTEM_ROLES["staff"].permissions
+            assert "events.manage" in gr.bot_permissions(s, GID, PENDING_DID)
+
+    def test_linked_discord_roles_count_only_when_enabled(self, env):
+        with env.factory() as s:
+            staff = gr.ensure_system_roles(s, GID)[gr.STAFF]
+            gr.save_links(s, GID, {"enabled": False, "links": {str(staff.id): D_HELPERS}})
+            assert gr.bot_permissions(s, GID, DID[BOB], [D_HELPERS]) == frozenset()
+            gr.save_links(s, GID, {"enabled": True, "links": {str(staff.id): D_HELPERS}})
+            assert gr.bot_permissions(s, GID, DID[BOB], [D_HELPERS]) == gr.SYSTEM_ROLES["staff"].permissions
+            assert gr.bot_permissions(s, GID, DID[BOB], [D_OFFICERS]) == frozenset()
+
+    def test_no_discord_id_holds_nothing(self, env):
+        with env.factory() as s:
+            assert gr.bot_permissions(s, GID, None) == frozenset()

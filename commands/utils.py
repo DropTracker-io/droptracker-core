@@ -252,6 +252,57 @@ def is_user_authorized(user_id, group: Group):
     return authed_user
 
 
+
+def member_role_ids(member) -> list:
+    """The Discord role ids an interaction's member holds, as strings.
+
+    Read from ``_role_ids`` (straight off the interaction payload) rather than
+    ``roles``, which resolves through the cache and drops roles it hasn't seen.
+    """
+    ids = getattr(member, "_role_ids", None)
+    if ids is None:
+        try:
+            ids = [r.id for r in (getattr(member, "roles", None) or [])]
+        except Exception:
+            ids = []
+    return [str(i) for i in ids if i]
+
+
+def bot_group_permissions(discord_id, group_id: int, discord_role_ids=()) -> frozenset:
+    """``db.group_roles.bot_permissions`` in its own short session."""
+    from db import group_roles as gr
+
+    s = Session()
+    try:
+        return gr.bot_permissions(s, int(group_id), discord_id, discord_role_ids)
+    finally:
+        s.close()
+
+
+async def has_group_permission(ctx: BaseContext, group, perm: str) -> bool:
+    """May the person running this command use ``perm`` in ``group``?
+
+    Discord Administrator in the server always may. Otherwise the group's
+    roles decide (suggestion #275, phase 4): owner, Admin (the legacy
+    ``authed_users`` list), any role carrying ``perm``, and Discord roles the
+    group linked to a site role.
+    """
+    if await is_admin(ctx):
+        return True
+    if group is None:
+        return False
+    author = getattr(ctx, "author", None)
+    discord_id = getattr(author, "id", None)
+    if discord_id is None:
+        return False
+    group_id = getattr(group, "group_id", group)
+    import asyncio
+
+    # A DB round trip: off the event loop, or a slow query stalls the gateway.
+    perms = await asyncio.to_thread(bot_group_permissions, discord_id, group_id, member_role_ids(author))
+    return perm in perms
+
+
 async def get_external_latency():
     """
     Get external network latency by pinging amazon.com.

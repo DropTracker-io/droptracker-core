@@ -27,7 +27,7 @@ from interactions import (
     SlashContext, message_context_menu, slash_command, slash_option,
 )
 
-from db.models import Group, Guild, Session, User
+from db.models import Guild, Session
 from services import clan_chat_bridge as ccb
 from services.group_config_writer import (
     get_group_config_values, set_group_config, validate_updates,
@@ -35,7 +35,7 @@ from services.group_config_writer import (
 
 from utils.i18n import ctx_locale, ldesc, msg, tr
 
-from .utils import is_admin, is_user_authorized
+from .utils import has_group_permission
 
 _DESCRIPTION = msg("Clan chat bridge settings")
 _DENIED = msg("Only server administrators and the group's authorized users can change this.")
@@ -49,16 +49,6 @@ def _group_id_for_guild(guild_id):
     try:
         row = s.query(Guild.group_id).filter(Guild.guild_id == str(guild_id)).first()
         return int(row[0]) if row and row[0] else None
-    finally:
-        s.close()
-
-
-def _is_authed_user(discord_id, group_id) -> bool:
-    s = Session()
-    try:
-        group = s.query(Group).filter(Group.group_id == group_id).first()
-        uid = s.query(User.user_id).filter(User.discord_id == str(discord_id)).first()
-        return bool(group and uid and is_user_authorized(int(uid[0]), group))
     finally:
         s.close()
 
@@ -106,8 +96,8 @@ class ClanBridgeCommands(Extension):
         group_id = await asyncio.to_thread(_group_id_for_guild, ctx.guild_id)
         if group_id is None:
             return None, tr(_NO_GROUP, loc)
-        if not await is_admin(ctx) and not await asyncio.to_thread(
-                _is_authed_user, ctx.author.id, group_id):
+        # suggestion #275: bridge settings are group settings (settings.edit).
+        if not await has_group_permission(ctx, group_id, "settings.edit"):
             return None, tr(_DENIED, loc)
         return group_id, None
 

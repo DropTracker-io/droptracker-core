@@ -29,7 +29,7 @@ from utils.i18n import (
     LANGUAGE_KEY, LOCALE_NAMES, LOCALES, ctx_locale, forget_user_locale, group_locale,
     ldesc, normalize_locale, tr,
 )
-from .utils import try_create_user, is_admin, is_user_authorized
+from .utils import try_create_user, has_group_permission
 
 
 def _set_user_config(user_id, config_key, value):
@@ -758,9 +758,9 @@ class UserCommands(Extension):
                 ephemeral=True,
             )
 
-        # Authorization: guild administrator OR listed in the group's authed_users config
-        user = session.query(User).filter(User.discord_id == str(ctx.author.id)).first()
-        if not await is_admin(ctx) and not (user and is_user_authorized(user.user_id, group)):
+        # Authorization: guild administrator, or a group role with members.manage
+        # (suggestion #275; this was the flat authed_users list).
+        if not await has_group_permission(ctx, group, "members.manage"):
             return await ctx.send(
                 tr("You are not authorized to request a WOM sync for this group.", loc),
                 ephemeral=True,

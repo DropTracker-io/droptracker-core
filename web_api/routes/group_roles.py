@@ -7,6 +7,7 @@
   PUT    /api/v1/groups/{id}/roles/order                reorder (Admin stays first)
   POST   /api/v1/groups/{id}/roles/{role_id}/members    give the role to someone
   DELETE /api/v1/groups/{id}/roles/{role_id}/members    take it away
+  PUT    /api/v1/groups/{id}/roles/discord-links        link Discord roles (phase 4)
 
 Everything here needs ``roles.manage``, and every change also passes
 ``group_roles.can_assign``: the owner may do anything; anyone else may only
@@ -160,6 +161,47 @@ def _resolve_person(s, identifier: str):
     return u, (str(u.discord_id) if u.discord_id else None)
 
 
+def _guild_roles(s, group_id: int) -> tuple:
+    """(guild_id, roles, stale) from the bot's Redis cache of the group's
+    server roles (same cache as the announcement ping picker). A cold cache
+    asks the bot to warm it and reports stale."""
+    import json as _json
+
+    from db import Group
+    from utils.redis import redis_client
+
+    group = s.query(Group).filter(Group.group_id == group_id).first()
+    guild_id = str(group.guild_id) if (group and group.guild_id) else None
+    if not guild_id:
+        return None, [], False
+    conn = getattr(redis_client, "client", None)
+    roles = None
+    if conn is not None:
+        try:
+            raw = conn.get(f"guild:{guild_id}:roles")
+            if raw:
+                roles = _json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
+        except Exception:
+            roles = None
+    if not isinstance(roles, list):
+        try:
+            if conn is not None:
+                conn.sadd("bot:channels:refresh", guild_id)
+                conn.expire("bot:channels:refresh", 300)
+        except Exception:
+            pass
+        return guild_id, [], True
+    out = []
+    for r in roles:
+        if not isinstance(r, dict) or not r.get("id"):
+            continue
+        rid = str(r["id"])
+        if rid == guild_id or r.get("managed"):
+            continue  # @everyone and bot/integration roles can't be linked
+        out.append({"id": rid, "name": str(r.get("name") or rid), "color": r.get("color")})
+    return guild_id, out, False
+
+
 def _payload(s, group_id: int, actor: _Actor) -> dict:
     roles = _roles(s, group_id)
     rows = (s.query(GroupRoleMember)
@@ -184,6 +226,8 @@ def _payload(s, group_id: int, actor: _Actor) -> dict:
             "pending": m.user_id is None,
         })
 
+    links = gr.load_links(s, group_id)
+    _guild_id, discord_roles, discord_stale = _guild_roles(s, group_id)
     out_roles = []
     for r in roles:
         perms = gr.role_permissions(r)
@@ -201,6 +245,10 @@ def _payload(s, group_id: int, actor: _Actor) -> dict:
             "can_edit": allowed and not admin,
             "can_assign": allowed and not admin,
             "can_delete": allowed and r.system_key is None,
+            # Linking hands the role to everyone with that Discord role, so it
+            # needs the same right as giving the role out (owner for Admin).
+            "can_link": allowed,
+            "discord_role_id": links["links"].get(str(r.id)),
             "members": sorted(holders.get(r.id, []),
                               key=lambda h: (h["pending"], (h["username"] or h["discord_id"] or "").lower())),
         })
@@ -217,6 +265,14 @@ def _payload(s, group_id: int, actor: _Actor) -> dict:
             "permissions": sorted(actor.perms),
         },
         "max_custom_roles": _MAX_CUSTOM_ROLES,
+        "discord_links": {
+            "enabled": links["enabled"],
+            # Turning linking on or off changes every linked role at once.
+            "can_toggle": all(actor.may(gr.role_permissions(r)) for r in roles
+                              if str(r.id) in links["links"]),
+            "roles": discord_roles,
+            "stale": discord_stale,
+        },
     }
 
 
@@ -316,6 +372,9 @@ async def delete_role(group_id: int, role_id: int):
         n = (s.query(GroupRoleMember)
              .filter(GroupRoleMember.role_id == role.id)
              .delete(synchronize_session=False))
+        doc = gr.load_links(s, group_id)
+        if doc["links"].pop(str(role.id), None):
+            gr.save_links(s, group_id, doc)
         _audit(s, actor, group_id, "group.role.delete", role.id,
                before=f"name={role.name} members={n}")
         s.delete(role)
@@ -411,3 +470,56 @@ async def remove_role_member(group_id: int, role_id: int):
                before=f"role={role.name}")
 
     return jsonify(await _run(group_id, _remove))
+
+
+@group_roles_bp.put("/groups/<int:group_id>/roles/discord-links")
+async def set_discord_links(group_id: int):
+    """Link site roles to Discord roles, and switch linking on or off.
+
+    Body: ``{"enabled": bool?, "links": {"<role id>": "<discord role id>" | null}?}``.
+    Only the roles named in ``links`` change. Bot commands read the links from
+    the interaction; the website itself never sees Discord roles.
+    """
+    body = await json_body()
+    enabled = body.get("enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        abort_problem(422, "Bad enabled", "'enabled' must be true or false.")
+    changes = body.get("links") or {}
+    if not isinstance(changes, dict):
+        abort_problem(422, "Bad links", "'links' must map role ids to Discord role ids.")
+
+    def _set(s, actor):
+        doc = gr.load_links(s, group_id)
+        roles = {str(r.id): r for r in _roles(s, group_id)}
+        guild_id, discord_roles, stale = _guild_roles(s, group_id)
+        known = {r["id"] for r in discord_roles}
+        notes = []
+        for rid, did in changes.items():
+            role = roles.get(str(rid))
+            if role is None:
+                abort_problem(404, "Role not found", "That role doesn't exist in this group.")
+            actor.require(gr.role_permissions(role), "link that role")
+            if did is None or str(did).strip() == "":
+                if doc["links"].pop(str(role.id), None):
+                    notes.append(f"{role.name}->none")
+                continue
+            did = str(did).strip()
+            if not did.isdigit() or did == guild_id:
+                abort_problem(422, "Bad Discord role", "Pick one of your server's roles.")
+            if not stale and known and did not in known:
+                abort_problem(422, "Unknown Discord role", "That role isn't in your Discord server.")
+            doc["links"][str(role.id)] = did
+            notes.append(f"{role.name}->{did}")
+        if enabled is not None and enabled != doc["enabled"]:
+            for rid in doc["links"]:
+                if rid in roles:
+                    actor.require(gr.role_permissions(roles[rid]), "switch linking for those roles")
+            doc["enabled"] = enabled
+            notes.append(f"enabled={enabled}")
+        # Links to roles that no longer exist are dropped on the way past.
+        doc["links"] = {k: v for k, v in doc["links"].items() if k in roles}
+        gr.save_links(s, group_id, doc)
+        if notes:
+            _audit(s, actor, group_id, "group.role.discord_link", None, after="; ".join(notes))
+
+    return jsonify(await _run(group_id, _set))
