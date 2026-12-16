@@ -1,4 +1,4 @@
-"""Partial points for unfinished "points from a list" tasks (web156a).
+"""Partial points for unfinished list tasks (web156a).
 
 A ``point_collection`` task ("Points from a list") pays its task points only
 once the team reaches the points goal. With ``Event.partial_points`` on, a
@@ -7,6 +7,15 @@ task's points as the share of the goal it reached, rounded down: 6 of a
 10-point goal on a 10-point task pays 6. A repeatable task pays the unfinished
 lap the same way. Nothing changes while the event runs; the payout lands when
 it ends, before the final standings are read.
+
+The "each item counts once" kinds (``all_of`` / ``any_of_distinct`` /
+``assembly``, :data:`utils.task_progress.DISTINCT_ITEM_KINDS`) take part too
+(fearamnesia, #questions 2026-12-11: completionist bingo where every unique
+drop is worth a point and the full set a bonus). Their rollup is the number of
+different items collected, so the same share applies (5 of 10 items on a
+10-point task pays 5), unless the task sets ``config.partial_item_points``:
+then each different item pays that many points, never more than the task
+(:mod:`utils.partial_points`).
 
 The payout is one ledger row per (task, team):
 ``source_type='bonus'`` (so no progress fold counts it, like a line bonus)
@@ -29,7 +38,9 @@ from __future__ import annotations
 import math
 from typing import Iterable, Optional
 
+from utils import partial_points as _pi
 from utils import task_repeat as _tr
+from utils.task_progress import DISTINCT_ITEM_KINDS
 
 PARTIAL_GUID = "partial-points"
 PARTIAL_NOTE = "Partial points: unfinished when the event ended"
@@ -45,8 +56,12 @@ def _config(raw) -> dict:
 
 
 def is_partial_task(task_type, config) -> bool:
-    """Whether a task can earn partial points: a "points from a list" task."""
-    return task_type == "item_collection" and _config(config).get("kind") == "point_collection"
+    """Whether a task can earn partial points: a "points from a list" task or
+    an "each item counts once" list (all of / different items / assembly)."""
+    if task_type != "item_collection":
+        return False
+    kind = _config(config).get("kind")
+    return kind == "point_collection" or kind in DISTINCT_ITEM_KINDS
 
 
 def partial_enabled(event) -> bool:
@@ -55,12 +70,14 @@ def partial_enabled(event) -> bool:
             and (getattr(event, "kind", None) or "standard") in PARTIAL_EVENT_KINDS)
 
 
-def partial_due(points, threshold, progress, completed, cap=1) -> int:
+def partial_due(points, threshold, progress, completed, cap=1, item_points=None) -> int:
     """Points owed for the unfinished part of one (task, team) rollup.
 
     ``points`` per completion, ``threshold`` the points goal, ``progress`` the
     rollup total, ``cap`` from :func:`utils.task_repeat.repeat_cap`. A finished
-    task (or a repeatable one at its cap) owes nothing more."""
+    task (or a repeatable one at its cap) owes nothing more. ``item_points``
+    (distinct-item tasks only, :func:`task_item_points`) pays that much per
+    unit of progress instead of the share, capped at ``points``."""
     try:
         points = int(points or 0)
         threshold = max(int(threshold or 1), 1)
@@ -74,8 +91,19 @@ def partial_due(points, threshold, progress, completed, cap=1) -> int:
         return 0
     leftover = progress if cap == 1 else progress - count * threshold
     leftover = min(max(leftover, 0.0), float(threshold))
+    if item_points:
+        return min(int(math.floor(leftover + 1e-9)) * int(item_points), points)
     # Epsilon: 0.7 * 10 / 7 must floor to 1, not 0.9999.
     return max(int(math.floor(points * leftover / threshold + 1e-9)), 0)
+
+
+def task_item_points(config) -> Optional[int]:
+    """The per-item partial value a task pays, or None for the default share.
+    Only the distinct-item kinds read it; elsewhere a stray key is ignored."""
+    cfg = _config(config)
+    if not _pi.applies(cfg.get("kind")):
+        return None
+    return _pi.item_points(cfg)
 
 
 def _set_score(team, delta: int) -> None:
@@ -147,7 +175,8 @@ def sync_partial_points(session, event, *, task_ids: Optional[Iterable[int]] = N
             due = 0
             if enabled and prog is not None:
                 due = partial_due(task.points, threshold, prog.progress,
-                                  bool(prog.completed), cap)
+                                  bool(prog.completed), cap,
+                                  item_points=task_item_points(task.config))
             paid = max(int(row.quantity or 0), 0) if row is not None else 0
             if due == paid:
                 continue
@@ -207,7 +236,7 @@ def resync_after_correction(session, event, task_id=None, team_id=None,
 # Projected partial points while the event runs (web169a, suggestion #261)
 # ---------------------------------------------------------------------------
 # The payout above only lands at the end, so mid-event standings undercount
-# teams sitting on unfinished points-list tasks. ``projected_partial`` prices
+# teams sitting on unfinished list tasks. ``projected_partial`` prices
 # what each team WOULD be paid if the event ended now, without writing
 # anything; the read paths add it to the score ("folded", the default) or show
 # it beside the score ("separate"), per ``Event.partial_points_display``.
@@ -253,7 +282,8 @@ def projected_partial(session, event, team_ids: Optional[Iterable[int]] = None) 
             threshold = max(int(task.target_value or 0), 1)
         except (TypeError, ValueError):
             threshold = 1
-        due = partial_due(task.points, threshold, prog.progress, bool(prog.completed), cap)
+        due = partial_due(task.points, threshold, prog.progress, bool(prog.completed), cap,
+                          item_points=task_item_points(task.config))
         if due > 0:
             out[prog.team_id] = out.get(prog.team_id, 0) + due
     return out

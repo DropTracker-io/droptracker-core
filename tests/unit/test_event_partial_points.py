@@ -61,11 +61,41 @@ class TestPartialDue:
 
 
 class TestIsPartialTask:
-    def test_only_points_lists(self):
+    def test_points_and_distinct_lists(self):
         assert pp.is_partial_task("item_collection", POINTS_CFG)
+        for kind in ("all_of", "any_of_distinct", "assembly"):
+            assert pp.is_partial_task("item_collection", {"kind": kind}), kind
         assert not pp.is_partial_task("item_collection", {"kind": "any_of"})
+        assert not pp.is_partial_task("item_collection", {"kind": "groups"})
         assert not pp.is_partial_task("kc_target", POINTS_CFG)
         assert not pp.is_partial_task("item_collection", None)
+
+
+class TestItemPoints:
+    """Per-item partial value on distinct-item lists (#questions 2026-12-11:
+    a point per unique drop, the full set a bonus on top)."""
+
+    def test_pays_per_item_not_share(self):
+        # 12-item set worth 22 (12 items + 10 bonus), 5 items in: 5, not 9.
+        assert pp.partial_due(22, 12, 5, False, item_points=1) == 5
+        assert pp.partial_due(22, 12, 5, False) == 9  # default share
+        assert pp.partial_due(50, 12, 5, False, item_points=3) == 15
+
+    def test_capped_at_task_points(self):
+        assert pp.partial_due(10, 12, 11, False, item_points=2) == 10
+
+    def test_finished_or_empty_owes_nothing(self):
+        assert pp.partial_due(22, 12, 12, True, item_points=1) == 0
+        assert pp.partial_due(22, 12, 0, False, item_points=1) == 0
+
+    def test_task_item_points_reads_distinct_kinds_only(self):
+        assert pp.task_item_points(json.dumps(
+            {"kind": "all_of", "partial_item_points": 2})) == 2
+        assert pp.task_item_points({"kind": "any_of_distinct", "partial_item_points": 1}) == 1
+        assert pp.task_item_points({"kind": "all_of"}) is None
+        assert pp.task_item_points({"kind": "point_collection", "partial_item_points": 2}) is None
+        for bad in (0, -1, "2", True, 1.5):
+            assert pp.task_item_points({"kind": "all_of", "partial_item_points": bad}) is None
 
 
 @pytest.fixture
@@ -236,3 +266,31 @@ class TestProjected:
         assert pp.shown_score(20, 6, pp.DISPLAY_FOLDED) == 26
         assert pp.shown_score(20, 6, pp.DISPLAY_SEPARATE) == 20
         assert pp.shown_score(20.5, 0, pp.DISPLAY_FOLDED) == 20.5
+
+
+def test_distinct_set_pays_per_item_at_end(db):
+    """A "collect the whole set" tile: unfinished teams get a point per
+    different item when the event ends, finished ones the task points."""
+    s, m, ev, task, a, b = db
+    greenlog = m.EventTask(
+        event_id=ev.id, type="item_collection", label="ToB greenlog",
+        target_value=12, points=22,
+        config=json.dumps({"kind": "all_of", "items": [], "partial_item_points": 1}))
+    share = m.EventTask(
+        event_id=ev.id, type="item_collection", label="Hilts",
+        target_value=4, points=8, config=json.dumps({"kind": "any_of_distinct"}))
+    s.add_all([greenlog, share])
+    s.flush()
+    s.add_all([
+        m.EventProgress(event_id=ev.id, task_id=greenlog.id, team_id=a.id, progress=5),
+        m.EventProgress(event_id=ev.id, task_id=greenlog.id, team_id=b.id,
+                        progress=12, completed=True),
+        m.EventProgress(event_id=ev.id, task_id=share.id, team_id=b.id, progress=3),
+    ])
+    s.flush()
+    # A: 6 (points list) + 5 (five items); B: 3 of 4 hilts on an 8-point task = 6.
+    assert pp.sync_partial_points(s, ev) == {a.id: 11, b.id: 6}
+    assert a.score == 31 and b.score == 16
+    ev.status = "active"
+    s.query(m.EventCompletion).delete()
+    assert pp.projected_partial(s, ev) == {a.id: 11, b.id: 6}

@@ -15,7 +15,7 @@ import json
 import os
 
 from db import ItemList, NpcList
-from utils import duplicate_pets, per_drop, task_repeat, vestige_rings
+from utils import duplicate_pets, partial_points, per_drop, task_repeat, vestige_rings
 from utils.task_progress import DISTINCT_ITEM_KINDS
 from web_api.common import abort_problem
 from web_api.routes.npc_source_aliases import expand_source_names
@@ -1811,6 +1811,14 @@ def validate_task_payload(s, body: dict) -> dict:
         if vestige_rings_flag is not None and not isinstance(vestige_rings_flag, bool):
             abort_problem(422, "Invalid config",
                           f"'{vestige_rings.CONFIG_KEY}' must be true or false.")
+        # Per-item partial points on a distinct-item list (utils.partial_points).
+        partial_item_points = (config or {}).get(partial_points.CONFIG_KEY)
+        if not partial_points.valid(partial_item_points):
+            abort_problem(
+                422, "Invalid partial points",
+                "Points per item must be a whole number from "
+                f"{partial_points.MIN_ITEM_POINTS} to {partial_points.MAX_ITEM_POINTS:,}, "
+                "or empty to pay a share of the task's points.")
         if kind is not None and kind not in ITEM_CONFIG_KINDS:
             abort_problem(
                 422, "Invalid config",
@@ -1905,6 +1913,10 @@ def validate_task_payload(s, body: dict) -> dict:
                 and vestige_rings.RING_NAME not in listed
                 and any(vestige_rings.is_vestige(name) for name in listed)):
             config = {**(config or {}), vestige_rings.CONFIG_KEY: False}
+        # Kept only on the kinds that read it; dropped elsewhere, not stored stale.
+        if (partial_item_points is not None and config is not None
+                and partial_points.applies(config.get("kind"))):
+            config = {**config, partial_points.CONFIG_KEY: partial_item_points}
 
     elif ttype in ("kc_target", "pb_target"):
         # kc_target: optionally several NPCs (config.npcs) — a kill of ANY of

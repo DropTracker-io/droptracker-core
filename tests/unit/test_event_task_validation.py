@@ -1654,3 +1654,34 @@ def test_unknown_group_mode_still_rejected():
             "config": {"kind": "groups", "groups": [
                 {"mode": "some_of", "items": ["Boater"]}]},
         })
+
+
+# ── Per-item partial points: config.partial_item_points ──────────────────────
+
+def test_partial_item_points_kept_on_distinct_kinds():
+    for kind in ("all_of", "any_of_distinct"):
+        out = _validate({
+            "type": "item_collection", "target_value": 2,
+            "config": {"kind": kind, "items": HILTS, "partial_item_points": 1},
+        })
+        assert _cfg(out)["partial_item_points"] == 1, kind
+
+
+def test_partial_item_points_dropped_where_it_means_nothing():
+    for config in (
+        {"kind": "any_of", "items": HILTS, "partial_item_points": 2},
+        {"kind": "point_collection",
+         "items": [{"item_name": "Bandos hilt", "points": 3}], "partial_item_points": 2},
+    ):
+        out = _validate({"type": "item_collection", "target_value": 1, "config": config})
+        assert "partial_item_points" not in _cfg(out), config["kind"]
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, "1", True, 100_001])
+def test_partial_item_points_rejects_garbage(bad):
+    with pytest.raises(ProblemException) as exc:
+        _validate({
+            "type": "item_collection",
+            "config": {"kind": "all_of", "items": HILTS, "partial_item_points": bad},
+        })
+    assert exc.value.status == 422
