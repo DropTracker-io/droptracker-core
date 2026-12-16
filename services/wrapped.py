@@ -1051,7 +1051,6 @@ def compute_player_wrapped(
         "loot": {
             "total": total_loot,
             "drops": int(folded["totals"].get("drops") or 0),
-            "ehb": folded["totals"].get("ehb"),
             "by_month": folded.get("by_month") or [],
             "peak_month": folded.get("peak_month"),
             "biggest_drop": folded.get("biggest_drop"),

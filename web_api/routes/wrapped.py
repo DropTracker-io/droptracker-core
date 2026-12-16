@@ -1,0 +1,228 @@
+"""Year-end Wrapped reads.
+
+  GET /api/v1/wrapped/{year}/players/{player_id}   one player's story
+  GET /api/v1/wrapped/{year}/me                    the signed-in user's accounts
+
+**Preview gate.** Until a year is launched, stories are visible only to site
+staff and to the internal render token (the capture pages the GIF and video
+renderers screenshot). Launch is a switch, not a deploy: set the Redis key
+``wrapped:public:{year}`` to ``1`` or list the year in ``WRAPPED_PUBLIC_YEARS``.
+A gated story answers 404, not 403, so the preview does not reveal who has
+one.
+
+Like the monthly recaps, a story is generated on first view when it is
+missing (a few seconds; one compute per story thanks to the lock) and stored
+from then on. Privacy is enforced when the story is built: hidden players get
+none.
+
+The raw ``luck_lines`` are internal (the batch uses them to recalibrate) and
+are stripped from every response.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from datetime import date
+
+from quart import Blueprint, jsonify
+
+from web_api.common import abort_problem, db_session, with_cache_headers
+from web_api.deps import (
+    is_superadmin,
+    load_user,
+    optional_user_id,
+    render_token_authorized,
+)
+
+wrapped_bp = Blueprint("v1_wrapped", __name__)
+
+_GEN_LOCK_SECONDS = 120
+_MISS_TTL_SECONDS = 6 * 3600
+_LOCK_POLL_SECONDS = 0.5
+_LOCK_POLL_TRIES = 20
+_PUBLIC_CACHE_SECONDS = 600
+# Years a story can exist for. 2026 is the first Wrapped; the data before it
+# is too thin (no luck lines, no character models) to tell this story.
+_FIRST_YEAR = 2026
+
+
+def _redis():
+    try:
+        from web_api.common import _rc
+
+        return _rc()
+    except Exception:
+        return None
+
+
+def wrapped_public(year: int) -> bool:
+    listed = {y.strip() for y in os.environ.get("WRAPPED_PUBLIC_YEARS", "").split(",")}
+    if str(year) in listed:
+        return True
+    conn = _redis()
+    if conn is None:
+        return False
+    try:
+        return (conn.get(f"wrapped:public:{year}") or b"") in (b"1", "1")
+    except Exception:
+        return False
+
+
+def _viewer_is_staff() -> bool:
+    uid = optional_user_id()
+    if uid is None:
+        return False
+    with db_session() as s:
+        return is_superadmin(load_user(s, uid))
+
+
+def _can_view(year: int) -> bool:
+    if render_token_authorized():
+        return True
+    if wrapped_public(year):
+        return True
+    return _viewer_is_staff()
+
+
+def _valid_year(year: int) -> bool:
+    return _FIRST_YEAR <= year <= date.today().year
+
+
+def _public(payload: dict) -> dict:
+    return {k: v for k, v in payload.items() if k != "luck_lines"}
+
+
+def _read(player_id: int, year: int):
+    from services.wrapped import load_wrapped
+
+    with db_session() as s:
+        return load_wrapped(s, player_id, year)
+
+
+def _generate(player_id: int, year: int):
+    from services.wrapped import compute_player_wrapped, save_wrapped
+    from scripts.generate_wrapped import default_through
+
+    with db_session() as s:
+        payload = compute_player_wrapped(
+            s, player_id, year, through=default_through(year)
+        )
+        if payload is None:
+            return None
+        save_wrapped(s, player_id, year, payload)
+        s.commit()
+        return payload
+
+
+def _respond(payload: dict, public: bool):
+    resp = jsonify(_public(payload))
+    if public:
+        return with_cache_headers(resp, _PUBLIC_CACHE_SECONDS)
+    # Preview responses must never sit in a shared cache.
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@wrapped_bp.get("/wrapped/<int:year>/players/<int:player_id>")
+async def get_player_wrapped(year: int, player_id: int):
+    if not _valid_year(year):
+        return abort_problem(404, "No Wrapped for that year")
+    public = await asyncio.to_thread(wrapped_public, year)
+    allowed = public or await asyncio.to_thread(_can_view, year)
+    if not allowed:
+        return abort_problem(404, "No Wrapped for that player")
+
+    payload = await asyncio.to_thread(_read, player_id, year)
+    if payload is not None:
+        return _respond(payload, public)
+
+    conn = _redis()
+    miss_key = f"wrapped:nocard:{year}:{player_id}"
+    lock_key = f"wrapped:gen:{year}:{player_id}"
+    if conn is not None:
+        try:
+            if conn.get(miss_key):
+                return abort_problem(404, "No Wrapped for that player")
+            got_lock = bool(conn.set(lock_key, "1", nx=True, ex=_GEN_LOCK_SECONDS))
+        except Exception:
+            conn, got_lock = None, True
+    else:
+        got_lock = True
+
+    if not got_lock:
+        for _ in range(_LOCK_POLL_TRIES):
+            await asyncio.sleep(_LOCK_POLL_SECONDS)
+            payload = await asyncio.to_thread(_read, player_id, year)
+            if payload is not None:
+                return _respond(payload, public)
+        return abort_problem(503, "Wrapped is still being prepared, try again shortly")
+
+    try:
+        payload = await asyncio.to_thread(_generate, player_id, year)
+    except Exception:
+        from db.app_logger import AppLogger
+
+        AppLogger().log(
+            log_type="error",
+            data=f"wrapped generation failed for player {player_id} {year}",
+            app_name="web_api",
+            description="get_player_wrapped",
+        )
+        return abort_problem(500, "Wrapped could not be generated")
+    finally:
+        if conn is not None:
+            try:
+                conn.delete(lock_key)
+            except Exception:
+                pass
+
+    if payload is None:
+        if conn is not None:
+            try:
+                conn.set(miss_key, "1", ex=_MISS_TTL_SECONDS)
+            except Exception:
+                pass
+        return abort_problem(404, "No Wrapped for that player")
+    return _respond(payload, public)
+
+
+def _my_accounts(user_id: int, year: int) -> dict:
+    from sqlalchemy import text
+
+    with db_session() as s:
+        user = load_user(s, user_id)
+        rows = s.execute(
+            text(
+                "SELECT p.player_id, p.player_name, r.id IS NOT NULL "
+                "FROM players p "
+                "LEFT JOIN recap_snapshots r ON r.scope = 'wrapped' "
+                "  AND r.subject_id = p.player_id AND r.period = :period "
+                "WHERE p.user_id = :uid ORDER BY p.player_name"
+            ),
+            {"uid": user_id, "period": str(year)},
+        ).fetchall()
+        return {
+            "year": year,
+            "public": wrapped_public(year),
+            "staff": is_superadmin(user),
+            "accounts": [
+                {"player_id": int(pid), "name": name, "ready": bool(ready)}
+                for pid, name, ready in rows
+            ],
+        }
+
+
+@wrapped_bp.get("/wrapped/<int:year>/me")
+async def get_my_wrapped(year: int):
+    if not _valid_year(year):
+        return abort_problem(404, "No Wrapped for that year")
+    uid = optional_user_id()
+    if uid is None:
+        return abort_problem(401, "Sign in to see your Wrapped")
+    out = await asyncio.to_thread(_my_accounts, uid, year)
+    if not out["public"] and not out["staff"]:
+        return abort_problem(404, "No Wrapped for that year")
+    resp = jsonify(out)
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
