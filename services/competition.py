@@ -1090,6 +1090,87 @@ def format_time_ms(ms: int) -> str:
     return f"{minutes}:{seconds:02d}"
 
 
+class CapEditRefused(ValueError):
+    """A live per-player-cap edit that would rewrite history (ticket #581)."""
+
+
+def raise_rule_cap(raw_config, rule_id: int, *, max_awards=None,
+                   unlimited=None) -> tuple:
+    """The one bonus-rule edit allowed while a race runs: RAISE a rule's
+    per-player cap, or switch it to "No limit" (ticket #581).
+
+    Only raising is safe. Every fold reads the cap at fold time, so lowering
+    it would quietly take back points players already hold; points, criteria
+    and rule types stay locked for the same reason. Raising never rewrites
+    history, but it does not reach back either: the record-time gate stopped
+    recording a player's progress once they hit the old cap, so only what is
+    earned from the edit on counts — earlier ones need a manual award.
+
+    Returns ``(new_config_dict, before, after)`` where before/after are
+    ``{"max_awards", "unlimited"}`` for the audit row. Raises
+    :class:`CapEditRefused` (with a reader-facing sentence) otherwise. Pure.
+    """
+    if isinstance(raw_config, str):
+        try:
+            raw_config = json.loads(raw_config)
+        except (ValueError, TypeError):
+            raw_config = None
+    if not isinstance(raw_config, dict):
+        raise CapEditRefused("This race has no saved settings to edit.")
+    config = json.loads(json.dumps(raw_config))  # deep copy, JSON-safe
+    rules = config.get("bonus_rules") or []
+    metric_kind = config.get("metric_kind")
+    for idx, raw in enumerate(rules):
+        current = CompetitionBonusRule(raw, idx, metric_kind)
+        if current.id != int(rule_id):
+            continue
+        before = {"max_awards": current.award_limit, "unlimited": current.unlimited}
+        # Same pin as CompetitionBonusRule: a saturating set or a
+        # state-condition task can only ever pay once.
+        if current.type == "task" and (
+                current.progress_kind not in REPEATABLE_PROGRESS_KINDS
+                or (current.task or {}).get("type") in SINGLE_AWARD_TASK_TYPES):
+            raise CapEditRefused("This bonus can only be earned once per player.")
+        want_unlimited = current.unlimited if unlimited is None else unlimited is True
+        if max_awards is None:
+            want_limit = current.award_limit
+        else:
+            try:
+                want_limit = int(max_awards)
+            except (TypeError, ValueError):
+                raise CapEditRefused("The limit must be a whole number.") from None
+            if isinstance(max_awards, bool) or not (
+                    MIN_AWARDS_PER_PLAYER <= want_limit <= MAX_AWARDS_PER_PLAYER):
+                raise CapEditRefused(
+                    f"The limit must be between {MIN_AWARDS_PER_PLAYER} and "
+                    f"{MAX_AWARDS_PER_PLAYER}.")
+        if current.unlimited:
+            if not want_unlimited:
+                raise CapEditRefused(
+                    "This bonus already has no limit. Turning a limit back on "
+                    "while the race runs would take away points players "
+                    "already earned.")
+            # The dormant number only matters if the toggle comes off, which
+            # it can't while the race runs: nothing to change.
+            return config, before, dict(before)
+        if not want_unlimited and want_limit < current.award_limit:
+            raise CapEditRefused(
+                f"The limit can only go up while the race runs (it is "
+                f"{current.award_limit} now). Lowering it would take away "
+                f"points players already earned.")
+        new_raw = dict(raw)
+        new_raw["max_awards"] = want_limit
+        if want_unlimited:
+            new_raw["unlimited"] = True
+        else:
+            new_raw.pop("unlimited", None)
+        rules[idx] = new_raw
+        config["bonus_rules"] = rules
+        after = {"max_awards": want_limit, "unlimited": want_unlimited}
+        return config, before, after
+    raise CapEditRefused("That bonus rule isn't part of this race.")
+
+
 def metric_line(config: CompetitionConfig) -> Optional[str]:
     """One-line race description for announcements — ``**Skill** Mining —
     most XP gained wins`` / ``**Boss** Zulrah — most kills gained wins``;
@@ -1099,14 +1180,26 @@ def metric_line(config: CompetitionConfig) -> Optional[str]:
         tail = " per member wins" if config.averages_teams else " wins"
     else:
         who, tail = "most", " wins"
+    if config.ranking_mode == "points":
+        # Bonus rules can outscore raw gains, so "most kills gained" would
+        # name the wrong winner on a points race (ticket #581).
+        if config.metric_kind == "skill" and config.skill:
+            return f"**Skill** {config.skill.title()} — {who} points{tail}"
+        if config.metric_kind == "boss" and config.npcs:
+            return f"**Boss** {_race_names(config.npcs)} — {who} points{tail}"
+        return None
     if config.metric_kind == "skill" and config.skill:
         return f"**Skill** {config.skill.title()} — {who} XP gained{tail}"
     if config.metric_kind == "boss" and config.npcs:
-        names = ", ".join(n.title() for n in config.npcs[:3])
-        if len(config.npcs) > 3:
-            names += f" (+{len(config.npcs) - 3} more)"
-        return f"**Boss** {names} — {who} kills gained{tail}"
+        return f"**Boss** {_race_names(config.npcs)} — {who} kills gained{tail}"
     return None
+
+
+def _race_names(npcs) -> str:
+    names = ", ".join(n.title() for n in npcs[:3])
+    if len(npcs) > 3:
+        names += f" (+{len(npcs) - 3} more)"
+    return names
 
 
 def rule_label(rule: CompetitionBonusRule) -> str:

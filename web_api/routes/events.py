@@ -4538,6 +4538,68 @@ async def link_wom_competition(event_id: int):
     return jsonify(payload)
 
 
+@events_bp.patch("/events/<int:event_id>/competition/rules/<int:rule_id>")
+async def raise_competition_rule_cap_route(event_id: int, rule_id: int):
+    """Raise one bonus rule's per-player cap on a running SOTW/BOTW, or switch
+    it to "No limit" (ticket #581). Body: ``{"max_awards": int?, "unlimited":
+    bool?}``. The rest of the competition settings stay locked once the race
+    starts (PATCH /events {competition} 409s); this is the one edit that can't
+    rewrite history, because a cap only ever goes up — see
+    ``services.competition.raise_rule_cap``. Event admins; audit-logged."""
+    user_id = current_user_id()
+    body = await json_body(required=False) or {}
+    if not isinstance(body, dict):
+        abort_problem(422, "Invalid body", "Expected a JSON object.")
+    unlimited = body.get("unlimited")
+    if unlimited is not None and not isinstance(unlimited, bool):
+        abort_problem(422, "Invalid limit", "'unlimited' must be a boolean.")
+    max_awards = body.get("max_awards")
+    if max_awards is not None and (isinstance(max_awards, bool)
+                                   or not isinstance(max_awards, int)):
+        abort_problem(422, "Invalid limit", "'max_awards' must be a whole number.")
+    if max_awards is None and unlimited is None:
+        abort_problem(422, "Nothing to change",
+                      "Send a new 'max_awards' or 'unlimited': true.")
+
+    def _apply():
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            _assert_event_admin(s, user_id, ev)
+            if (ev.kind or "standard") not in COMPETITION_EVENT_KINDS:
+                abort_problem(422, "Not a competition event",
+                              "Only Skill/Boss of the Week events have bonus rules.")
+            if ev.status == "past":
+                abort_problem(409, "Event has ended",
+                              "The race is over and its results are final.")
+            from services.competition import CapEditRefused, raise_rule_cap
+            from services.competition_setup import competition_task
+
+            task = competition_task(s, event_id)
+            if task is None:
+                abort_problem(404, "No race settings",
+                              "This event has no competition settings yet.")
+            try:
+                config, before, after = raise_rule_cap(
+                    task.config, rule_id, max_awards=max_awards,
+                    unlimited=unlimited)
+            except CapEditRefused as refused:
+                abort_problem(409, "Limit can't change that way", str(refused))
+            if after != before:
+                task.config = json.dumps(config)
+                s.add(AuditLog(
+                    actor_user_id=user_id, group_id=ev.group_id, event_id=event_id,
+                    action="event.competition.rule_cap",
+                    target=f"web_events.{ev.id}",
+                    after=json.dumps({"rule_id": rule_id, "from": before, "to": after}),
+                ))
+                s.commit()
+            return _detail(s, ev, viewer_id=user_id)
+
+    payload = await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return jsonify(payload)
+
+
 @events_bp.post("/events/<int:event_id>/competition/wom-create")
 async def create_wom_competition_route(event_id: int):
     """Create the WiseOldMan competition for a DRAFT sotw/botw event

@@ -758,6 +758,18 @@ class TestTeamWording:
         assert comp.team_score_text(27.0, comp.CompetitionConfig(
             {**SOTW_CFG, "format": "teams", "team_scoring": "average"})) == "27 pts per member"
 
+    def test_a_points_race_says_points_win(self):
+        # Ticket #581: a points-ranked BOTW said "most kills gained wins"
+        # while bonus rules decided the standings.
+        pts = {**BOTW_CFG, "ranking": {"mode": "points"}}
+        assert comp.metric_line(comp.CompetitionConfig(pts)) == \
+            "**Boss** Zulrah, Vorkath — most points wins"
+        assert comp.metric_line(comp.CompetitionConfig(SOTW_CFG)).endswith(
+            "— most points wins")
+        assert comp.metric_line(comp.CompetitionConfig(
+            {**pts, "format": "teams", "team_scoring": "average"})).endswith(
+            "the team with the most points per member wins")
+
     def test_the_metric_line_says_the_team_wins(self):
         assert comp.metric_line(comp.CompetitionConfig(BOTW_CFG)).endswith(
             "most kills gained wins")

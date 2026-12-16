@@ -3576,6 +3576,10 @@ class NotificationService:
             if task_override not in ('off', 'milestones', 'all'):
                 task_override = None
 
+            def _board_image_on(message_config) -> bool:
+                board = (message_config or {}).get('leaderboard') or {}
+                return board.get('board_image', True) is not False
+
             def _wants(message_config) -> bool:
                 if task_override:
                     toggles = (message_config or {}).get('toggles') or {}
@@ -3610,6 +3614,9 @@ class NotificationService:
                     destinations.append({
                         "channel_id": cid,
                         "ping": dest["group_id"] == event.group_id,
+                        # This clan's "attach the board picture" switch
+                        # (ticket #581) — honoured per destination below.
+                        "board_image": _board_image_on(dest["message_config"]),
                         # Which clan this destination belongs to — recorded
                         # alongside a posted sign-up prompt (web70a).
                         "group_id": dest["group_id"],
@@ -3794,9 +3801,16 @@ class NotificationService:
             # any render failure — just omits it (fail-open).
             # Conquest's periodic map update (web120a) carries the map too:
             # it is the post whose whole point is "here's the map now".
+            # A destination without its own flag (single-clan channels, team
+            # channels, the review fallback) follows the event's own switch.
+            event_board_image_on = _board_image_on(
+                effective_message_config(getattr(event, "message_config", None)))
+            board_image_ref, board_image_file = None, None
             if (notification_type in ('event_started', 'event_ended',
                                       'event_conquest_summary')
-                    and image_ref is None):
+                    and image_ref is None
+                    and any(d.get("board_image", event_board_image_on)
+                            for d in destinations)):
                 try:
                     from services.event_board_image import board_image_png
                     board_png = await board_image_png(db_session, event)
@@ -3809,6 +3823,7 @@ class NotificationService:
                         image_attachment = interactions.File(board_path)
                         image_temp_path = board_path
                         image_ref = f"attachment://{os.path.basename(board_path)}"
+                        board_image_ref, board_image_file = image_ref, image_attachment
                 except Exception:
                     pass  # board art must never block the announcement
 
@@ -3950,6 +3965,13 @@ class NotificationService:
                         dest_ping = None
                     dest_loc = (group_locale(db_session, dest["group_id"])
                                 if dest.get("group_id") else event_loc)
+                    if board_image_ref is not None:
+                        # _send_to reads these at call time: drop the board
+                        # picture for a destination that switched it off.
+                        if dest.get("board_image", event_board_image_on):
+                            image_ref, image_attachment = board_image_ref, board_image_file
+                        else:
+                            image_ref, image_attachment = None, None
                     sent_message = await _send_to(channel, dest_ping, dest_loc)
                     sent_count += 1
                     # Remember the sign-up prompt so the bot can come back and

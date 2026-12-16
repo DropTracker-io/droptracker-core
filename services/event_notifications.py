@@ -229,7 +229,11 @@ DEFAULT_MESSAGE_CONFIG = {
     "loot_sweep": dict(DEFAULT_LOOT_SWEEP_CONFIG),
     # lootboard: the event-wide loot/KC/EHE image posted beneath the live
     # board (lootboard/event_boards.py). Default on; needs the board channel.
-    "leaderboard": {"live": True, "top_n": 10, "show_tasks": True, "lootboard": True},
+    # board_image: the board picture (bingo grid, board-game map, SOTW/BOTW
+    # standings table) attached to the live board and to the start/end
+    # announcements. Default on; off = text only (ticket #581).
+    "leaderboard": {"live": True, "top_n": 10, "show_tasks": True, "lootboard": True,
+                    "board_image": True},
 }
 
 LEADERBOARD_TOP_N_RANGE = (3, 25)
@@ -291,6 +295,8 @@ def effective_message_config(raw_json) -> dict:
             config["leaderboard"]["show_tasks"] = bool(board["show_tasks"])
         if "lootboard" in board:
             config["leaderboard"]["lootboard"] = bool(board["lootboard"])
+        if "board_image" in board:
+            config["leaderboard"]["board_image"] = bool(board["board_image"])
         try:
             top_n = int(board.get("top_n"))
         except (TypeError, ValueError):
