@@ -1350,6 +1350,17 @@ def compute_year(session, scope: str, subject_id: int, year: int) -> Optional[di
         stored = load_snapshot(session, scope, subject_id, period)
         if stored:
             months.append((period, stored))
+    return fold_months(scope, months, str(year))
+
+
+def fold_months(scope: str, months: list, label: str) -> Optional[dict]:
+    """Fold ``[(period, payload), ...]`` monthly cards into one card for
+    ``label`` (the year, ``'YYYY'``).
+
+    Split out of :func:`compute_year` so a caller holding months in memory
+    (the year-end Wrapped, which also folds a still-open month it must not
+    persist) gets exactly the same fold as the stored annual card.
+    """
     if not months:
         return None
 
@@ -1462,7 +1473,7 @@ def compute_year(session, scope: str, subject_id: int, year: int) -> Optional[di
         payload["item_floor_mixed"] = True
     elif floors and next(iter(floors)) > 0:
         payload["item_floor"] = next(iter(floors))
-    return _finalize(payload, str(year))
+    return _finalize(payload, label)
 
 
 def _finalize(payload: dict, period: str) -> dict:
