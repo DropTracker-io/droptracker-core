@@ -9,7 +9,9 @@
   GET    /api/v1/admin/api-keys              - every key (developer)
   POST   /api/v1/admin/api-keys              - mint with custom limits (developer)
   PATCH  /api/v1/admin/api-keys/{id}         - promote a tier / set overrides
-  GET    /api/v1/admin/api-usage             - who is spending what
+  GET    /api/v1/admin/api-usage             - who is spending what (keys, owners)
+  GET    /api/v1/admin/api-usage/keys/{id}   - one key's usage, endpoints, failures
+  GET    /api/v1/admin/api-usage/failures    - newest failed requests, all keys
   GET    /api/v1/api-key-reveals/{token}     - claim a one-time key link
   GET    /api/v1/me/api-key-requests                - my requests for a key
   POST   /api/v1/me/api-key-requests                - ask for a personal key
@@ -555,14 +557,72 @@ async def admin_update_key(key_id: int):
     return jsonify(result)
 
 
+def _usage_hours(default: int = 24) -> int:
+    try:
+        return max(1, min(int(request.args.get("hours", default)), 168))
+    except ValueError:
+        return default
+
+
+def _owner_names(session, rows) -> tuple:
+    """``({group_id: name}, {user_id: name})`` for a set of key rows."""
+    from db.models import Group, User
+
+    group_ids = {int(r.group_id) for r in rows if r.group_id is not None}
+    user_ids = {int(r.owner_user_id) for r in rows if r.owner_user_id is not None}
+    groups = dict(session.query(Group.group_id, Group.group_name)
+                  .filter(Group.group_id.in_(group_ids)).all()) if group_ids else {}
+    users = dict(session.query(User.user_id, User.username)
+                 .filter(User.user_id.in_(user_ids)).all()) if user_ids else {}
+    return groups, users
+
+
+def _owner_of(row, groups: dict, users: dict) -> dict:
+    if row.owner_user_id is not None:
+        return {"owner_type": "user", "owner_id": int(row.owner_user_id),
+                "owner_name": users.get(int(row.owner_user_id))}
+    if row.group_id is not None:
+        return {"owner_type": "group", "owner_id": int(row.group_id),
+                "owner_name": groups.get(int(row.group_id))}
+    return {"owner_type": "global", "owner_id": None, "owner_name": None}
+
+
+def _rollup_owners(entries: list) -> list:
+    """Per-key usage summed per owner (a group's or a user's keys together).
+
+    Abuse rarely respects key boundaries: a clan that is throttled on one key
+    mints another. Shares are of everything metered in the window.
+    """
+    owners: dict = {}
+    for entry in entries:
+        ident = (entry.get("owner_type"), entry.get("owner_id"))
+        owner = owners.setdefault(ident, {
+            "owner_type": ident[0], "owner_id": ident[1],
+            "owner_name": entry.get("owner_name"), "key_ids": [],
+            "requests": 0, "cost": 0, "duration_ms": 0, "errors": 0, "limited": 0,
+            "slow": 0, "cost_share": 0.0, "time_share": 0.0, "endpoints": {}})
+        owner["key_ids"].append(entry["key_id"])
+        for field in ("requests", "cost", "duration_ms", "errors", "limited", "slow"):
+            owner[field] += int(entry.get(field) or 0)
+        for field in ("cost_share", "time_share"):
+            owner[field] = round(owner[field] + float(entry.get(field) or 0), 4)
+        for endpoint in entry.get("top_endpoints") or ():
+            owner["endpoints"][endpoint["endpoint"]] = (
+                owner["endpoints"].get(endpoint["endpoint"], 0) + endpoint["requests"])
+    out = list(owners.values())
+    for owner in out:
+        owner["avg_ms"] = (round(owner["duration_ms"] / owner["requests"], 1)
+                           if owner["requests"] else 0)
+    out.sort(key=lambda o: o["cost"], reverse=True)
+    return out
+
+
 @api_keys_bp.route("/admin/api-usage", methods=["GET"])
 async def admin_api_usage():
-    """Per-key spend, latency and error counts over the last N hours."""
+    """Per-key and per-owner spend, latency and errors over the last N hours,
+    with the platform-wide series, endpoints, sections and status codes."""
     user_id = current_user_id()
-    try:
-        hours = max(1, min(int(request.args.get("hours", 24)), 168))
-    except ValueError:
-        hours = 24
+    hours = _usage_hours()
 
     def work():
         from data_api import usage
@@ -572,19 +632,98 @@ async def admin_api_usage():
             assert_developer(load_user(session, user_id))
             window = usage.read_window(hours)
             ids = [entry["key_id"] for entry in window.get("keys", [])]
-            if ids:
-                rows = session.query(ApiKey).filter(ApiKey.id.in_(ids)).all()
-                by_id = {int(r.id): r for r in rows}
-                for entry in window["keys"]:
-                    row = by_id.get(entry["key_id"])
-                    if row is not None:
-                        entry["label"] = row.label
-                        entry["tier"] = row.tier_key
-                        entry["owner_type"] = ("user" if row.owner_user_id is not None
-                                               else "group")
-                        entry["group_id"] = row.group_id
-                        entry["owner_user_id"] = row.owner_user_id
+            # Keys named by unauthenticated failures (a revoked key still
+            # calling) are looked up too, so the page can name them.
+            for field in (window.get("unauthenticated") or {}):
+                if field.startswith("key:") and field[4:].isdigit():
+                    ids.append(int(field[4:]))
+            rows = session.query(ApiKey).filter(ApiKey.id.in_(ids)).all() if ids else []
+            by_id = {int(r.id): r for r in rows}
+            groups, users = _owner_names(session, rows)
+            for entry in window.get("keys", []):
+                row = by_id.get(entry["key_id"])
+                if row is not None:
+                    entry["label"] = row.label
+                    entry["tier"] = row.tier_key
+                    entry["group_id"] = row.group_id
+                    entry["owner_user_id"] = row.owner_user_id
+                    entry["state"] = _serialize(row)["state"]
+                    entry.update(_owner_of(row, groups, users))
+            window["owners"] = _rollup_owners(window.get("keys", []))
+            window["unauthenticated_keys"] = [
+                {"key_id": int(field[4:]), "count": count,
+                 "label": by_id[int(field[4:])].label if int(field[4:]) in by_id else None,
+                 "state": _serialize(by_id[int(field[4:])])["state"]
+                 if int(field[4:]) in by_id else "unknown"}
+                for field, count in (window.get("unauthenticated") or {}).items()
+                if field.startswith("key:") and field[4:].isdigit()
+            ]
             return window
+
+    return jsonify(await asyncio.to_thread(work))
+
+
+@api_keys_bp.route("/admin/api-usage/keys/<int:key_id>", methods=["GET"])
+async def admin_api_key_usage(key_id: int):
+    """One key in full: its row, effective limits, owner, hourly series,
+    endpoints with cost and latency, sections, status codes and its recent
+    failed requests (path, query, status, our error code, user agent)."""
+    user_id = current_user_id()
+    hours = _usage_hours()
+
+    def work():
+        from data_api import usage
+        from db.models import ApiKey, ApiKeyTier
+
+        with db_session() as session:
+            assert_developer(load_user(session, user_id))
+            row = session.query(ApiKey).filter(ApiKey.id == key_id).first()
+            if row is None:
+                return None
+            tier = (session.query(ApiKeyTier)
+                    .filter(ApiKeyTier.tier_key == row.tier_key).first())
+            groups, users = _owner_names(session, [row])
+            detail = usage.read_key(key_id, hours)
+            detail["key"] = dict(_serialize(row), **_owner_of(row, groups, users),
+                                 limits=keys.effective_limits(row, tier))
+            # The owner's other keys, so key-hopping is visible from here.
+            siblings = []
+            query = session.query(ApiKey).filter(ApiKey.id != key_id)
+            if row.owner_user_id is not None:
+                siblings = query.filter(ApiKey.owner_user_id == row.owner_user_id).all()
+            elif row.group_id is not None:
+                siblings = query.filter(ApiKey.group_id == row.group_id).all()
+            detail["owner_keys"] = [_serialize(r) for r in siblings]
+            return detail
+
+    result = await asyncio.to_thread(work)
+    if result is None:
+        abort_problem(404, "Not Found", "No such key.")
+    return jsonify(result)
+
+
+@api_keys_bp.route("/admin/api-usage/failures", methods=["GET"])
+async def admin_api_failures():
+    """The newest failed requests across every key (and unauthenticated ones)."""
+    user_id = current_user_id()
+    try:
+        limit = max(1, min(int(request.args.get("limit", 200)), 1000))
+    except ValueError:
+        limit = 200
+
+    def work():
+        from data_api import usage
+        from db.models import ApiKey
+
+        with db_session() as session:
+            assert_developer(load_user(session, user_id))
+            failures = usage.read_failures(None, limit)
+            ids = {int(f["key_id"]) for f in failures if isinstance(f.get("key_id"), int)}
+            labels = dict(session.query(ApiKey.id, ApiKey.label)
+                          .filter(ApiKey.id.in_(ids)).all()) if ids else {}
+            for failure in failures:
+                failure["label"] = labels.get(failure.get("key_id"))
+            return {"failures": failures}
 
     return jsonify(await asyncio.to_thread(work))
 

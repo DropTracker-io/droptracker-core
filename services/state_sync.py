@@ -214,6 +214,31 @@ def combat_achievement_points(varps: Dict[int, int],
     return points if usable else None
 
 
+def completed_task_ids(varps: Dict[int, int],
+                       tasks: Iterable[Dict[str, Any]]) -> Optional[List[int]]:
+    """Registry ids (``index``) of the tasks whose bit is set in ``varps``.
+
+    Same decoding as :func:`combat_achievement_points`, returning *which* tasks
+    rather than what they are worth (ticket #574: a clan checks named tasks,
+    e.g. the four behind an unlock that has no collection log slot). Sorted.
+    None without a usable registry, for the same reason as the points: "cannot
+    tell" is not "none done".
+    """
+    done: List[int] = []
+    usable = False
+    for task in tasks or ():
+        varp, bit, task_id = task.get("varp"), task.get("bit"), task.get("index")
+        if (not isinstance(varp, int) or isinstance(varp, bool)
+                or not isinstance(bit, int) or isinstance(bit, bool)
+                or not 0 <= bit < 32
+                or not isinstance(task_id, int) or isinstance(task_id, bool)):
+            continue
+        usable = True
+        if (varps.get(varp, 0) & 0xFFFFFFFF) & (1 << bit):
+            done.append(task_id)
+    return sorted(done) if usable else None
+
+
 def new_collection_log_items(previous: Dict[int, int],
                              incoming: Dict[int, int]) -> List[int]:
     """Item ids present in the snapshot that we had no record of before."""

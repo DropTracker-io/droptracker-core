@@ -63,12 +63,72 @@ def create_app() -> Quart:
 
     @app.before_request
     async def _authenticate():
+        import time
+
+        g.dataapi_started = time.perf_counter()
         if request.path in _PUBLIC_PATHS:
             return None
         from data_api.auth import authenticate_request
 
         error_response = await authenticate_request()
         return error_response  # None lets the request through
+
+    @app.after_request
+    async def _account_for_failures(response):
+        """Log every failed request, and meter the ones no route metered.
+
+        ``serving`` meters what it handles; a request refused before that (a
+        401, an unknown section, a bad parameter, an unknown path) used to
+        leave no trace at all, which is exactly the traffic that says a client
+        is broken or probing. Best-effort: never alters the response.
+        """
+        try:
+            await _note_request(response)
+        except Exception:
+            pass
+        return response
+
+    async def _note_request(response):
+        import time
+
+        from data_api import usage
+
+        if request.path in _PUBLIC_PATHS:
+            return
+        status = int(response.status_code)
+        started = g.get("dataapi_started")
+        duration = (time.perf_counter() - started) * 1000 if started else 0.0
+        key = g.get("api_key")
+        endpoint = request.endpoint or "unrouted"
+        if key is not None and not g.get("dataapi_metered"):
+            usage.record(key["key_id"], endpoint, status, duration, 0,
+                         players=0, limited=status == 429)
+        if status < 400:
+            return
+        error = detail = None
+        try:
+            body = await response.get_json(force=True, silent=True)
+            if isinstance(body, dict):
+                error = body.get("error")
+                # WOM-shaped routes answer {"message": ...}.
+                detail = body.get("detail") or body.get("message")
+        except Exception:
+            pass
+        usage.record_failure({
+            "ts": int(time.time()),
+            "key_id": key["key_id"] if key is not None else g.get("dataapi_claimed_key"),
+            "authenticated": key is not None,
+            "auth_reason": g.get("dataapi_auth_reason"),
+            "method": request.method,
+            "path": request.path[:200],
+            "query": request.query_string.decode("utf-8", "replace")[:300],
+            "endpoint": endpoint,
+            "status": status,
+            "error": str(error)[:64] if error else None,
+            "detail": str(detail)[:200] if detail else None,
+            "ms": int(duration),
+            "user_agent": request.headers.get("User-Agent", "")[:120] or None,
+        })
 
     @app.errorhandler(404)
     async def _not_found(_error):

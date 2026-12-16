@@ -54,10 +54,15 @@ async def authenticate_request():
 
     parsed = keys.parse_token(_extract_token())
     if parsed is None:
+        g.dataapi_auth_reason = "no_token" if not _extract_token() else "malformed_token"
         return jsonify(_UNAUTHORIZED), 401
 
-    descriptor, _reason = await asyncio.to_thread(_load_and_verify, *parsed)
+    # For the failure log only (data_api.usage.record_failure): which key a
+    # rejected token claimed and why it was refused. Never the secret.
+    g.dataapi_claimed_key = parsed[0]
+    descriptor, reason = await asyncio.to_thread(_load_and_verify, *parsed)
     if descriptor is None:
+        g.dataapi_auth_reason = str(reason)[:32]
         return jsonify(_UNAUTHORIZED), 401
 
     g.api_key = descriptor

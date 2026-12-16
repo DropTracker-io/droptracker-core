@@ -6,6 +6,7 @@ import pytest
 from services.plugin_manifest import (
     CLIENT_SECTIONS,
     DEFAULT_SECTIONS,
+    DERIVED_SECTIONS,
     assemble_sections,
     client_sections,
     manifest_payload,
@@ -24,7 +25,35 @@ class FakeRow:
 def test_defaults_used_when_no_rows():
     sections = assemble_sections([])
     for key, spec in DEFAULT_SECTIONS.items():
+        if key in DERIVED_SECTIONS:
+            continue
         assert sections[key] == spec["payload"]
+
+
+def test_an_empty_quest_list_is_derived_from_the_quest_file():
+    """Ticket #574: the quest list follows data/quests.json with no build."""
+    from utils.quests import quest_names, retired_quest_ids
+
+    for rows in ([], [FakeRow("quest_ids", [])]):
+        ids = assemble_sections(rows)["quest_ids"]
+        assert ids == sorted(ids)
+        assert set(ids) == set(quest_names()) - retired_quest_ids()
+        assert 17328 in ids  # The Graveyard, newer than the released enum
+        assert 21 not in ids  # retired
+
+
+def test_a_stored_quest_list_still_overrides_the_derived_one():
+    assert assemble_sections([FakeRow("quest_ids", [7])])["quest_ids"] == [7]
+
+
+def test_an_unreadable_quest_file_serves_empty_so_clients_use_the_enum(monkeypatch):
+    import utils.quests as quests
+
+    def boom():
+        raise OSError("gone")
+
+    monkeypatch.setattr(quests, "quest_names", boom)
+    assert assemble_sections([])["quest_ids"] == []
 
 
 def test_rows_override_defaults():
@@ -48,7 +77,8 @@ def test_unknown_section_is_assembled():
 def test_corrupt_row_falls_back_to_default_without_killing_manifest():
     rows = [FakeRow("quest_ids", None, raw="{not json"), FakeRow("sync", {"enabled": False})]
     sections = assemble_sections(rows)
-    assert sections["quest_ids"] == DEFAULT_SECTIONS["quest_ids"]["payload"]
+    # Falls back as if the row were absent: derived from the quest file.
+    assert sections["quest_ids"] == assemble_sections([])["quest_ids"]
     # The readable row is still applied.
     assert sections["sync"] == {"enabled": False}
 

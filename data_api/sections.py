@@ -326,6 +326,78 @@ def _load_combat_achievements(session, player_ids: List[int], ctx) -> Dict[int, 
             for r in rows}
 
 
+#: The ``plugin_manifest_sections`` row holding the combat achievement task
+#: registry (cache-derived: every task's id, name, tier, monster, varp, bit).
+CA_REGISTRY_KEY = "combat_achievement_tasks"
+_CA_REGISTRY_TTL = 600.0
+_ca_registry_cache: tuple | None = None
+
+
+def ca_task_registry(session) -> tuple:
+    """``(tasks, updated_at)`` from the manifest row, cached for ten minutes.
+
+    An empty or unreadable row is returned but never cached, so a registry
+    rebuilt mid-outage is picked up on the next request rather than after the
+    process restarts (the rule ``db/ca_points.load_task_registry`` follows).
+    """
+    import json
+    import time
+
+    global _ca_registry_cache
+    now = time.monotonic()
+    if _ca_registry_cache is not None and _ca_registry_cache[0] > now:
+        return _ca_registry_cache[1], _ca_registry_cache[2]
+    row = session.execute(text(
+        "SELECT payload, updated_at FROM plugin_manifest_sections WHERE `key` = :k"
+    ).bindparams(k=CA_REGISTRY_KEY)).first()
+    tasks: list = []
+    updated_at = None
+    if row is not None:
+        try:
+            loaded = json.loads(row[0])
+        except (TypeError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict) and isinstance(loaded.get("tasks"), list):
+            tasks = [t for t in loaded["tasks"] if isinstance(t, dict)]
+        updated_at = row[1]
+    if tasks:
+        _ca_registry_cache = (now + _CA_REGISTRY_TTL, tasks, updated_at)
+    return tasks, updated_at
+
+
+def _load_ca_tasks(session, player_ids: List[int], ctx) -> Dict[int, dict]:
+    """Which combat achievement tasks each player has completed (ticket #574).
+
+    ``completed`` is a sorted array of task ids; ``/v2/combat-achievements``
+    names them (tier, monster, description). Ids only, as ``clog_slots`` does
+    for items: a player with 600 tasks would otherwise repeat 600 names.
+
+    Decoded on read from the raw completion bits account sync stores
+    (``player_ca_varps.varps``), so a registry fix applies to everything
+    already stored. A player whose row has no bits (they have never synced:
+    Use API off, or a row created by a completion notification) is absent,
+    because "no bits" is not "nothing completed".
+    """
+    from services.state_sync import completed_task_ids, deserialize_varps
+
+    tasks, _ = ca_task_registry(session)
+    if not tasks:
+        return {}
+    rows = session.execute(text("""
+        SELECT c.player_id, c.varps, c.updated_at, s.last_synced_at
+        FROM player_ca_varps c LEFT JOIN player_state s ON s.player_id = c.player_id
+        WHERE c.player_id IN :ids AND c.varps IS NOT NULL
+    """).bindparams(ids=tuple(player_ids)))
+    out: Dict[int, dict] = {}
+    for player_id, raw, updated_at, synced_at in rows:
+        done = completed_task_ids(deserialize_varps(raw), tasks)
+        if done is None:
+            continue
+        out[int(player_id)] = {"completed": done, "count": len(done),
+                               "updated_at": _iso(updated_at), "synced_at": _iso(synced_at)}
+    return out
+
+
 #: Grandmaster quests, from the wiki's quest list (difficulty column), 2026-09-10.
 #: Names as the plugin reports them in quest-completion notifications.
 GRANDMASTER_QUESTS = (
@@ -1065,6 +1137,18 @@ _SECTIONS = (
             "tasks_completed comes from account sync."),
     # 20 since the per-quest list (2026-11-24): ~1 ms and ~14 KB per player
     # with serialisation, measured over 100 synced players. Was 4.
+    # 4: ~3 ms per 100 players to decode 655 bits each, and up to ~3 KB of
+    # ids per player, against combat_achievements' 1 for four numbers. Kept
+    # out of include=all so that callers' payload and price do not change.
+    Section("ca_tasks", 4, _load_ca_tasks,
+            "Which combat achievement tasks the player has completed: "
+            "completed is a sorted array of task ids (name, tier, monster and "
+            "description from /v2/combat-achievements), with count, "
+            "updated_at (last change) and synced_at (last account sync). "
+            "Decoded from account sync, so absent for a player who has never "
+            "synced (the plugin's Use API setting is off). Not in "
+            "include=all; ask for it by name.",
+            in_all=False),
     Section("quests", 20, _load_quests,
             "Every quest's state from account sync: list holds one "
             "{id, name, state, kind} per quest (state is not_started, "
