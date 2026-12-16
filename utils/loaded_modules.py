@@ -6,7 +6,11 @@ chain nearly the whole repo into every unit (~560 files each), so any change
 would mean "restart everything". The process itself knows the truth, so every
 service reports it: a daemon thread lists the repo files in ``sys.modules``
 a minute after start and every ten minutes after (lazy imports keep landing),
-into ``release:loaded:{unit}:{pid}`` (TTL 30 min, so dead workers age out).
+into the hash ``release:loaded:{unit}``, one field per pid. Readers ignore a
+field older than ``TTL`` (30 min), so dead workers age out; the hash itself
+expires when no process of the unit reports. One key per unit on purpose: the
+first version used a key per pid and found them with SCAN, which walks the
+whole keyspace (millions of keys) and took health_watch past its timeout.
 
 Only processes running as a ``droptracker-*`` systemd unit report; scripts run
 by hand and test runs do not. Fail-open throughout: this must never affect the
@@ -60,8 +64,8 @@ def loaded_files(modules=None, repo: str = REPO) -> list[str]:
     return sorted(out)
 
 
-def key(unit: str, pid: int) -> str:
-    return f"{KEY_PREFIX}{unit}:{pid}"
+def key(unit: str) -> str:
+    return f"{KEY_PREFIX}{unit}"
 
 
 def report(unit: str, conn=None) -> None:
@@ -71,7 +75,10 @@ def report(unit: str, conn=None) -> None:
 
             conn = redis_client.client
         payload = json.dumps({"at": int(time.time()), "files": loaded_files()})
-        conn.setex(key(unit, os.getpid()), TTL, payload)
+        pipe = conn.pipeline()
+        pipe.hset(key(unit), str(os.getpid()), payload)
+        pipe.expire(key(unit), TTL)
+        pipe.execute()
     except Exception:
         pass
 
@@ -96,18 +103,18 @@ def start() -> bool:
     return True
 
 
-def read(conn, unit: str) -> tuple[set[str], int]:
+def read(conn, unit: str, now: float | None = None) -> tuple[set[str], int]:
     """(union of files every live process of the unit reported, processes)."""
+    now = time.time() if now is None else now
     files: set[str] = set()
     n = 0
-    for k in conn.scan_iter(match=f"{KEY_PREFIX}{unit}:*", count=200):
-        raw = conn.get(k)
-        if not raw:
-            continue
+    for raw in (conn.hgetall(key(unit)) or {}).values():
         try:
             data = json.loads(raw)
         except (TypeError, ValueError):
             continue
+        if now - float(data.get("at") or 0) > TTL:
+            continue    # a worker that stopped reporting
         files.update(data.get("files") or [])
         n += 1
     return files, n

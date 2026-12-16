@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 import types
 
 import pytest
@@ -94,26 +95,35 @@ def test_staleness_uses_start_time(repo, monkeypatch):
 
 class FakeRedis:
     def __init__(self):
-        self.kv = {}
+        self.h = {}
 
-    def setex(self, k, ttl, v):
-        self.kv[k] = v
+    def hset(self, k, f, v):
+        self.h.setdefault(k, {})[f] = v
 
-    def get(self, k):
-        return self.kv.get(k)
+    def hgetall(self, k):
+        return dict(self.h.get(k, {}))
 
-    def scan_iter(self, match, count=None):
-        prefix = match.rstrip("*")
-        return [k for k in self.kv if k.startswith(prefix)]
+    def expire(self, k, ttl):
+        pass
+
+    def pipeline(self):
+        return self
+
+    def execute(self):
+        pass
+
+    def scan_iter(self, *a, **kw):
+        raise AssertionError("must not SCAN: it walks the whole keyspace")
 
 
 def test_stranded_code_alerts_after_twelve_hours(repo, monkeypatch):
     monkeypatch.setattr(release, "REPO", str(repo))
     conn = FakeRedis()
-    conn.setex("release:loaded:droptracker-api:11", 1800,
-               json.dumps({"at": 0, "files": ["app/helpers.py"]}))
-    conn.setex("release:loaded:droptracker-api:12", 1800,
-               json.dumps({"at": 0, "files": ["utils/tools.py"]}))
+    import time as _t
+    conn.hset("release:loaded:droptracker-api", "11",
+              json.dumps({"at": _t.time(), "files": ["app/helpers.py"]}))
+    conn.hset("release:loaded:droptracker-api", "12",
+              json.dumps({"at": _t.time(), "files": ["utils/tools.py"]}))
     os.utime(repo / "app/helpers.py", (10_000, 10_000))
     os.utime(repo / "utils/tools.py", (100, 100))
     started = lambda u: 1_000  # noqa: E731
@@ -153,7 +163,10 @@ def test_report_and_read_round_trip(monkeypatch):
     conn = FakeRedis()
     monkeypatch.setattr(loaded_modules, "loaded_files", lambda: ["a.py", "b.py"])
     loaded_modules.report("droptracker-api", conn)
-    conn.setex("release:loaded:droptracker-api:999", 1800, json.dumps({"files": ["c.py"]}))
+    now = time.time()
+    conn.hset("release:loaded:droptracker-api", "999", json.dumps({"at": now, "files": ["c.py"]}))
+    conn.hset("release:loaded:droptracker-api", "998",
+              json.dumps({"at": now - 3600, "files": ["dead.py"]}))     # stopped reporting
     files, n = loaded_modules.read(conn, "droptracker-api")
     assert files == {"a.py", "b.py", "c.py"} and n == 2
 
