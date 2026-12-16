@@ -237,6 +237,26 @@ def _log_unknown_broadcast(text: str) -> None:
         pass
 
 
+def _note_unresolved_pb_activity(activity) -> None:
+    """Count a PB activity name that matched no boss, by name
+    (``clanchat:pb_unresolved:<YYYYMMDD>``, kept 30 days).
+
+    ``pb_npc_unresolved`` alone said ~12% of clan-chat PBs were skipped but
+    not which names, so nobody could add the missing aliases (bug #282).
+    The activity is Jagex's own text, never player chatter.
+    """
+    try:
+        name = str(activity or "").strip()[:100]
+        if not name:
+            return
+        key = f"clanchat:pb_unresolved:{datetime.now().strftime('%Y%m%d')}"
+        client = redis_client.client
+        client.hincrby(key, name, 1)
+        client.expire(key, 30 * 24 * 3600)
+    except Exception:
+        pass
+
+
 def _log_raw_husk(raw: str) -> None:
     """Sample-log a raw broadcast whose number did not survive cleaning (once
     per shape per hour, same privacy footing as _log_unknown_broadcast)."""
@@ -1636,6 +1656,7 @@ async def _process_chat_pb(
     npc_id, boss_name = _resolve_pb_npc(session, parsed.extra.get("activity"))
     if not npc_id:
         _stat("pb_npc_unresolved")
+        _note_unresolved_pb_activity(parsed.extra.get("activity"))
         return SubmissionResponse(
             True, f"PB activity {parsed.extra.get('activity')!r} is not a known boss; skipped"
         )

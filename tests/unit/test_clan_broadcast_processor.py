@@ -183,6 +183,13 @@ class _FakeRedis:
     def zrem(self, key, member):
         return 1 if self.zsets.get(key, {}).pop(member, None) is not None else 0
 
+    def hincrby(self, key, field, amount):
+        bucket = self.zsets.setdefault(key, {})
+        bucket[field] = bucket.get(field, 0) + amount
+
+    def expire(self, key, seconds):
+        self.ttl = seconds
+
 
 @pytest.fixture
 def fake_redis(monkeypatch):
@@ -455,6 +462,18 @@ def test_plugin_copy_check_unresolvable_item_is_not_covered(monkeypatch):
 
 
 # ── personal bests from broadcasts ───────────────────────────────────────────
+
+def test_unresolved_pb_activity_is_counted_by_name(fake_redis):
+    """Bug #282: the skip counter alone never said WHICH names failed."""
+    cb._note_unresolved_pb_activity("Fight Caves")
+    cb._note_unresolved_pb_activity("Fight Caves")
+    cb._note_unresolved_pb_activity("  ")
+    cb._note_unresolved_pb_activity(None)
+    (key, counts), = fake_redis.zsets.items()
+    assert key.startswith("clanchat:pb_unresolved:")
+    assert counts == {"Fight Caves": 2}
+    assert fake_redis.ttl == 30 * 24 * 3600
+
 
 def test_pb_time_parsing_display_formats():
     # Precise times are already on the game's 600ms tick grid and pass through
