@@ -37,6 +37,8 @@ def main() -> int:
                         help="group keys only: may POST /v2/submissions")
     parser.add_argument("--preapproved", action="store_true",
                         help="with --can-submit: the group already reviews what it sends")
+    parser.add_argument("--can-adjust-points", action="store_true",
+                        help="group keys: may add/remove the group's clan points (ticket #591)")
     args = parser.parse_args()
 
     from db.models import ApiKey, ApiKeyTier, Session
@@ -56,6 +58,8 @@ def main() -> int:
                               else f"group {row.group_id}")
                 submit = ("submit+pre" if getattr(row, "submit_preapproved", False)
                           else "submit" if getattr(row, "can_submit", False) else "read")
+                if getattr(row, "can_adjust_points", False):
+                    submit += "+pts"
                 print(f"#{row.id:<4} {state:<8} {row.tier_key:<10} {owner_desc:<12} "
                       f"{submit:<10} dtk_{row.id}_{row.token_prefix}…  {row.label}")
             return 0
@@ -79,6 +83,8 @@ def main() -> int:
             parser.error("--can-submit / --preapproved need a --group key")
         if args.preapproved and not args.can_submit:
             parser.error("--preapproved needs --can-submit")
+        if args.can_adjust_points and args.group is None:
+            parser.error("--can-adjust-points needs a --group key")
 
         tier = session.query(ApiKeyTier).filter(
             ApiKeyTier.tier_key == args.tier, ApiKeyTier.enabled == True  # noqa: E712
@@ -97,12 +103,15 @@ def main() -> int:
             tier_key=args.tier,
             can_submit=args.can_submit,
             submit_preapproved=args.preapproved,
+            can_adjust_points=args.can_adjust_points,
         )
         session.commit()
         print(f"Key #{row.id} minted (tier {row.tier_key}, {args.label!r}).")
         if args.can_submit:
             print("  may submit" + (" (pre-approved)" if args.preapproved else
                                     " (submissions go through the group's normal review)"))
+        if args.can_adjust_points:
+            print("  may adjust the group's clan points")
         print("Token — shown once, store it now:")
         print(f"  {token}")
         return 0

@@ -122,6 +122,10 @@ class ApiKey(Base):
     #: plugin traffic on events that group hosts or takes part in. Explicit
     #: per-task / per-event "requires confirmation" still holds them.
     submit_preapproved = Column(Boolean, nullable=False, default=False, server_default="0")
+    #: May this key add or remove the group's clan points through
+    #: ``POST /v2/groups/{id}/points/adjustments`` (ticket #591)? Group keys
+    #: only, granted at mint like ``can_submit``, never by a PATCH.
+    can_adjust_points = Column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class ApiSubmission(Base):

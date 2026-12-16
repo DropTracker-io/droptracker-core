@@ -136,6 +136,8 @@ def _serialize(row, include_token: str | None = None) -> dict:
         # Submission API (suggestion #198).
         "can_submit": bool(getattr(row, "can_submit", False)),
         "submit_preapproved": bool(getattr(row, "submit_preapproved", False)),
+        # Clan points writes (ticket #591).
+        "can_adjust_points": bool(getattr(row, "can_adjust_points", False)),
     }
     if include_token:
         payload["token"] = include_token
@@ -371,6 +373,9 @@ async def admin_mint_key():
                 return None, "submit_needs_group"
             if submit_preapproved and not can_submit:
                 return None, "preapproved_needs_submit"
+            can_adjust_points = body.get("can_adjust_points") is True
+            if can_adjust_points and key_scope != "group":
+                return None, "points_needs_group"
 
             row, token = keys.create_key(
                 session,
@@ -382,6 +387,7 @@ async def admin_mint_key():
                 created_by_user_id=user_id,
                 can_submit=can_submit,
                 submit_preapproved=submit_preapproved,
+                can_adjust_points=can_adjust_points,
             )
             for field in keys.LIMIT_FIELDS:
                 if body.get(field) is not None:
@@ -395,6 +401,9 @@ async def admin_mint_key():
                 _audit(user_id, "api_key.submit_grant", f"api_keys.{row.id}",
                        after=json.dumps({"group_id": row.group_id,
                                          "submit_preapproved": submit_preapproved}))
+            if can_adjust_points:
+                _audit(user_id, "api_key.points_grant", f"api_keys.{row.id}",
+                       after=json.dumps({"group_id": row.group_id}))
 
             # Optional one-time delivery: instead of the minter copying the
             # secret out of this response and pasting it somewhere, hand the
@@ -449,6 +458,10 @@ async def admin_mint_key():
     if error == "preapproved_needs_submit":
         abort_problem(400, "Bad Request",
                       "submit_preapproved only applies to a key with can_submit.")
+    if error == "points_needs_group":
+        abort_problem(400, "Bad Request",
+                      "Only a group key can adjust points: they are one group's "
+                      "clan points.")
     if error == "deliver_needs_recipient":
         abort_problem(400, "Bad Request",
                       "A global key has no owner, so deliver_to_user_id is required "
@@ -503,7 +516,18 @@ async def admin_update_key(key_id: int):
                     return "preapproved_needs_submit"
                 row.submit_preapproved = wanted
             after_submit = (bool(row.can_submit), bool(row.submit_preapproved))
+            # Points writes (ticket #591), same rule: revoke only.
+            before_points = bool(row.can_adjust_points)
+            if "can_adjust_points" in body:
+                if body["can_adjust_points"] is True and not row.can_adjust_points:
+                    return "points_grant_needs_mint"
+                if body["can_adjust_points"] is False:
+                    row.can_adjust_points = False
             session.commit()
+            if bool(row.can_adjust_points) != before_points:
+                _audit(user_id, "api_key.points_update", f"api_keys.{row.id}",
+                       before=json.dumps({"can_adjust_points": before_points}),
+                       after=json.dumps({"can_adjust_points": bool(row.can_adjust_points)}))
             if after_submit != before_submit:
                 _audit(user_id, "api_key.submit_update", f"api_keys.{row.id}",
                        before=json.dumps({"can_submit": before_submit[0],
@@ -524,6 +548,10 @@ async def admin_update_key(key_id: int):
     if result == "preapproved_needs_submit":
         abort_problem(400, "Bad Request",
                       "submit_preapproved only applies to a key with can_submit.")
+    if result == "points_grant_needs_mint":
+        abort_problem(400, "Bad Request",
+                      "Points access is granted when a key is minted. "
+                      "Mint a new group key with can_adjust_points instead.")
     return jsonify(result)
 
 
