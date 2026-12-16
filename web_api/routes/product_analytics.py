@@ -53,8 +53,25 @@ def _over_budget(conn, who: str, n: int) -> bool:
         return False
 
 
-def _empty():
-    return "", 204
+def _empty(state: str | None = None):
+    # X-Analytics tells the website "off" (stop for this visit) or "on" (a
+    # signed-out visitor may now keep an anonymous id).
+    return "", 204, ({"X-Analytics": state} if state else {})
+
+
+def _beacon_on(uid, gid) -> bool:
+    """The product_analytics_beacon flag for this viewer. Reads the cached
+    flag snapshot first; only a flag that is on for staff costs a user lookup."""
+    from services import feature_flags as ff
+
+    key = "product_analytics_beacon"
+    groups = [gid] if gid is not None else []
+    state = ff.snapshot().get(key)
+    on, _ = ff.evaluate(key, state, user_id=uid, group_ids=groups)
+    if on or uid is None or state is None or not state.staff:
+        return on
+    with db_session() as s:
+        return is_superadmin(load_user(s, uid))
 
 
 @product_analytics_bp.post("/analytics/beacon")
@@ -73,26 +90,16 @@ async def beacon():
 
     pa = _pa()
     uid = optional_user_id()
-    anon = pa.build("page_view", anon_id=body.get("anon_id"))["a"] if uid is None else None
     raw_group = body.get("group_id")
     gid = raw_group if isinstance(raw_group, int) and not isinstance(raw_group, bool) else None
+    if not await asyncio.to_thread(_beacon_on, uid, gid):
+        return _empty("off")
+    anon = pa.build("page_view", anon_id=body.get("anon_id"))["a"] if uid is None else None
     if uid is None and anon is None:
-        return _empty()
-
-    def _gate() -> bool:
-        from services import feature_flags
-
-        with db_session() as s:
-            staff = uid is not None and is_superadmin(load_user(s, uid))
-            return feature_flags.is_enabled(
-                "product_analytics_beacon", user_id=uid,
-                group_ids=[gid] if gid is not None else [], is_staff=staff, session=s)
-
-    if not await asyncio.to_thread(_gate):
-        return _empty()
+        return _empty("on")      # no id yet: the browser makes one and sends next time
     conn = _rc()
     if conn is None or _over_budget(conn, f"u{uid}" if uid is not None else f"a{anon}", len(events)):
-        return _empty()
+        return _empty("on")
 
     now = time.time()
     for ev in events:
@@ -105,7 +112,7 @@ async def beacon():
         props = ev.get("props") if isinstance(ev.get("props"), dict) else {}
         pa.track(name, r=conn, user_id=uid, anon_id=anon, group_id=gid,
                  source="web", props=props, ts=now)
-    return _empty()
+    return _empty("on")
 
 
 # --------------------------------------------------------------------------- #
