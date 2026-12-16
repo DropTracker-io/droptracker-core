@@ -118,6 +118,7 @@ def _wire(monkeypatch, session, *, admin=True, user_id=7, user=True):
             routes.abort_problem(403, "Forbidden", "Admin rights on this group are required.")
 
     monkeypatch.setattr(routes, "assert_group_permission", _assert_admin)
+    monkeypatch.setattr(routes, "has_group_permission", lambda *a, **k: admin)
     monkeypatch.setattr(routes, "AuditLog", lambda **kw: SimpleNamespace(kind="audit", **kw))
 
 

@@ -44,13 +44,13 @@ from db import Announcement, Group, User
 from web_api.common import abort_problem, db_session, private_no_store, with_cache_headers
 from web_api.deps import (
     assert_group_permission,
+    has_group_permission,
     assert_superadmin,
     current_user_id,
     is_superadmin,
     json_body,
     load_user,
     manageable_guild_ids,
-    resolve_group_role,
 )
 from web_api.routes.auth import get_cached_profile
 
@@ -661,15 +661,16 @@ async def approve_announcement(announcement_id: int):
 
 
 def _assert_can_edit(s, user_id, ann: Announcement):
-    """Author, a group admin of the scope, or superadmin may edit/delete."""
+    """Author, anyone holding announcements.post on the scope's group
+    (suggestion #275), or superadmin may edit/delete."""
     user = load_user(s, user_id)
     if is_superadmin(user):
         return
     if ann.author_user_id == user_id:
         return
     if ann.scope_type == "group" and ann.group_id:
-        role = resolve_group_role(s, user_id, ann.group_id, manageable_guild_ids(user_id), user=user)
-        if role in ("owner", "admin"):
+        if has_group_permission(s, user_id, ann.group_id, "announcements.post",
+                                manageable_guild_ids(user_id), user=user):
             return
     abort_problem(403, "Forbidden", "You cannot modify this announcement.")
 

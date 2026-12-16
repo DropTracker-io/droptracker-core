@@ -205,7 +205,7 @@ async def list_group_event_layouts(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_permission(s, user_id, group_id, "events.manage", manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
             out = []
             for message_type in EVENT_MESSAGE_LAYOUT_TYPES:
@@ -246,10 +246,10 @@ async def put_group_event_layout(group_id: int, message_type: str):
                 assert_superadmin(user)
             else:
                 assert_group_permission(
-                    s, user_id, group_id, "events.manage", manageable_guild_ids(user_id), user=user)
+                    s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
                 assert_group_entitlement(
                     s, user_id, group_id, "custom_embeds",
-                    manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="events.manage")
+                    manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="settings.edit")
             return _upsert(
                 s, user_id, group_id, message_type, 0, data, ml,
                 audit_group_id=group_id if group_id != TEMPLATE_GROUP_ID else None,
@@ -273,7 +273,7 @@ async def delete_group_event_layout(group_id: int, message_type: str):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_permission(s, user_id, group_id, "events.manage", manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             row = _load_row(s, group_id, message_type)
             if row is None:
                 return False
