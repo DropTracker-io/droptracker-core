@@ -17,7 +17,7 @@ from typing import Optional, Set
 
 from quart import request
 
-from db import Group, GroupAdmin, GroupEventManager, User
+from db import Group, GroupAdmin, User
 from utils.redis import redis_client
 from web_api.common import abort_problem
 from web_api.session import verify_session
@@ -362,34 +362,35 @@ def assert_group_owner(
 # never does.
 # --------------------------------------------------------------------------- #
 def is_event_manager(s, user_id: int, group_id) -> bool:
-    """True when the user holds a group_event_managers grant on ``group_id``."""
+    """True when the user's roles on ``group_id`` carry ``events.manage``.
+
+    Since phase 2 of suggestion #275 this reads roles, so the system Event
+    manager role, Admin, and any custom role with events.manage all count.
+    It never makes anyone an admin; callers still pair it with the admin check
+    for the owner, MANAGE_GUILD and site staff, who hold no roles.
+    """
     if user_id is None or group_id is None:
         return False
-    return (
-        s.query(GroupEventManager)
-        .filter(GroupEventManager.group_id == group_id,
-                GroupEventManager.user_id == user_id)
-        .first()
-        is not None
-    )
+    from db import group_roles as gr
+
+    return "events.manage" in gr.user_permissions(s, int(group_id), user_id)
 
 
 def event_manager_group_ids(s, user_id: int) -> Set[int]:
-    """Every group id the user manages events for (drives the /me payload)."""
+    """Every group id where the user's roles carry events.manage (drives /me)."""
     if user_id is None:
         return set()
-    return {
-        int(gid)
-        for (gid,) in s.query(GroupEventManager.group_id)
-        .filter(GroupEventManager.user_id == user_id)
-        .all()
-    }
+    from db import group_roles as gr
+
+    return {gid for gid, perms in gr.permissions_by_group(s, user_id).items()
+            if "events.manage" in perms}
 
 
 # --------------------------------------------------------------------------- #
-# Group permissions (web172a, suggestion #275). Phase 1: computed from roles
-# (db/group_roles) but not yet consulted by any gate — the legacy helpers above
-# still decide access, and scripts/group_roles_sync.py checks the two agree.
+# Group permissions (web172a, suggestion #275). Phase 2: the website's group
+# gates ask for a specific permission (assert_group_permission). The legacy
+# grants are still written beside roles, so assert_group_admin keeps meaning
+# "holds Admin" for the few places that genuinely need all of it.
 # --------------------------------------------------------------------------- #
 def group_permissions(
     s,
@@ -464,6 +465,34 @@ def assert_group_permission(
             "Forbidden",
             f"You need the '{label}' permission on this group.",
             extra={"code": "group_permission_required", "permission": perm},
+        )
+
+
+def assert_can_assign_role(
+    s,
+    user_id: int,
+    group_id: int,
+    role_perms: frozenset,
+    manage_guild_ids: Optional[Set[str]] = None,
+    user: Optional[User] = None,
+) -> None:
+    """403 unless the caller may give or take away a role carrying
+    ``role_perms``: the owner may hand out anything, anyone else needs
+    ``roles.manage`` and only hands out what they hold, never roles.manage
+    itself (``group_roles.can_assign``)."""
+    from db import group_roles as gr
+
+    if user is None:
+        user = load_user(s, user_id)
+    owner = is_group_owner(s, user_id, group_id, user=user)
+    actor = group_permissions(s, user_id, group_id, manage_guild_ids, user)
+    if not gr.can_assign(actor, owner, frozenset(role_perms)):
+        abort_problem(
+            403,
+            "Forbidden",
+            "You can only give out roles whose permissions you hold yourself, "
+            "and only the owner can give out roles that manage roles.",
+            extra={"code": "role_assign_forbidden"},
         )
 
 
@@ -596,11 +625,13 @@ def assert_group_entitlement(
     *,
     manage_guild_ids: Optional[Set[str]] = None,
     user: Optional[User] = None,
+    permission: Optional[str] = None,
 ) -> None:
     """Abort 403 unless the group's subscription includes ``entitlement_key``.
 
     Superadmins bypass entitlement checks (same as ``canAdminGroup`` on the
-    front-end). Requires admin rights on the group first.
+    front-end). Requires ``permission`` on the group first, or Admin when the
+    caller names none.
     """
     from web_api.entitlements import resolve_group_entitlements
     from web_api.entitlements_registry import get_entitlement_field
@@ -608,7 +639,10 @@ def assert_group_entitlement(
     if get_entitlement_field(entitlement_key) is None:
         abort_problem(500, "Invalid entitlement", f"Unknown entitlement '{entitlement_key}'.")
 
-    assert_group_admin(s, user_id, group_id, manage_guild_ids, user)
+    if permission:
+        assert_group_permission(s, user_id, group_id, permission, manage_guild_ids, user)
+    else:
+        assert_group_admin(s, user_id, group_id, manage_guild_ids, user)
 
     if user is None:
         user = load_user(s, user_id)

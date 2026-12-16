@@ -17,10 +17,13 @@ Model, owner's decisions 2026-12-06:
 * Owner-only powers (billing, deleting the group, data removal, handing the
   group over) are not in the catalog, so no role can ever carry them.
 
-Phase 1 (this revision) only WRITES roles, beside the legacy grants
-(``group_admins`` admin rows, ``group_event_managers``, ``authed_users``).
-Access checks still read the legacy grants; ``scripts/group_roles_sync.py``
+Phase 1 wrote roles beside the legacy grants (``group_admins`` admin rows,
+``group_event_managers``, ``authed_users``); ``scripts/group_roles_sync.py``
 backfills existing groups and reports any drift between the two.
+
+Phase 2: website access reads permissions (``web_api.deps.group_permissions``).
+The legacy grants are still written, so the Admin role and a ``group_admins``
+admin row always agree and ``assert_group_admin`` still means "holds Admin".
 """
 from __future__ import annotations
 
@@ -90,10 +93,9 @@ SYSTEM_ROLES: dict[str, SystemRole] = {
     ADMIN: SystemRole(ADMIN, "Admin", 0, ALL_PERMISSIONS, locked=True),
     STAFF: SystemRole(STAFF, "Staff", 1,
                       frozenset({"members.view", "bank.view", "submissions.view"})),
-    # Phase 1 mirrors today's Event manager exactly. announcements.post joins
-    # in phase 2, when the announcement routes start reading permissions.
+    # Event managers also post announcements (phase 2, owner's plan).
     EVENT_MANAGER: SystemRole(EVENT_MANAGER, "Event manager", 2,
-                              frozenset({"events.manage"})),
+                              frozenset({"events.manage", "announcements.post"})),
 }
 
 
@@ -445,3 +447,21 @@ def user_roles(s, group_id: int, user_id: int) -> list:
 
 def user_permissions(s, group_id: int, user_id: int) -> frozenset[str]:
     return union_permissions(user_roles(s, group_id, user_id))
+
+
+def permissions_by_group(s, user_id: int) -> dict[int, frozenset[str]]:
+    """What a signed-in user's roles grant, per group, in one query. Groups
+    where they hold no role are absent. Ownership, MANAGE_GUILD and site staff
+    are not roles: ``web_api.deps.group_permissions`` adds those."""
+    from db.models import GroupRole, GroupRoleMember
+
+    if user_id is None:
+        return {}
+    rows = (s.query(GroupRoleMember.group_id, GroupRole)
+            .join(GroupRole, GroupRole.id == GroupRoleMember.role_id)
+            .filter(GroupRoleMember.user_id == int(user_id))
+            .all())
+    out: dict[int, set[str]] = {}
+    for gid, role in rows:
+        out.setdefault(int(gid), set()).update(role_permissions(role))
+    return {gid: frozenset(perms) for gid, perms in out.items()}

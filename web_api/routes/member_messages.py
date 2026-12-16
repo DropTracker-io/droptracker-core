@@ -48,7 +48,7 @@ from db.member_messages import (
 )
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
     json_body,
     load_user,
@@ -214,7 +214,7 @@ def _group_payload(s, group_id: int, message_type: str) -> dict:
 
 def _assert_admin(s, user_id: int, group_id: int):
     user = load_user(s, user_id)
-    assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+    assert_group_permission(s, user_id, group_id, "members.manage", manageable_guild_ids(user_id), user=user)
 
 
 @member_messages_bp.get("/groups/<int:group_id>/member-messages")

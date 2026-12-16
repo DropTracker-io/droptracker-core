@@ -43,7 +43,7 @@ from db.models import PageLayout
 from utils.redis import redis_client
 from web_api.common import abort_problem, db_session, private_no_store, with_cache_headers
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
     is_superadmin,
     json_body,
@@ -109,7 +109,7 @@ def _assert_can_edit(s, user_id: int, scope: str, subject_id: int) -> Optional[i
     """Abort unless the caller may edit this layout. Returns the group id the
     layout belongs to (for the audit log), or None for a player layout."""
     if scope in ("group", "member_default"):
-        assert_group_admin(s, user_id, subject_id, manageable_guild_ids(user_id))
+        assert_group_permission(s, user_id, subject_id, "branding.edit", manageable_guild_ids(user_id))
         return subject_id
     from db.models import Player
 

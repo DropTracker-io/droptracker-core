@@ -49,11 +49,11 @@ def _wire(monkeypatch, session, *, admin=True, entitled=True):
     monkeypatch.setattr(hr, "manageable_guild_ids", lambda uid: [])
     monkeypatch.setattr(hr, "load_user", lambda s, uid: SimpleNamespace(id=uid, is_superadmin=False))
 
-    def _assert_admin(s, uid, gid, guilds, user=None):
+    def _assert_admin(s, uid, gid, perm, guilds, user=None):
         if not admin:
             hr.abort_problem(403, "Forbidden", "Not a group admin.")
 
-    monkeypatch.setattr(hr, "assert_group_admin", _assert_admin)
+    monkeypatch.setattr(hr, "assert_group_permission", _assert_admin)
     monkeypatch.setattr(hr, "_entitled", lambda s, gid, user: entitled)
     monkeypatch.setattr(hr, "GroupComponentLayout", FakeRow)
     monkeypatch.setattr(hr, "AuditLog", lambda **kw: SimpleNamespace(**kw))

@@ -44,7 +44,7 @@ from db.notification_blacklist import ENTRY_TYPES, entry_key
 from utils import region_names
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
     json_body,
     load_user,
@@ -117,7 +117,7 @@ async def list_blacklist(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             return _payload(s, group_id)
 
     return private_no_store(jsonify(await asyncio.to_thread(_load)))
@@ -138,7 +138,7 @@ async def list_regions(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
         areas = region_names.all_areas()
         if query:
@@ -210,7 +210,7 @@ async def add_blacklist_entry(group_id: int):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
             existing = (
                 s.query(GroupNotificationBlacklist)
@@ -287,7 +287,7 @@ async def delete_blacklist_entry(group_id: int, entry_id: int):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             row = (
                 s.query(GroupNotificationBlacklist)
                 .filter(

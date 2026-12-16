@@ -28,7 +28,6 @@ from web_api.common import (
 from web_api.flair import group_flairs
 from web_api.deps import (
     current_user_id,
-    event_manager_group_ids,
     is_developer,
     is_group_admin_role,
     json_body,
@@ -244,15 +243,20 @@ async def get_me():
                 group_names[g.group_id] = g.group_name
             for ga in s.query(GroupAdmin).filter(GroupAdmin.user_id == user_id).all():
                 group_names.setdefault(ga.group_id, None)
-            mgr_ids = event_manager_group_ids(s, user_id)
-            for gid in mgr_ids:
+            # Custom group roles (suggestion #275): anyone holding a role is
+            # listed, with the permissions it gives. One query for all groups.
+            from db import group_roles as _gr
+
+            perms_by_group = _gr.permissions_by_group(s, user_id)
+            mgr_ids = {gid for gid, p in perms_by_group.items() if "events.manage" in p}
+            for gid in perms_by_group:
                 group_names.setdefault(gid, None)
             for gid in list(group_names.keys()):
                 role = resolve_group_role(s, user_id, gid, manage_ids, user=user)
-                # An event manager who isn't otherwise a member still gets the
+                # A role holder who isn't otherwise a member still gets the
                 # group listed; floor the role to "member" so the role enum stays
-                # valid (can_manage_events is the real capability signal).
-                if role is None and gid in mgr_ids:
+                # valid (permissions is the real capability signal).
+                if role is None and perms_by_group.get(gid):
                     role = "member"
                 if role:
                     group_roles[gid] = role
@@ -286,6 +290,13 @@ async def get_me():
                     "name": group_names.get(gid) or f"Group {gid}",
                     "role": role,
                     "can_manage_events": is_group_admin_role(role) or gid in mgr_ids,
+                    # What the site may show this user for the group. Admins
+                    # (owner, MANAGE_GUILD, superadmin) hold the whole catalog;
+                    # owner-only powers are not listed here.
+                    "permissions": sorted(
+                        _gr.ALL_PERMISSIONS if is_group_admin_role(role)
+                        else perms_by_group.get(gid, frozenset())
+                    ),
                 }
                 if is_group_admin_role(role):
                     # Present-and-null means "this group has no owner" (the

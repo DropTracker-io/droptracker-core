@@ -47,7 +47,7 @@ from db.models import Group, GroupSite, GroupSitePage
 from utils.redis import redis_client
 from web_api.common import abort_problem, db_session, private_no_store, with_cache_headers
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     assert_group_entitlement,
     current_user_id,
     json_body,
@@ -107,8 +107,7 @@ def _assert_builder_access(s, user_id: int, group_id: int, user) -> None:
     """Group admin AND the custom_site entitlement (superadmins bypass)."""
     assert_group_entitlement(
         s, user_id, group_id, ENTITLEMENT,
-        manage_guild_ids=manageable_guild_ids(user_id), user=user,
-    )
+        manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="branding.edit")
 
 
 def _redirect_url_error(url: str) -> str | None:
@@ -391,7 +390,7 @@ async def get_group_site(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             site = _load_site(s, group_id)
             # The tab is open to every group (redirect modes are free); this
             # tells the UI whether to offer the builder half or upsell it.
@@ -417,7 +416,7 @@ async def get_site_meta(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             return {
                 "block_types": list(BLOCK_TYPES),
                 "theme_keys": list(THEME_KEYS),
@@ -686,8 +685,7 @@ async def create_page(group_id: int):
             user = load_user(s, user_id)
             assert_group_entitlement(
                 s, user_id, group_id, ENTITLEMENT,
-                manage_guild_ids=manageable_guild_ids(user_id), user=user,
-            )
+                manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="branding.edit")
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "Claim a subdomain first.")
@@ -728,7 +726,7 @@ async def get_page(group_id: int, page_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "Claim a subdomain first.")
@@ -785,8 +783,7 @@ async def update_page(group_id: int, page_id: int):
             user = load_user(s, user_id)
             assert_group_entitlement(
                 s, user_id, group_id, ENTITLEMENT,
-                manage_guild_ids=manageable_guild_ids(user_id), user=user,
-            )
+                manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="branding.edit")
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "Claim a subdomain first.")
@@ -835,8 +832,7 @@ async def _set_page_published(group_id: int, page_id: int, publish: bool):
             user = load_user(s, user_id)
             assert_group_entitlement(
                 s, user_id, group_id, ENTITLEMENT,
-                manage_guild_ids=manageable_guild_ids(user_id), user=user,
-            )
+                manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="branding.edit")
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "Claim a subdomain first.")
@@ -882,7 +878,7 @@ async def _set_site_published(group_id: int, publish: bool):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "Claim a subdomain first.")
@@ -911,7 +907,7 @@ async def delete_page(group_id: int, page_id: int):
         with db_session() as s:
             user = load_user(s, user_id)
             # Admin only, NO entitlement — downgraded groups can clean up.
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "This group has no site.")
@@ -935,7 +931,7 @@ async def delete_site(group_id: int):
         with db_session() as s:
             user = load_user(s, user_id)
             # Admin only, NO entitlement — releasing the subdomain must always work.
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "This group has no site.")
@@ -958,8 +954,7 @@ async def preview_token(group_id: int):
             user = load_user(s, user_id)
             assert_group_entitlement(
                 s, user_id, group_id, ENTITLEMENT,
-                manage_guild_ids=manageable_guild_ids(user_id), user=user,
-            )
+                manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="branding.edit")
             site = _load_site(s, group_id)
             if site is None:
                 abort_problem(404, "No site", "Claim a subdomain first.")

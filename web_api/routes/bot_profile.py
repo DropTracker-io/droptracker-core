@@ -22,7 +22,7 @@ from services import bot_profile as bp
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
     assert_developer,
-    assert_group_admin,
+    assert_group_permission,
     assert_group_entitlement,
     assert_superadmin,
     current_user_id,
@@ -123,7 +123,7 @@ async def get_bot_profile(group_id: int):
         from db.models import GroupBotProfile
 
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "integrations.manage", manageable_guild_ids(user_id))
             return _row_payload(s.get(GroupBotProfile, group_id), entitled=_entitled(s, group_id))
 
     return private_no_store(jsonify(await asyncio.to_thread(_run)))
@@ -159,7 +159,7 @@ async def put_bot_profile(group_id: int):
 
         with db_session() as s:
             assert_group_entitlement(s, user_id, group_id, "custom_bot_profile",
-                                     manage_guild_ids=manageable_guild_ids(user_id))
+                                     manage_guild_ids=manageable_guild_ids(user_id), permission="integrations.manage")
             current = _snapshot(s.get(GroupBotProfile, group_id))
             changing = [k for k in _KINDS if f"{k}_url" in changes
                         and (changes[f"{k}_url"] or None) != (current.get(f"{k}_url") or None)]
@@ -210,7 +210,7 @@ async def upload_bot_image(group_id: int, kind: str):
     def _check():
         with db_session() as s:
             assert_group_entitlement(s, user_id, group_id, "custom_bot_profile",
-                                     manage_guild_ids=manageable_guild_ids(user_id))
+                                     manage_guild_ids=manageable_guild_ids(user_id), permission="integrations.manage")
 
     await asyncio.to_thread(_check)
     wait = bp.image_cooldown_left(group_id, kind)
@@ -245,7 +245,7 @@ async def reset_bot_profile(group_id: int):
 
     def _run():
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "integrations.manage", manageable_guild_ids(user_id))
             row, changed = _save(s, group_id, user_id, {f: None for f in bp.ALL_FIELDS},
                                  action="bot_profile.reset")
             return _row_payload(row, entitled=_entitled(s, group_id)), changed

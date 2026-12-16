@@ -469,7 +469,7 @@ async def generate_timeframe_lootboard(group_id: int):
 
     from lootboard import timeframe as tf
     from web_api.deps import (
-        assert_group_admin,
+        assert_group_permission,
         current_user_id,
         json_body,
         load_user,
@@ -498,7 +498,7 @@ async def generate_timeframe_lootboard(group_id: int):
     def _authorize_and_precheck():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             if plan.mode == "hourly":
                 missing = tf.missing_rollup_partitions(
                     s, tf.month_partitions(start_day, end_day)

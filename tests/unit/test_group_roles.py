@@ -35,7 +35,7 @@ class TestCatalog:
         assert gr.SYSTEM_ROLES[gr.STAFF].permissions == F({"members.view", "bank.view",
                                                            "submissions.view"})
         # Phase 1 mirrors today's event manager exactly.
-        assert gr.SYSTEM_ROLES[gr.EVENT_MANAGER].permissions == F({"events.manage"})
+        assert gr.SYSTEM_ROLES[gr.EVENT_MANAGER].permissions == F({"events.manage", "announcements.post"})
 
     def test_bank_manage_is_its_own_permission(self):
         assert "bank.manage" in gr.ALL_PERMISSIONS
@@ -182,7 +182,7 @@ class TestService:
 
     def test_grant_and_permissions(self, s):
         assert gr.grant_role(s, GID, gr.EVENT_MANAGER, user_id=ALICE).changed
-        assert gr.user_permissions(s, GID, ALICE) == F({"events.manage"})
+        assert gr.user_permissions(s, GID, ALICE) == F({"events.manage", "announcements.post"})
 
     def test_admin_on_event_manager_is_refused_as_covered(self, s):
         gr.grant_role(s, GID, gr.ADMIN, user_id=ALICE)
@@ -201,7 +201,7 @@ class TestService:
         gr.grant_role(s, GID, gr.STAFF, user_id=ALICE)
         assert _held(s, ALICE) == ["event_manager", "staff"]
         assert gr.user_permissions(s, GID, ALICE) == (
-            gr.SYSTEM_ROLES["staff"].permissions | F({"events.manage"}))
+            gr.SYSTEM_ROLES["staff"].permissions | F({"events.manage", "announcements.post"}))
 
     def test_pending_then_sign_in(self, s):
         gr.grant_role(s, GID, gr.ADMIN, discord_id="555")

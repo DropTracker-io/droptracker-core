@@ -17,7 +17,7 @@ import json
 from quart import Blueprint, jsonify, request
 
 from web_api.common import abort_problem, db_session, private_no_store
-from web_api.deps import assert_group_admin, current_user_id, json_body, manageable_guild_ids
+from web_api.deps import assert_group_permission, current_user_id, json_body, manageable_guild_ids
 
 rank_roles_bp = Blueprint("v1_rank_roles", __name__)
 
@@ -149,7 +149,7 @@ async def get_rank_roles(group_id: int):
 
     def _run():
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             return _payload(s, group_id)
 
     return private_no_store(jsonify(await asyncio.to_thread(_run)))
@@ -166,7 +166,7 @@ async def put_rank_roles(group_id: int):
 
         rr = _rr()
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             group, guild_id, conflict = _group_facts(s, group_id)
             stored = rr.load_config_row(s, group_id)
             try:
@@ -217,7 +217,7 @@ async def sync_rank_roles(group_id: int):
     def _run():
         rr = _rr()
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             if not rr.load_config_row(s, group_id)["enabled"]:
                 abort_problem(409, "Rank roles are off", "Turn rank roles on and save first.")
         return {"ok": bool(rr.request_sync(group_id, "force"))}

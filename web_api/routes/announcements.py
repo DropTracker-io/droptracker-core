@@ -43,7 +43,7 @@ from quart import Blueprint, jsonify, request
 from db import Announcement, Group, User
 from web_api.common import abort_problem, db_session, private_no_store, with_cache_headers
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     assert_superadmin,
     current_user_id,
     is_superadmin,
@@ -510,7 +510,7 @@ async def list_group_discord_roles(group_id: int):
 
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "announcements.post", manageable_guild_ids(user_id), user=user)
             group = s.query(Group).filter(Group.group_id == group_id).first()
             guild_id = str(group.guild_id) if (group and group.guild_id) else None
         if not guild_id:
@@ -547,7 +547,7 @@ async def create_group_announcement(group_id: int):
     def _authorize():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "announcements.post", manageable_guild_ids(user_id), user=user)
 
     await asyncio.to_thread(_authorize)
     ann_id, status, in_game = await asyncio.to_thread(

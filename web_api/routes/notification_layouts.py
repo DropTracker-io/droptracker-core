@@ -43,7 +43,7 @@ from db import AuditLog
 from db.models import GroupComponentLayout
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
     json_body,
     load_user,
@@ -240,7 +240,7 @@ async def list_group_notification_layouts(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
             templates = template_layouts(s, cl)
             out = []
@@ -285,7 +285,7 @@ async def put_group_notification_layout(group_id: int, notification_type: str):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             # After the admin check: what a group's plan includes is not
             # something a non-admin needs to learn by probing.
             _assert_entitled(cl, group_id)
@@ -323,7 +323,7 @@ async def delete_group_notification_layout(group_id: int, notification_type: str
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             row = _load_row(s, group_id, notification_type)
             if row is None:
                 return False

@@ -113,11 +113,11 @@ def _wire(monkeypatch, session, *, admin=True, user_id=7, user=True):
         lambda s, uid: SimpleNamespace(user_id=uid, username="u") if user else None,
     )
 
-    def _assert_admin(s, uid, gid, guilds, user=None):
+    def _assert_admin(s, uid, gid, perm, guilds, user=None):
         if not admin:
             routes.abort_problem(403, "Forbidden", "Admin rights on this group are required.")
 
-    monkeypatch.setattr(routes, "assert_group_admin", _assert_admin)
+    monkeypatch.setattr(routes, "assert_group_permission", _assert_admin)
     monkeypatch.setattr(routes, "AuditLog", lambda **kw: SimpleNamespace(kind="audit", **kw))
 
 

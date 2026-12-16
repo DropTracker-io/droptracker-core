@@ -515,7 +515,7 @@ def _wire(monkeypatch, session, *, admin=True, user_id=7):
             raise ProblemException(403, "Forbidden", "Admin rights on this group are required.")
         return "admin"
 
-    monkeypatch.setattr(gb, "assert_group_admin", _assert_admin)
+    monkeypatch.setattr(gb, "assert_group_permission", _assert_admin)
 
 
 _GROUP = SimpleNamespace(group_id=42)
@@ -1198,7 +1198,11 @@ class TestGetBank:
         # Reads order by real columns (created_at.desc()): keep a mock class.
         monkeypatch.setattr(gb, "GroupBankEntry", MagicMock())
         monkeypatch.setattr(gb, "optional_user_id", lambda: viewer)
-        monkeypatch.setattr(gb, "resolve_group_role", lambda *a, **k: role)
+        # Staff roles: admin holds everything; "staff" views without managing.
+        _perms = {"admin": {"bank.view", "bank.manage"}, "owner": {"bank.view", "bank.manage"},
+                  "staff": {"bank.view"}}
+        monkeypatch.setattr(gb, "has_group_permission",
+                            lambda s, uid, gid, perm, *a, **k: perm in _perms.get(role, ()))
         monkeypatch.setattr(gb, "_bank_visibility", lambda s, gid: show)
         monkeypatch.setattr(gb, "_pending_count", lambda s, gid: 4)
         monkeypatch.setattr(gb, "_on_balance", lambda neutral: True)
@@ -1283,6 +1287,22 @@ class TestGetBank:
         body = await (await client.get("/api/v1/groups/42/bank")).get_json()
         assert body["can_manage"] is True and body["pending_count"] == 4
         assert body["recent"][0]["note"] == "staff only"
+
+    async def test_bank_view_role_sees_staff_data_but_cannot_manage(self, client, monkeypatch):
+        # suggestion #275: bank.view without bank.manage.
+        recent = [_entry(status="confirmed", note="staff only")]
+        s = _S([_GROUP], recent)
+        self._wire_read(monkeypatch, s, viewer=7, role="staff", show=(False, False))
+        body = await (await client.get("/api/v1/groups/42/bank")).get_json()
+        assert body["visible"] is True
+        assert body["can_manage"] is False and body["pending_count"] == 4
+        assert body["recent"][0]["note"] == "staff only"
+
+    async def test_member_without_bank_view_gets_nothing_when_hidden(self, client, monkeypatch):
+        s = _S([_GROUP], [])
+        self._wire_read(monkeypatch, s, viewer=7, role="member", show=(False, False))
+        body = await (await client.get("/api/v1/groups/42/bank")).get_json()
+        assert body == {"visible": False, "can_manage": False}
 
 
 class _QS(_Q):

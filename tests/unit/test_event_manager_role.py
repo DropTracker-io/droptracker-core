@@ -49,15 +49,62 @@ def _event(group_id=42, mode="standard"):
 # ── is_event_manager ─────────────────────────────────────────────────────────
 
 class TestIsEventManager:
-    def test_true_when_grant_row_exists(self):
-        assert deps.is_event_manager(_S(result=object()), 7, 42) is True
+    """Phase 2 of suggestion #275: an event manager is anyone whose group
+    roles carry ``events.manage``."""
 
-    def test_false_when_no_row(self):
-        assert deps.is_event_manager(_S(result=None), 7, 42) is False
+    def _perms(self, mp, perms):
+        import db.group_roles as gr
+        mp.setattr(gr, "user_permissions", lambda s, gid, uid: frozenset(perms))
 
-    def test_false_without_ids(self):
-        assert deps.is_event_manager(_S(result=object()), None, 42) is False
-        assert deps.is_event_manager(_S(result=object()), 7, None) is False
+    def test_true_when_role_grants_events_manage(self, monkeypatch):
+        self._perms(monkeypatch, {"events.manage", "announcements.post"})
+        assert deps.is_event_manager(_S(), 7, 42) is True
+
+    def test_false_without_events_manage(self, monkeypatch):
+        self._perms(monkeypatch, {"members.view", "bank.view"})
+        assert deps.is_event_manager(_S(), 7, 42) is False
+
+    def test_false_when_no_roles(self, monkeypatch):
+        self._perms(monkeypatch, set())
+        assert deps.is_event_manager(_S(), 7, 42) is False
+
+    def test_false_without_ids(self, monkeypatch):
+        self._perms(monkeypatch, {"events.manage"})
+        assert deps.is_event_manager(_S(), None, 42) is False
+        assert deps.is_event_manager(_S(), 7, None) is False
+
+
+# ── assert_can_assign_role (suggestion #275) ────────────────────────────────
+
+class TestAssertCanAssignRole:
+    EM = frozenset({"events.manage", "announcements.post"})
+
+    def _patch(self, mp, *, owner=False, perms=()):
+        mp.setattr(deps, "load_user", lambda s, uid: "USER")
+        mp.setattr(deps, "is_group_owner", lambda s, uid, gid, user=None: owner)
+        mp.setattr(deps, "group_permissions",
+                   lambda s, uid, gid, mg=None, user=None: frozenset(perms))
+
+    def test_owner_may_assign_anything(self, monkeypatch):
+        self._patch(monkeypatch, owner=True)
+        deps.assert_can_assign_role(_S(), 7, 42, frozenset({"roles.manage"}))
+
+    def test_admin_may_appoint_event_managers(self, monkeypatch):
+        import db.group_roles as gr
+        self._patch(monkeypatch, perms=gr.ALL_PERMISSIONS)
+        deps.assert_can_assign_role(_S(), 7, 42, self.EM)
+
+    def test_admin_may_not_appoint_admins(self, monkeypatch):
+        import db.group_roles as gr
+        self._patch(monkeypatch, perms=gr.ALL_PERMISSIONS)
+        with pytest.raises(ProblemException) as ei:
+            deps.assert_can_assign_role(_S(), 7, 42, gr.ALL_PERMISSIONS)
+        assert ei.value.status == 403
+
+    def test_role_manager_may_not_hand_out_what_they_lack(self, monkeypatch):
+        self._patch(monkeypatch, perms={"roles.manage", "events.manage"})
+        with pytest.raises(ProblemException):
+            deps.assert_can_assign_role(_S(), 7, 42, self.EM)
 
 
 # ── assert_event_editor ──────────────────────────────────────────────────────

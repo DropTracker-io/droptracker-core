@@ -110,7 +110,7 @@ def env(monkeypatch):
     monkeypatch.setattr(ga, "group_owner_user_id", owner_of)
     monkeypatch.setattr(deps, "group_owner_user_id", owner_of)
     monkeypatch.setattr(ga, "is_group_owner", lambda s, uid, gid, user=None: uid in (state.owner, STAFF))
-    monkeypatch.setattr(ga, "assert_group_admin", lambda *a, **k: "admin")
+    monkeypatch.setattr(ga, "assert_group_permission", lambda *a, **k: "admin")
     monkeypatch.setattr(ga, "manageable_guild_ids", lambda uid: set())
     monkeypatch.setattr(ga, "_authorized_entries", lambda s, gid: [])
     monkeypatch.setattr(ga, "discord_perms_grant_admin", lambda s, gid: True)

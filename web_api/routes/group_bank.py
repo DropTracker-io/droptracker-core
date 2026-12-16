@@ -94,13 +94,12 @@ from web_api.common import (
     with_cache_headers,
 )
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
-    is_group_admin_role,
+    has_group_permission,
     json_body,
     manageable_guild_ids,
     optional_user_id,
-    resolve_group_role,
 )
 from web_api.routes.event_prizes import _UNSET, _clean_proof
 
@@ -451,11 +450,14 @@ async def get_bank(group_id: int):
     def _load():
         with db_session() as s:
             _load_group_or_404(s, group_id)
-            can_manage = viewer_id is not None and is_group_admin_role(
-                resolve_group_role(s, viewer_id, group_id, manage_ids)
-            )
+            # Staff view (holders, donors, notes) needs bank.view; the
+            # edit controls need bank.manage (suggestion #275).
+            can_view = viewer_id is not None and has_group_permission(
+                s, viewer_id, group_id, "bank.view", manage_ids)
+            can_manage = can_view and has_group_permission(
+                s, viewer_id, group_id, "bank.manage", manage_ids)
             show_on_profile, show_donors = _bank_visibility(s, group_id)
-            if not (can_manage or show_on_profile):
+            if not (can_view or show_on_profile):
                 return {"visible": False, "can_manage": False}
             summary = _summary(s, group_id)
             totals = summary["totals"]
@@ -474,7 +476,7 @@ async def get_bank(group_id: int):
                 .limit(_RECENT_LIMIT)
                 .all()
             )
-            donors_visible = can_manage or show_donors
+            donors_visible = can_view or show_donors
             return {
                 "visible": True,
                 "show_on_profile": show_on_profile,
@@ -491,7 +493,7 @@ async def get_bank(group_id: int):
                 # few hundred million isn't for the public page.
                 "holders": [
                     {**h, "held": money(h["held"])} for h in summary["holders"]
-                ] if can_manage else None,
+                ] if can_view else None,
                 "adjustment_total": money(totals["adjustments"]),
                 # Bonds, counted on their own (suggestion #253). Plain counts,
                 # not GP envelopes; count = confirmed bond rows.
@@ -504,8 +506,8 @@ async def get_bank(group_id: int):
                 "top_donors": [
                     {**d, "total": money(d["total"])} for d in summary["top_donors"]
                 ] if donors_visible else None,
-                "recent": _decorate(s, recent_rows, can_manage) if donors_visible else None,
-                "pending_count": _pending_count(s, group_id) if can_manage else 0,
+                "recent": _decorate(s, recent_rows, can_view) if donors_visible else None,
+                "pending_count": _pending_count(s, group_id) if can_view else 0,
                 "has_activity": (bool(totals["by_kind"]) or bool(summary["holders"])
                                  or bool(bonds["count"])),
                 "can_manage": can_manage,
@@ -543,7 +545,7 @@ async def list_bank_entries(group_id: int):
     def _load():
         with db_session() as s:
             _load_group_or_404(s, group_id)
-            assert_group_admin(s, user_id, group_id, manage_ids)
+            assert_group_permission(s, user_id, group_id, "bank.view", manage_ids)
             q = s.query(GroupBankEntry).filter(GroupBankEntry.group_id == group_id)
             if status != "all":
                 q = q.filter(GroupBankEntry.status == status)
@@ -629,7 +631,7 @@ async def record_bank_entry(group_id: int):
     def _apply():
         with db_session() as s:
             _load_group_or_404(s, group_id)
-            assert_group_admin(s, user_id, group_id, manage_ids)
+            assert_group_permission(s, user_id, group_id, "bank.manage", manage_ids)
             if event_id is not None:
                 ev = s.query(Event).filter(Event.id == event_id).first()
                 if not ev or ev.group_id != group_id:
@@ -688,7 +690,7 @@ async def update_bank_entry(group_id: int, entry_id: int):
 
     def _apply():
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manage_ids)
+            assert_group_permission(s, user_id, group_id, "bank.manage", manage_ids)
             row = _load_entry_for_update(s, group_id, entry_id)
             if row.status == "void":
                 abort_problem(409, "Entry removed", "A removed entry can't be edited.")
@@ -767,7 +769,7 @@ async def delete_bank_entry(group_id: int, entry_id: int):
 
     def _apply():
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manage_ids)
+            assert_group_permission(s, user_id, group_id, "bank.manage", manage_ids)
             row = _load_entry_for_update(s, group_id, entry_id)
             if row.status == "void":
                 return True, None
@@ -841,7 +843,7 @@ async def transfer_to_event(group_id: int):
     def _apply_outside():
         with db_session() as s:
             _load_group_or_404(s, group_id)
-            assert_group_admin(s, user_id, group_id, manage_ids)
+            assert_group_permission(s, user_id, group_id, "bank.manage", manage_ids)
             holder_pid, holder_rsn = _holder(s, body)
             now = datetime.utcnow()
             row = GroupBankEntry(
@@ -879,7 +881,7 @@ async def transfer_to_event(group_id: int):
 
         with db_session() as s:
             _load_group_or_404(s, group_id)
-            assert_group_admin(s, user_id, group_id, manage_ids)
+            assert_group_permission(s, user_id, group_id, "bank.manage", manage_ids)
             ev = s.query(Event).filter(Event.id == event_id).with_for_update().first()
             if not ev or ev.group_id != group_id or is_staff_hosted(ev):
                 abort_problem(404, "Event not found", f"No event {event_id} run by this group.")

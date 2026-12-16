@@ -41,7 +41,7 @@ from db.models import Field as EmbedField
 from services import notification_text
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     assert_group_entitlement,
     assert_superadmin,
     current_user_id,
@@ -304,7 +304,7 @@ def _assert_can_edit_templates(s, user_id: int, group_id: int, user) -> None:
     if group_id == TEMPLATE_GROUP_ID:
         assert_superadmin(user)
     else:
-        assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+        assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
 
 @embeds_bp.get("/groups/<int:group_id>/embeds")
@@ -314,7 +314,7 @@ async def list_group_embeds(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
             out = []
             sent_designs = {}
@@ -375,8 +375,7 @@ async def put_group_embed(group_id: int, embed_type: str):
                     group_id,
                     "custom_embeds",
                     manage_guild_ids=manageable_guild_ids(user_id),
-                    user=user,
-                )
+                    user=user, permission="settings.edit")
 
             before, row = _store_embed(s, group_id, embed_type, data)
 
@@ -411,7 +410,7 @@ async def delete_group_embed(group_id: int, embed_type: str):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
             rows = _load_rows(s, group_id, embed_type)
             if not rows:
