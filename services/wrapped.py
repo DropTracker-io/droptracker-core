@@ -969,7 +969,7 @@ def annual_rank(player_id: int, year: int, through_month: int = 12) -> Optional[
         return {
             "position": int(rank) + 1,
             "of": size,
-            "top_percent": round(100.0 * (int(rank) + 1) / size, 1) if size else None,
+            "top_percent": max(0.1, round(100.0 * (int(rank) + 1) / size, 1)) if size else None,
         }
     except Exception:
         return None
