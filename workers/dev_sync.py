@@ -231,6 +231,12 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
+    try:  # report loaded repo files (scripts/release.py)
+        from utils import loaded_modules
+
+        loaded_modules.start()
+    except Exception:
+        pass
     from services import tester_roster
     from utils.dev_guild_guard import is_dev_mode
 

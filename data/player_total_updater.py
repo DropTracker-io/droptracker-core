@@ -29,6 +29,7 @@ from utils.github import GithubPagesUpdater
 from utils.supervised_task import supervise
 
 from utils.redis import redis_client
+from utils import deadman
 
 from db.app_logger import AppLogger
 
@@ -450,7 +451,9 @@ async def npc_totals_loop():
                 if full:
                     last_full_refold = last_refold
                 await _run_periodic_refold(npc_totals, "npc_totals", full=full)
+            deadman.beat("npc_totals")
         except Exception as e:
+            deadman.beat("npc_totals", error=e)
             print(f"Error in npc totals loop: {e}")
             app_logger.log(
                 log_type="error",
@@ -495,7 +498,9 @@ async def item_totals_loop():
                 if full:
                     last_full_refold = last_refold
                 await _run_periodic_refold(item_totals, "item_totals", full=full)
+            deadman.beat("item_totals")
         except Exception as e:
+            deadman.beat("item_totals", error=e)
             print(f"Error in item totals loop: {e}")
             app_logger.log(
                 log_type="error",
@@ -525,7 +530,9 @@ async def rank_milestones_loop():
                     f"{totals['members']} members checked, "
                     f"{totals['seeded']} seeded, {totals['announced']} announced"
                 )
+            deadman.beat("rank_milestones")
         except Exception as e:
+            deadman.beat("rank_milestones", error=e)
             print(f"Error in rank milestones loop: {e}")
             app_logger.log(
                 log_type="error",
@@ -640,7 +647,9 @@ async def stat_derivations_loop():
                 print(f"stat_derivations: {totals} waiting={stats.get('waiting')}")
                 last_report, totals = time.time(), {}
             busy = bool(stats.get("waiting"))
+            deadman.beat("stat_derivations")
         except Exception as e:
+            deadman.beat("stat_derivations", error=e)
             print(f"Error in stat derivations loop: {e}")
             busy = False
         await sleep_with_watchdog_heartbeats(1 if busy else 15)
@@ -768,8 +777,10 @@ async def github_update_loop():
             # raises — the watchdog cadence is preserved).
             from services.automation_updates import report_run
             await report_run("github_pages", ok=True, changes=changes or [])
+            deadman.beat("github_pages")
 
         except Exception as e:
+            deadman.beat("github_pages", error=e)
             print(f"Error in GitHub update loop: {e}")
             try:
                 from services.automation_updates import report_run

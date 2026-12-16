@@ -17,6 +17,8 @@ due, so a pass with nothing to do is cheap.
 
 import time
 
+from utils import deadman
+
 # A full pass at least this often; tiers' intervals are whole minutes.
 PASS_INTERVAL_SECONDS = 60
 # How often to look for instant redraws between passes.
@@ -91,8 +93,11 @@ async def board_loop():
                 if process.returncode != 0:
                     print(f"Board generation failed with return code {process.returncode}")
                     print(f"Error output: {stderr.decode() if stderr else 'No error output'}")
+                    deadman.beat("lootboard_generator",
+                                 error=f"exit {process.returncode}: {(stderr or b'').decode()[-200:]}")
                 else:
                     print("Board generation completed successfully")
+                    deadman.beat("lootboard_generator")
                     if stdout:
                         print(f"Output: {stdout.decode()}")
                         

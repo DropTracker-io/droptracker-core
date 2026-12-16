@@ -120,6 +120,13 @@ def _load_openapi() -> dict:
 
 
 def create_app() -> Quart:
+    # Report which repo files this process loads (scripts/release.py).
+    try:
+        from utils import loaded_modules
+
+        loaded_modules.start()
+    except Exception:
+        pass
     app = Quart(__name__)
 
     # Quart defaults MAX_CONTENT_LENGTH to 16 MiB, which silently 413s the

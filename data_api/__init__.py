@@ -30,6 +30,13 @@ _PUBLIC_PATHS = frozenset({f"{API_PREFIX}/health"})
 
 
 def create_app() -> Quart:
+    # Report which repo files this process loads (scripts/release.py).
+    try:
+        from utils import loaded_modules
+
+        loaded_modules.start()
+    except Exception:
+        pass
     app = Quart(__name__)
     app.config["JSON_SORT_KEYS"] = False
 
