@@ -100,6 +100,7 @@ from web_api.routes.tester_builds import tester_builds_bp
 from web_api.routes.plugin_registration import plugin_registration_bp
 from web_api.routes.admin_widget import admin_widget_bp
 from web_api.routes.feature_flags import feature_flags_bp
+from web_api.routes.product_analytics import product_analytics_bp
 from web_api.routes.tickets import tickets_bp
 
 API_PREFIX = "/api/v1"
@@ -304,6 +305,7 @@ def create_app() -> Quart:
     app.register_blueprint(plugin_registration_bp, url_prefix=API_PREFIX)
     app.register_blueprint(admin_widget_bp, url_prefix=API_PREFIX)
     app.register_blueprint(feature_flags_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(product_analytics_bp, url_prefix=API_PREFIX)
 
     return app
 

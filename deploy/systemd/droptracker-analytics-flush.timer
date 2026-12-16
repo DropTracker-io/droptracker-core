@@ -1,0 +1,18 @@
+# Flushes product analytics every 5 minutes. Not urgent data: a missed run
+# just means a bigger batch next time (the queue holds up to 200k events).
+#
+# Install:  sudo cp deploy/systemd/droptracker-analytics-flush.{service,timer} /etc/systemd/system/
+#           sudo systemctl daemon-reload
+#           sudo systemctl enable --now droptracker-analytics-flush.timer
+
+[Unit]
+Description=Flush DropTracker product analytics every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=droptracker-analytics-flush.service
+
+[Install]
+WantedBy=timers.target

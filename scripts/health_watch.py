@@ -303,7 +303,48 @@ def run_checks() -> list:
     results.extend(deadman_checks())
     results.extend(timer_checks())
     results.extend(stranded_checks())
+    results.extend(backlog_checks())
     return results
+
+
+ANALYTICS_BACKLOG_MAX = 50_000
+ACTIVITY_LAG_MAX = 20_000
+
+
+def backlog_rows(analytics_queued, activity_groups) -> list:
+    """Analytics queue not draining (the flusher timer is off or failing
+    without saying so), and activity-stream consumer groups falling behind.
+    A consumer far behind is about to lose events to the stream trim."""
+    rows = []
+    if analytics_queued is not None:
+        rows.append(("backlog:analytics", "Product analytics queue",
+                     analytics_queued <= ANALYTICS_BACKLOG_MAX,
+                     f"{analytics_queued} events waiting; is droptracker-analytics-flush.timer "
+                     f"running? (python -m scripts.flush_analytics --status)"))
+    for g in activity_groups or []:
+        lag = g.get("lag")
+        if lag is None:
+            continue
+        rows.append((f"backlog:activity:{g.get('name')}",
+                     f"Activity stream consumer {g.get('name')}",
+                     int(lag) <= ACTIVITY_LAG_MAX,
+                     f"{lag} events behind (python -m services.activity_stream status)"))
+    return rows
+
+
+def backlog_checks() -> list:
+    client = _redis_client()
+    if client is None:
+        return []
+    try:
+        from services import activity_stream, product_analytics
+
+        queued = int(client.llen(product_analytics.QUEUE_KEY))
+        groups = activity_stream.status(client)["groups"]
+        return backlog_rows(queued, groups)
+    except Exception as e:
+        print(f"backlog checks unavailable: {e}", file=sys.stderr)
+        return []
 
 
 def stranded_checks() -> list:

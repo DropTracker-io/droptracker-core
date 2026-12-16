@@ -1,0 +1,19 @@
+# Moves queued product-analytics events (Redis analytics:queue) into the
+# analytics_events table and prunes rows past the retention window.
+# Triggered by droptracker-analytics-flush.timer; do not enable the service.
+#
+# Manual run:  cd /store/droptracker/disc && venv/bin/python -m scripts.flush_analytics
+# Queue state: venv/bin/python -m scripts.flush_analytics --status
+
+[Unit]
+Description=DropTracker product analytics flush
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=user
+WorkingDirectory=/store/droptracker/disc
+ExecStart=/store/droptracker/disc/venv/bin/python -m scripts.flush_analytics
+TimeoutStartSec=5min
+Nice=10
+IOSchedulingClass=idle

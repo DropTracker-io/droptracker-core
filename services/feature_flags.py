@@ -52,7 +52,7 @@ class Flag:
 FLAGS: dict[str, Flag] = {f.key: f for f in [
     Flag("product_analytics_beacon",
          "Website page views and feature use go to product analytics "
-         "(services/analytics.py).", default=False),
+         "(services/product_analytics.py).", default=False),
     Flag("activity_stream_publish",
          "Processors publish to the shared activity stream "
          "(services/activity_stream.py).", default=False, client=False),
@@ -151,9 +151,11 @@ def snapshot(session=None, *, now: float | None = None) -> dict[str, FlagState]:
                 s.close()
     except Exception:
         with _lock:
+            # Keep serving the last good one (or the defaults, as an empty
+            # snapshot) and retry after the cache window, not on every call.
             if _snapshot is None:
-                return {}
-            _loaded_at = now  # keep serving the last good one; retry later
+                _snapshot = {}
+            _loaded_at = now
             return _snapshot
     with _lock:
         _snapshot, _loaded_at = states, now

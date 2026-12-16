@@ -44,6 +44,18 @@ def publish_event(event_type: str, scope: str, data: dict) -> None:
         conn.publish(f"{CHANNEL_PREFIX}{scope}", json.dumps(envelope))
     except Exception:
         pass
+    _to_activity_stream(envelope, conn)
+
+
+def _to_activity_stream(envelope: dict, conn) -> None:
+    """Mirror onto the durable activity stream (services/activity_stream.py,
+    behind the activity_stream_publish flag). Never raises."""
+    try:
+        from services import activity_stream
+
+        activity_stream.publish(envelope, r=conn)
+    except Exception:
+        pass
 
 
 def publish_to_scopes(event_type: str, scopes: Iterable[str], data: dict) -> None:
@@ -124,7 +136,8 @@ def publish_feed_event(event_type: str, data: dict) -> None:
         conn.lpush(FEED_HISTORY_KEY, payload)
         conn.ltrim(FEED_HISTORY_KEY, 0, FEED_HISTORY_MAX - 1)
     except Exception:
-        pass
+        return
+    _to_activity_stream(envelope, conn)
 
 
 def publish_feed_personal_best(player_id: int, player_name: str, npc_id: int,
@@ -273,6 +286,16 @@ def publish_drop(player, drop, total_value: int, partition: int,
             scopes.append(f"npc:{npc_id}")
 
         publish_to_scopes("leaderboard_delta", scopes, data)
+
+        # Product analytics: each group counts as active today (once a day).
+        try:
+            from services import product_analytics
+
+            for gid in (group_ids or []):
+                product_analytics.track_daily("group_activity", group_id=gid,
+                                              kind="drop", r=conn)
+        except Exception:
+            pass
 
         # Site-wide live drop feed (header ticker). Single high-value items
         # only (>= 10M and quantity 1) so the ticker stays a highlight reel —

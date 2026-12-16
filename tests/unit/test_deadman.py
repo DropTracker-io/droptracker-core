@@ -208,3 +208,13 @@ def test_timer_rows():
     assert recaps[2] is False and "nothing schedules" in recaps[3]
     assert "timer:droptracker-tester-build.timer" not in by  # disabled on purpose
     assert by["timer:droptracker-wiki-drops-sync.timer"][2] is True
+
+
+def test_backlog_rows():
+    hw = _health_watch()
+    rows = hw.backlog_rows(10, [{"name": "boards", "lag": 5}, {"name": "old", "lag": None}])
+    assert [(k, ok) for k, _, ok, _ in rows] == [("backlog:analytics", True),
+                                                 ("backlog:activity:boards", True)]
+    rows = hw.backlog_rows(hw.ANALYTICS_BACKLOG_MAX + 1, [{"name": "boards", "lag": 10**6}])
+    assert [ok for _, _, ok, _ in rows] == [False, False]
+    assert hw.backlog_rows(None, []) == []
