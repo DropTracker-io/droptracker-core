@@ -72,3 +72,33 @@ def test_luck_lines_are_never_served():
 def test_year_window():
     assert route._valid_year(2025) is False
     assert route._valid_year(2026) is True
+
+
+def test_media_state_reads_the_story_first(monkeypatch):
+    import importlib.util
+    import os
+    import sys
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                        "services", "wrapped_media.py")
+    spec = importlib.util.spec_from_file_location("services.wrapped_media", path)
+    wm = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "services.wrapped_media", wm)
+    spec.loader.exec_module(wm)
+    # services is a stub package in unit tests: `from services import x`
+    # reads its attribute, not sys.modules.
+    monkeypatch.setattr(sys.modules["services"], "wrapped_media", wm, raising=False)
+
+    jobs = {
+        "gif": {"status": "done", "url": "https://cdn/old.gif"},   # file no longer linked
+        "video": {"status": "rendering"},
+    }
+    monkeypatch.setattr(wm, "status", lambda conn, year, pid: jobs)
+    monkeypatch.setattr(route, "_redis", lambda: object())
+    monkeypatch.setattr(route, "_read", lambda pid, year: {"media": {}})
+    # A done job whose file the story no longer links is offered afresh.
+    assert route._media_state(2026, 1) == {"video": {"status": "rendering"}}
+
+    monkeypatch.setattr(route, "_read",
+                        lambda pid, year: {"media": {"video": {"url": "https://cdn/v.mp4"}}})
+    assert route._media_state(2026, 1) == {"video": {"status": "done", "url": "https://cdn/v.mp4"}}

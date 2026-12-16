@@ -226,3 +226,105 @@ async def get_my_wrapped(year: int):
     resp = jsonify(out)
     resp.headers["Cache-Control"] = "private, no-store"
     return resp
+
+
+# --------------------------------------------------------------------------- #
+# Media: the GIF teaser and the video (services/wrapped_media.py)
+# --------------------------------------------------------------------------- #
+
+# On-demand renders a person may ask for per day, across all their accounts.
+# Each is a real render on a real machine; the cap only stops a loop.
+_MEDIA_REQUESTS_PER_DAY = 10
+
+
+def _media_access(user_id: int | None, player_id: int) -> tuple[bool, bool]:
+    """(signed-in user owns this account, user is staff)."""
+    if user_id is None:
+        return False, False
+    from sqlalchemy import text
+
+    with db_session() as s:
+        owner = s.execute(
+            text("SELECT user_id FROM players WHERE player_id = :pid"), {"pid": player_id}
+        ).scalar()
+        staff = is_superadmin(load_user(s, user_id))
+    # user_id 0 is a real account: compare, never truth-test.
+    return owner is not None and int(owner) == int(user_id), staff
+
+
+def _media_state(year: int, player_id: int) -> dict:
+    from services import wrapped_media as wm
+
+    conn = _redis()
+    jobs = wm.status(conn, year, player_id) if conn is not None else {}
+    stored = (_read(player_id, year) or {}).get("media") or {}
+    out = {}
+    for kind in wm.KINDS:
+        if kind in stored:
+            out[kind] = {"status": "done", "url": stored[kind].get("url")}
+        elif kind in jobs and jobs[kind]["status"] != "done":
+            # A "done" job whose file the story no longer links was made for
+            # an older version of the story: offer a fresh one.
+            out[kind] = {"status": jobs[kind]["status"]}
+    return out
+
+
+@wrapped_bp.get("/wrapped/<int:year>/players/<int:player_id>/media")
+async def get_wrapped_media(year: int, player_id: int):
+    if not _valid_year(year):
+        return abort_problem(404, "No Wrapped for that year")
+    if not await asyncio.to_thread(_can_view, year):
+        return abort_problem(404, "No Wrapped for that player")
+    uid = optional_user_id()
+    owns, staff = await asyncio.to_thread(_media_access, uid, player_id)
+    state = await asyncio.to_thread(_media_state, year, player_id)
+    resp = jsonify({"media": state, "can_request": owns or staff})
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@wrapped_bp.post("/wrapped/<int:year>/players/<int:player_id>/media/<kind>")
+async def request_wrapped_media(year: int, player_id: int, kind: str):
+    from services import wrapped_media as wm
+
+    if not _valid_year(year) or kind not in wm.KINDS:
+        return abort_problem(404, "No Wrapped for that player")
+    uid = optional_user_id()
+    if uid is None:
+        return abort_problem(401, "Sign in to make your Wrapped video")
+    if not await asyncio.to_thread(_can_view, year):
+        return abort_problem(404, "No Wrapped for that player")
+    owns, staff = await asyncio.to_thread(_media_access, uid, player_id)
+    if not (owns or staff):
+        return abort_problem(403, "Only the account's owner can ask for its video")
+    if await asyncio.to_thread(_read, player_id, year) is None:
+        return abort_problem(409, "Open your Wrapped first, then ask for the video")
+
+    conn = _redis()
+    if conn is None:
+        return abort_problem(503, "Try again shortly")
+    state = await asyncio.to_thread(_media_state, year, player_id)
+    current = state.get(kind, {}).get("status")
+    if current == "done":
+        return jsonify({"media": state})
+    if current in ("queued", "rendering"):
+        # Already coming; a batch job someone now asks for moves to the front.
+        await asyncio.to_thread(wm.enqueue, conn, year, player_id, kind,
+                                priority="hi", requested_by=uid)
+        return jsonify({"media": await asyncio.to_thread(_media_state, year, player_id)})
+
+    if not staff:
+        day_key = f"wrapped:media:req:{uid}:{date.today().isoformat()}"
+        used = conn.incr(day_key)
+        if used == 1:
+            conn.expire(day_key, 2 * 86400)
+        if used > _MEDIA_REQUESTS_PER_DAY:
+            return abort_problem(429, "That's plenty for today, try again tomorrow")
+
+    # force: a "done" job whose file the story no longer links (see
+    # _media_state) must render again.
+    await asyncio.to_thread(wm.enqueue, conn, year, player_id, kind,
+                            priority="hi", requested_by=uid, force=True)
+    resp = jsonify({"media": await asyncio.to_thread(_media_state, year, player_id)})
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
