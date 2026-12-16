@@ -61,6 +61,7 @@ from .player_deepest_delve import PlayerDeepestDelve
 from .player_plugin_config import PlayerPluginConfig
 from .tester_builds import PluginTestDownload, PlayerPluginVersion, TesterUpdateKey
 from .admin_widget_token import AdminWidgetToken
+from .feature_flags import FeatureFlag, FeatureFlagTarget
 from .group_bank import (
     GroupBankEntry,
     BANK_ENTRY_KINDS,
