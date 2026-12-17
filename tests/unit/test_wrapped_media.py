@@ -296,3 +296,11 @@ def test_dm_card():
 
     bare = deliver.build_message({"year": 2026, "subject": {"id": 1}, "facts": {}}, "https://x")
     assert "image" not in bare["embed"] and len(bare["components"]) == 1
+
+
+def test_clan_teaser_leads_with_its_moments_and_leaders():
+    kinds = ["intro", "total_loot", "monthly", "mvps", "biggest_drops", "moments",
+             "events", "event", "persona", "summary"]
+    segs = wc.plan_segments(kinds, [6000] * len(kinds), teaser=True)
+    assert [kinds[s.slide] for s in segs] == [
+        "total_loot", "mvps", "biggest_drops", "moments", "persona"]

@@ -29,6 +29,10 @@ Usage
 
     # only accounts claimed by a site user
     python -m scripts.generate_wrapped --claimed-only --apply
+
+    # clan stories (services/wrapped_group): one clan shown, or all then ranked
+    python -m scripts.generate_wrapped --phase groups --group 7 --show
+    python -m scripts.generate_wrapped --phase groups --apply
 """
 from __future__ import annotations
 
@@ -45,6 +49,7 @@ from sqlalchemy import bindparam, text  # noqa: E402
 
 from db import Session  # noqa: E402
 from services import wrapped  # noqa: E402
+from services import wrapped_group  # noqa: E402
 
 
 def default_through(year: int, today: date | None = None) -> date | None:
@@ -199,13 +204,83 @@ def phase_rescore(args, calibration: dict | None) -> None:
         s.close()
 
 
+def phase_groups(args, through) -> None:
+    """Every clan with a monthly card this year, then the annual clan rank
+    across every stored clan story. The rare-drop scan runs once and is
+    shared by all of them."""
+    from services.recap import RosterTooLarge
+
+    s = Session()
+    made = empty = failed = 0
+    started = time.time()
+    try:
+        ids = args.group or wrapped_group.groups_with_months(s, args.year)
+        print(f"groups: {len(ids)} clans, year {args.year}, through {through or 'year end'}")
+        for n, gid in enumerate(ids, 1):
+            if args.skip_existing and wrapped_group.load_group_wrapped(s, gid, args.year):
+                continue
+            t0 = time.time()
+            try:
+                payload = wrapped_group.compute_group_wrapped(
+                    s, gid, args.year, through=through, persist_months=args.apply)
+            except RosterTooLarge:
+                s.rollback()
+                empty += 1
+                continue
+            except Exception as exc:  # one bad clan must not end the run
+                s.rollback()
+                failed += 1
+                print(f"  group {gid}: FAILED {exc!r}")
+                continue
+            if payload is None:
+                empty += 1
+            else:
+                made += 1
+                missing = payload["facts"]["loot"].get("months_missing")
+                if missing:
+                    print(f"  group {gid}: made without {', '.join(missing)} (month compute failed)")
+                if args.show:
+                    print(json.dumps(payload, indent=2, default=str))
+                if args.apply:
+                    wrapped_group.save_group_wrapped(s, gid, args.year, payload)
+                    s.commit()
+            if n % 10 == 0 or args.group:
+                print(f"  {n}/{len(ids)} last={gid} {time.time() - t0:.1f}s "
+                      f"made={made} empty={empty} failed={failed}")
+            if args.sleep:
+                time.sleep(args.sleep)
+        print(f"groups done: made={made} empty={empty} failed={failed} "
+              f"in {time.time() - started:.0f}s{'' if args.apply else ' (dry run, nothing stored)'}")
+        if not args.apply:
+            return
+        # Rank against every stored clan story, not only this run's.
+        stored = {}
+        for gid, blob in s.execute(
+                text("SELECT subject_id, payload FROM recap_snapshots "
+                     "WHERE scope = :scope AND period = :period"),
+                {"scope": wrapped_group.SCOPE_GROUP_WRAPPED, "period": str(args.year)}).fetchall():
+            try:
+                stored[int(gid)] = json.loads(blob)
+            except (TypeError, ValueError):
+                continue
+        wrapped_group.apply_ranks(stored)
+        for gid, payload in stored.items():
+            wrapped_group.save_group_wrapped(s, gid, args.year, payload)
+        s.commit()
+        print(f"groups ranked: {len(stored)} stories")
+    finally:
+        s.rollback()
+        s.close()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--year", type=int, default=date.today().year)
     ap.add_argument("--through", type=date.fromisoformat, default=None,
                     help="last day to include (default: yesterday for an open year)")
-    ap.add_argument("--phase", choices=("compute", "calibrate", "rescore", "all"), default="compute")
+    ap.add_argument("--phase", choices=("compute", "calibrate", "rescore", "all", "groups"), default="compute")
     ap.add_argument("--player", type=int, action="append", default=[])
+    ap.add_argument("--group", type=int, action="append", default=[])
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--min-loot", type=int, default=1)
     ap.add_argument("--claimed-only", action="store_true")
@@ -221,6 +296,9 @@ def main(argv=None) -> int:
         pass
     through = args.through or default_through(args.year)
 
+    if args.phase == "groups":
+        phase_groups(args, through)
+        return 0
     calibration = None
     if args.phase in ("compute", "all"):
         phase_compute(args, through)

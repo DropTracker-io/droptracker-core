@@ -1,0 +1,623 @@
+"""Clan Wrapped: one clan's year as a story, the group twin of services/wrapped.
+
+Built the same way as the player story: facts first, then the slides chosen
+from them. Most of the year comes from the stored monthly group recaps
+(``recap.compute_group_month``), folded; a missing closed month is computed
+and stored on the way. On top of the fold, read live:
+
+* **Moments**: the clan's rarest collection log drops of the year, with
+  ironman and first-ever flags. One indexed scan of the year's rare drops,
+  shared by every clan in a batch run.
+* **Events**: what the clan ran or entered (services/wrapped_events).
+* **Clan log firsts**: slots the clan had never had before this year.
+* **Members**: exact year loot per member from the monthly Redis totals.
+
+Stored as a ``recap_snapshots`` row (scope ``group_wrapped``, period = year).
+The annual clan rank is a post-pass across every clan (``apply_ranks``).
+"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+from collections import defaultdict
+from datetime import date, datetime
+from typing import Iterable, Optional
+
+from sqlalchemy import bindparam, text
+
+from services import recap
+from services import wrapped as pw
+
+log = logging.getLogger("services.wrapped_group")
+
+SCOPE_GROUP_WRAPPED = "group_wrapped"
+GROUP_WRAPPED_VERSION = 1
+
+# A clan story needs a year with some life in it.
+MIN_GROUP_DROPS = 1000
+MIN_ACTIVE_MEMBERS = 3
+MAX_SLIDES = 18
+
+# Moments: rare collection log drops.
+RARE_MAX_PROB = 1 / 500          # rare from every source it drops from
+RAID_NPC_IDS = {13695, 13696, 13699, 13958, 13959, 13961, 13970, 14150}
+RAID_PURPLE_DIVISOR = 20.0       # raid tables store the share of a purple roll
+MOMENTS_KEPT = 8
+MOMENTS_PER_PLAYER = 1
+MEGA_BASE = 6.0
+RARITY_CAP = 4.0
+# Items players treat as the rarest in the game, whatever the table math says.
+# Raid uniques are understated by the purple-share division above and clue
+# rewards by per-casket odds, so these always qualify and rank first.
+MEGA_RARE_NAMES = (
+    "Twisted bow", "Elder maul", "Kodai insignia", "Scythe of vitur (uncharged)",
+    "Tumeken's shadow (uncharged)",
+)
+MEGA_RARE_PREFIXES = ("3rd age ",)
+# One moment per item: three clan Twisted bows make one great moment and two
+# repeats, and the reel is better with the next rarest thing instead.
+MOMENTS_PER_ITEM = 1
+IRON_TYPES = {
+    "ironman", "ultimate_ironman", "hardcore_ironman", "group_ironman",
+    "hardcore_group_ironman", "unranked_group_ironman",
+}
+IRON_LABELS = {
+    "ironman": "Ironman", "ultimate_ironman": "Ultimate ironman",
+    "hardcore_ironman": "Hardcore ironman", "group_ironman": "Group ironman",
+    "hardcore_group_ironman": "Hardcore group ironman",
+    "unranked_group_ironman": "Group ironman",
+}
+
+TOP_MEMBERS = 5
+TOP_BIGGEST = 5
+CLOG_FIRSTS_SHOWN = 6
+PETS_SHOWN = 12
+AWARD_KEYS = ("clog_slots", "pets", "pbs", "cas", "slayer_tasks", "quests", "deaths", "pvp_kills")
+
+
+def _rows(session, sql: str, params: dict, expanding: Iterable[str] = ()) -> list:
+    stmt = text(sql)
+    for name in expanding:
+        stmt = stmt.bindparams(bindparam(name, expanding=True))
+    return session.execute(stmt, params).fetchall()
+
+
+# --------------------------------------------------------------------------- #
+# Rare items and the year's rare drops (cached per process for a batch run)
+# --------------------------------------------------------------------------- #
+_rare_cache: dict = {"at": 0.0, "odds": None, "mega": None}
+_drops_cache: dict = {}
+
+
+def rare_items(session) -> tuple[dict[int, Optional[int]], set[int]]:
+    """``({item_id: one_in or None}, mega_ids)`` for every collection log item
+    that is rare from every source. Mega-rares carry ``None`` odds: their
+    table odds understate them, so no number is shown."""
+    if _rare_cache["odds"] is not None and time.time() - _rare_cache["at"] < 3600:
+        return _rare_cache["odds"], _rare_cache["mega"]
+    clog = pw.notable_item_ids(session)
+    worst: dict[int, float] = {}
+    for item, npc, p in _rows(session,
+            "SELECT item_id, npc_id, MIN(rarity * rolls) FROM xenforo.dt_npc_loot "
+            "WHERE rarity > 0 GROUP BY item_id, npc_id", {}):
+        p = float(p)
+        if int(npc) in RAID_NPC_IDS:
+            p /= RAID_PURPLE_DIVISOR
+        worst[int(item)] = max(worst.get(int(item), 0.0), p)
+    names = pw._item_names(session, clog)
+    mega = {i for i in clog
+            if names.get(i) in MEGA_RARE_NAMES
+            or any((names.get(i) or "").startswith(pfx) for pfx in MEGA_RARE_PREFIXES)}
+    odds: dict[int, Optional[int]] = {}
+    for i in clog:
+        if i in mega:
+            odds[i] = None
+        elif i in worst and 0 < worst[i] <= RARE_MAX_PROB:
+            odds[i] = int(round(1 / worst[i]))
+    _rare_cache.update(at=time.time(), odds=odds, mega=mega)
+    return odds, mega
+
+
+def year_rare_drops(session, year: int, through: Optional[date] = None) -> dict[int, list]:
+    """``{player_id: [(drop_id, item_id, npc_id, date, value, image_url)]}``
+    for the year's rare collection log drops. One scan on the item index,
+    reused by every clan in the run."""
+    key = (year, through)
+    if key in _drops_cache:
+        return _drops_cache[key]
+    odds, _mega = rare_items(session)
+    lo, hi = pw.year_bounds(year, through)
+    out: dict[int, list] = defaultdict(list)
+    if odds:
+        for did, pid, item, npc, added, value, qty, img in _rows(session,
+                "SELECT drop_id, player_id, item_id, npc_id, date_added, value, quantity, image_url "
+                "FROM drops FORCE INDEX (ix_drops_item_id) "
+                "WHERE item_id IN :items AND date_added >= :lo AND date_added < :hi AND hidden = 0",
+                {"items": sorted(odds), "lo": lo, "hi": hi}, ("items",)):
+            out[int(pid)].append((int(did), int(item), int(npc) if npc is not None else None,
+                                  added, int(value or 0) * int(qty or 1), img))
+    _drops_cache.clear()
+    _drops_cache[key] = dict(out)
+    return _drops_cache[key]
+
+
+def moment_score(one_in: Optional[int], mega: bool, iron: bool, first: bool,
+                 clan_first: bool, value: int) -> float:
+    """Rarity first; the rest are tie-breakers that make a better story.
+
+    Table odds count up to 1 in 10,000 (4.0) and the curated tier sits at
+    6.0, so no bonus can lift a merely rare drop over a mega-rare: an
+    ironman's gilded platebody is a great moment, a Twisted bow is a better
+    one."""
+    base = MEGA_BASE if mega else min(RARITY_CAP, math.log10(max(one_in or 500, 2)))
+    return round(base + (1.0 if iron else 0) + (0.6 if first else 0)
+                 + (0.4 if clan_first else 0) + math.log10(max(value, 1)) / 20, 3)
+
+
+def _moments(session, roster: list[int], year: int, through: Optional[date],
+             group_id: int, names: dict, account_types: dict,
+             clan_firsts: dict) -> list[dict]:
+    odds, mega = rare_items(session)
+    drops = year_rare_drops(session, year, through)
+    cands = []
+    for pid in roster:
+        for did, item, npc, added, value, img in drops.get(pid, ()):
+            cands.append((pid, did, item, npc, added, value, img))
+    if not cands:
+        return []
+    # A first-ever drop: no earlier copy of this item for this player.
+    lo, _hi = pw.year_bounds(year, through)
+    earlier = set()
+    pairs = {(c[0], c[2]) for c in cands}
+    for pid, item in _rows(session,
+            "SELECT DISTINCT player_id, item_id FROM drops FORCE INDEX (ix_drops_item_id) "
+            "WHERE item_id IN :items AND player_id IN :pids AND date_added < :lo",
+            {"items": sorted({p[1] for p in pairs}), "pids": sorted({p[0] for p in pairs}),
+             "lo": lo}, ("items", "pids")):
+        earlier.add((int(pid), int(item)))
+    # Two copies in the same year: only the first one is a first.
+    first_seen: dict = {}
+    for c in sorted(cands, key=lambda c: c[4]):
+        first_seen.setdefault((c[0], c[2]), c[1])
+
+    item_names = pw._item_names(session, {c[2] for c in cands})
+    npc_names = pw._npc_names(session, {c[3] for c in cands if c[3] is not None})
+    scored = []
+    for pid, did, item, npc, added, value, img in cands:
+        acct = account_types.get(pid)
+        iron = acct in IRON_TYPES
+        first = (pid, item) not in earlier and first_seen.get((pid, item)) == did
+        cf = clan_firsts.get(item)
+        clan_first = bool(cf and cf.get("player_id") == pid and cf.get("year") == year)
+        score = moment_score(odds.get(item), item in mega, iron, first, clan_first, value)
+        scored.append((score, {
+            "drop_id": did, "player_id": pid, "player": names.get(pid),
+            "item_id": item, "item": item_names.get(item),
+            "npc_id": npc, "source": npc_names.get(npc) if npc is not None else None,
+            "date": added.date().isoformat() if hasattr(added, "date") else str(added)[:10],
+            "value": value, "one_in": odds.get(item), "mega": item in mega,
+            "account_type": acct if iron else None,
+            "account_label": IRON_LABELS.get(acct) if iron else None,
+            "first": first, "clan_first": clan_first,
+            "image_url": recap._public_image_url(img),
+            "score": score,
+        }))
+    scored.sort(key=lambda s: -s[0])
+    kept, per_player, seen_items = [], defaultdict(int), defaultdict(int)
+    for _score, m in scored:
+        if per_player[m["player_id"]] >= MOMENTS_PER_PLAYER or seen_items[m["item_id"]] >= MOMENTS_PER_ITEM:
+            continue
+        per_player[m["player_id"]] += 1
+        seen_items[m["item_id"]] += 1
+        kept.append(m)
+        if len(kept) >= MOMENTS_KEPT:
+            break
+    return kept
+
+
+# --------------------------------------------------------------------------- #
+# Other reads
+# --------------------------------------------------------------------------- #
+def _clan_log_firsts(session, group_id: int, year: int,
+                     through: Optional[date]) -> tuple[dict, dict]:
+    """``(summary, {item_id: first})``: slots the clan logged for the first
+    time this year, rarest first, and the clan's first owner of every item."""
+    last = f"{year}-{12 if through is None else through.month:02d}"
+    rows = _rows(session,
+        "SELECT f.item_id, f.month, f.player_id, f.obtained_at FROM clan_log_firsts f "
+        "JOIN (SELECT item_id, MIN(month) AS m FROM clan_log_firsts "
+        "      WHERE group_id = :g GROUP BY item_id) x "
+        "  ON x.item_id = f.item_id AND x.m = f.month "
+        "WHERE f.group_id = :g AND f.month <= :last", {"g": group_id, "last": last})
+    firsts = {}
+    for item, month, pid, at in rows:
+        firsts[int(item)] = {"player_id": int(pid), "year": int(str(month)[:4]), "at": at}
+    this_year = {i: f for i, f in firsts.items() if f["year"] == year}
+    if not this_year:
+        return {}, firsts
+    odds, mega = rare_items(session)
+    ranked = sorted(this_year, key=lambda i: (
+        0 if i in mega else 1, -(odds.get(i) or 0), i))
+    shown = ranked[:CLOG_FIRSTS_SHOWN]
+    names = recap._player_names(session, sorted({this_year[i]["player_id"] for i in shown}))
+    item_names = pw._item_names(session, shown)
+    summary = {
+        "count": len(this_year),
+        "total": len(firsts),
+        "rarest": [{"item_id": i, "item": item_names.get(i),
+                    "player": names.get(this_year[i]["player_id"]),
+                    "one_in": odds.get(i), "mega": i in mega} for i in shown],
+    }
+    return summary, firsts
+
+
+def _member_year_loot(roster: list[int], months: list[tuple[str, dict]]) -> dict[int, int]:
+    """Exact year loot per member from the monthly Redis totals. A clan with
+    an item floor ranks members on its floored monthly cards instead (Redis
+    holds every-item totals), summed from each month's top members."""
+    floored = any(snap.get("item_floor") for _p, snap in months)
+    totals: dict[int, int] = defaultdict(int)
+    if floored:
+        for _p, snap in months:
+            for m in snap.get("top_members") or []:
+                totals[int(m["player_id"])] += int(m.get("loot") or 0)
+        return dict(totals)
+    for period, _snap in months:
+        for pid, gp in recap._redis_totals(roster, recap.period_partition(period)).items():
+            totals[int(pid)] += int(gp or 0)
+    return dict(totals)
+
+
+def _fold_awards(months: list[tuple[str, dict]], names: dict) -> list[dict]:
+    """Year-long awards from the monthly standouts. Each month carries only its
+    leaders, so a member's figure is a floor; the leader is right whenever
+    they led the months that mattered, which is the usual shape."""
+    labels: dict = {}
+    sums: dict = defaultdict(lambda: defaultdict(int))
+    for _p, snap in months:
+        for cat in ((snap.get("standouts") or {}).get("categories") or []):
+            key = cat.get("key")
+            if key not in AWARD_KEYS:
+                continue
+            labels[key] = cat.get("label")
+            for e in cat.get("entries") or []:
+                sums[key][int(e["player_id"])] += int(e.get("value") or 0)
+    out = []
+    for key in AWARD_KEYS:
+        if key not in sums:
+            continue
+        pid, value = max(sums[key].items(), key=lambda kv: kv[1])
+        if value <= 0:
+            continue
+        out.append({"key": key, "label": labels.get(key), "player_id": pid,
+                    "name": names.get(pid), "value": value})
+    return out
+
+
+def _month_cards(session, group_id: int, year: int, through: Optional[date],
+                 persist: bool, skipped: Optional[list] = None) -> list[tuple[str, dict]]:
+    last_month = 12 if through is None else through.month
+    months = []
+    for m in range(1, last_month + 1):
+        period = f"{year}-{m:02d}"
+        stored = recap.load_snapshot(session, recap.SCOPE_GROUP, group_id, period)
+        if stored:
+            months.append((period, stored))
+            continue
+        try:
+            payload = recap.compute_group_month(session, group_id, period)
+        except recap.RosterTooLarge:
+            raise
+        except Exception as exc:
+            # One month too heavy to compute (a big clan with an item floor
+            # can outrun the read timeout) must not sink the whole year: the
+            # story goes ahead without it and says which months it lacks.
+            session.rollback()
+            log.warning("group wrapped %s: month %s skipped: %r", group_id, period, exc)
+            if skipped is not None:
+                skipped.append(period)
+            continue
+        if not payload:
+            continue
+        if persist and recap.period_closed(period):
+            recap.save_snapshot(session, recap.SCOPE_GROUP, group_id, period, payload)
+            session.commit()
+        months.append((period, payload))
+    return months
+
+
+# --------------------------------------------------------------------------- #
+# Persona and slides
+# --------------------------------------------------------------------------- #
+def _persona_candidates(f: dict) -> list:
+    out = []
+    loot = f.get("loot") or {}
+    clan = f.get("clan") or {}
+    active = max(1, clan.get("members_active") or 1)
+    ach = f.get("achievements") or {}
+    events = f.get("events") or []
+    habits = f.get("habits") or {}
+    raid_share = loot.get("raid_share") or 0
+    if raid_share:
+        out.append((raid_share / 0.4, "raid_clan", "The Raid Clan",
+                    "Purple is the clan colour.",
+                    [f"{round(raid_share * 100)}% of the clan's loot came from raids"]))
+    if events:
+        hosted = sum(1 for e in events if e.get("hosted"))
+        out.append((len(events) / 4, "event_clan", "The Event Clan",
+                    "There was always something on.",
+                    [f"{len(events)} events played" + (f", {hosted} hosted" if hosted else "")]))
+    pets = ach.get("pets") or 0
+    if pets:
+        out.append((pets / active / 0.5, "pet_sanctuary", "The Pet Sanctuary",
+                    "The clan hall is mostly followers now.",
+                    [f"{pets:,} pets between {active} members"]))
+    clog = (f.get("clan_log") or {}).get("count") or 0
+    if clog:
+        out.append((clog / 60, "collectors", "The Collectors",
+                    "Every new slot got a cheer.",
+                    [f"{clog} collection log slots new to the clan"]))
+    ehb = loot.get("ehb") or 0
+    if ehb:
+        out.append((ehb / active / 150, "grinders", "The Grinders",
+                    "Efficient, relentless, slightly worrying.",
+                    [f"{round(ehb):,} efficient hours bossed"]))
+    night = habits.get("night_share") or 0
+    if night:
+        out.append((night / 0.3, "night_shift", "The Night Shift",
+                    "The clan chat never went quiet.",
+                    [f"{round(night * 100)}% of active hours after midnight (UTC)"]))
+    return out
+
+
+def pick_persona(facts: dict) -> dict:
+    cands = [c for c in _persona_candidates(facts) if c[0] >= 1.0]
+    if not cands:
+        return {"key": "fellowship", "title": "The Fellowship",
+                "blurb": "A bit of everything, done together.", "reasons": [], "strength": 0}
+    strength, key, title, blurb, reasons = max(cands, key=lambda c: c[0])
+    return {"key": key, "title": title, "blurb": blurb, "reasons": reasons,
+            "strength": round(strength, 2)}
+
+
+# (kind, weight). None = always shown. Event slides expand to one per event.
+SLIDE_ORDER = (
+    ("intro", None),
+    ("total_loot", None),
+    ("monthly", 40),
+    ("mvps", 80),
+    ("biggest_drops", 75),
+    ("moments", 95),
+    ("top_bosses", 55),
+    ("clan_log", 70),
+    ("pets", 72),
+    ("achievements", 50),
+    ("awards", 60),
+    ("events", 65),
+    ("event", 62),
+    ("habits", 35),
+    ("persona", None),
+    ("summary", None),
+)
+EVENT_SLIDES_MAX = 3
+
+
+def build_slides(facts: dict) -> list[dict]:
+    present = []
+    for kind, weight in SLIDE_ORDER:
+        if kind == "event":
+            for i, ev in enumerate((facts.get("events") or [])[:EVENT_SLIDES_MAX]):
+                # Each event slide scores lower than the last; the busiest leads.
+                present.append(("event", weight, weight - i * 4 + min(8, ev.get("participants", 0) / 5), i))
+            continue
+        score = _slide_score(kind, weight, facts)
+        if score is not None:
+            present.append((kind, weight, score, None))
+    mandatory = [p for p in present if p[1] is None]
+    optional = sorted((p for p in present if p[1] is not None), key=lambda p: -p[2])
+    keep = {id(p) for p in mandatory} | {id(p) for p in optional[: max(0, MAX_SLIDES - len(mandatory))]}
+    out = []
+    for p in present:
+        if id(p) in keep:
+            slide = {"kind": p[0], "score": round(p[2], 1)}
+            if p[3] is not None:
+                slide["index"] = p[3]
+            out.append(slide)
+    return out
+
+
+def _slide_score(kind: str, weight: Optional[int], f: dict) -> Optional[float]:
+    if weight is None:
+        return 1000.0
+    loot = f.get("loot") or {}
+    if kind == "monthly":
+        return weight if len(loot.get("by_month") or []) >= 3 else None
+    if kind == "mvps":
+        return weight if len(f.get("members") or []) >= 2 else None
+    if kind == "biggest_drops":
+        return weight if loot.get("biggest_drops") else None
+    if kind == "moments":
+        ms = f.get("moments") or []
+        return weight + sum(1 for m in ms if m.get("mega")) * 2 if ms else None
+    if kind == "top_bosses":
+        return weight if loot.get("top_npcs") else None
+    if kind == "clan_log":
+        return weight if (f.get("clan_log") or {}).get("count") else None
+    if kind == "pets":
+        return weight + min(10, len(f.get("pets") or [])) if f.get("pets") else None
+    if kind == "achievements":
+        ach = f.get("achievements") or {}
+        return weight if sum(int(ach.get(k) or 0) for k in ("pbs", "cas", "clog_slots", "quests")) else None
+    if kind == "awards":
+        return weight if len(f.get("awards") or []) >= 2 else None
+    if kind == "events":
+        return weight if len(f.get("events") or []) >= 2 else None
+    if kind == "habits":
+        return weight if (f.get("habits") or {}).get("prime_hour") is not None else None
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Compose
+# --------------------------------------------------------------------------- #
+def compute_group_wrapped(session, group_id: int, year: int, *,
+                          through: Optional[date] = None,
+                          persist_months: bool = True) -> Optional[dict]:
+    """The Wrapped payload for one clan, or ``None`` for a quiet year (or a
+    synthetic group too large to be a clan: ``recap.RosterTooLarge``)."""
+    roster = recap._visible_group_player_ids(session, group_id)
+    if not roster:
+        return None
+    if len(roster) > recap.MAX_ROSTER_FOR_RECAP:
+        raise recap.RosterTooLarge(f"group {group_id} has {len(roster)} members")
+    skipped: list[str] = []
+    months = _month_cards(session, group_id, year, through, persist_months, skipped)
+    folded = recap.fold_months(recap.SCOPE_GROUP, months, str(year))
+    if not folded or int(folded["totals"].get("drops") or 0) < MIN_GROUP_DROPS:
+        return None
+
+    member_loot = _member_year_loot(roster, months)
+    active = [pid for pid, gp in member_loot.items() if gp > 0]
+    if len(active) < MIN_ACTIVE_MEMBERS:
+        return None
+    names = recap._player_names(session, roster)
+    group_row = session.execute(text(
+        "SELECT group_name, icon_url FROM `groups` WHERE group_id = :g"), {"g": group_id}).first()
+
+    total_loot = sum(member_loot.values())
+    ranked = sorted(active, key=lambda p: -member_loot[p])
+    members = [{"player_id": pid, "name": names.get(pid), "loot": member_loot[pid],
+                "share": round(member_loot[pid] / total_loot, 3) if total_loot else 0}
+               for pid in ranked[:TOP_MEMBERS]]
+
+    biggest = [snap["biggest_drop"] for _p, snap in months if snap.get("biggest_drop")]
+    biggest.sort(key=lambda d: -int(d.get("total_value") or 0))
+    biggest_drops = [{
+        "player_id": d.get("player_id"), "player": d.get("player_name"),
+        "item_id": d.get("item_id"), "item": d.get("item_name"),
+        "source": d.get("npc_name"), "value": int(d.get("total_value") or 0),
+        "date": str(d.get("date") or "")[:10], "image_url": d.get("image_url"),
+    } for d in biggest[:TOP_BIGGEST]]
+
+    top_npcs = folded.get("top_npcs") or []
+    raid_loot = sum(n["loot"] for n in top_npcs
+                    if any(m in (n.get("name") or "").lower() for m in pw.RAID_NAME_MARKERS))
+    folded_loot = int(folded["totals"].get("loot") or 0) or total_loot
+
+    try:
+        from web_api.common import player_account_types
+        account_types = player_account_types()
+    except Exception:
+        account_types = {}
+    clan_log, firsts = _clan_log_firsts(session, group_id, year, through)
+    moments = _moments(session, roster, year, through, group_id, names, account_types, firsts)
+    iron_members = sum(1 for p in active if account_types.get(p) in IRON_TYPES)
+
+    pets, seen = [], set()
+    for _p, snap in months:
+        for pet in snap.get("new_pets") or []:
+            k = (pet.get("player_id"), pet.get("item_id"))
+            if k in seen:
+                continue
+            seen.add(k)
+            pets.append({"player": pet.get("name"), "pet": pet.get("pet"),
+                         "item_id": pet.get("item_id"), "date": str(pet.get("date") or "")[:10]})
+    pets.sort(key=lambda p: p["date"])
+
+    habits: dict = {}
+    by_hour = folded["activity"]["by_hour"]
+    if sum(by_hour):
+        habits["prime_hour"] = max(range(24), key=lambda h: by_hour[h])
+        habits["night_share"] = round(sum(by_hour[h] for h in range(0, 5)) / sum(by_hour), 3)
+        habits["by_hour"] = by_hour
+        habits["timezone"] = "UTC"
+    wk = folded["activity"].get("by_weekday") or []
+    if sum(wk):
+        habits["top_weekday"] = pw.WEEKDAY_NAMES[max(range(7), key=lambda d: wk[d])]
+
+    from services import wrapped_events
+    lo, hi = pw.year_bounds(year, through)
+
+    def names_for(ids):
+        # Guests and leavers are not on the roster; look those up.
+        missing = sorted(i for i in ids if i not in names)
+        extra = recap._player_names(session, missing) if missing else {}
+        return {i: names.get(i, extra.get(i)) for i in ids}
+
+    events = wrapped_events.group_events(session, group_id, lo, hi, names_for=names_for)
+
+    totals = folded["totals"]
+    facts = {
+        "clan": {
+            "id": group_id,
+            "name": group_row[0] if group_row else None,
+            "icon_url": group_row[1] if group_row else None,
+            "members_total": len(roster),
+            "members_active": len(active),
+            "iron_members": iron_members,
+        },
+        "loot": {
+            "total": folded_loot,
+            "drops": int(totals.get("drops") or 0),
+            "by_month": folded.get("by_month") or [],
+            "peak_month": folded.get("peak_month"),
+            "biggest_drops": biggest_drops,
+            "top_items": (folded.get("top_items") or [])[:6],
+            "top_npcs": top_npcs[:6] if folded.get("npc_months_covered") else [],
+            "raid_share": round(raid_loot / folded_loot, 3) if folded_loot else 0,
+            "ehb": totals.get("ehb"),
+            "item_floor": folded.get("item_floor"),
+            "item_floor_mixed": folded.get("item_floor_mixed", False),
+            "months_missing": skipped,
+        },
+        "members": members,
+        "moments": moments,
+        "clan_log": clan_log,
+        "pets": pets[:PETS_SHOWN],
+        "pets_total": int((folded.get("achievements") or {}).get("pets") or len(pets)),
+        "achievements": folded.get("achievements") or {},
+        "awards": _fold_awards(months, names),
+        "events": events,
+        "habits": habits,
+        "rank": None,
+    }
+    facts["persona"] = pick_persona(facts)
+    return {
+        "scope": SCOPE_GROUP_WRAPPED,
+        "version": GROUP_WRAPPED_VERSION,
+        "year": year,
+        "through": (through or date(year, 12, 31)).isoformat(),
+        "complete": through is None or through >= date(year, 12, 31),
+        "subject": {"id": group_id, "name": facts["clan"]["name"]},
+        "facts": facts,
+        "slides": build_slides(facts),
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def apply_ranks(payloads: dict[int, dict]) -> None:
+    """Rank every clan story against the others by year loot, in place."""
+    order = sorted(payloads, key=lambda g: -int(payloads[g]["facts"]["loot"]["total"] or 0))
+    n = len(order)
+    for pos, gid in enumerate(order, 1):
+        payloads[gid]["facts"]["rank"] = {
+            "position": pos, "of": n,
+            "top_percent": max(0.1, round(pos / n * 100, 1)) if n else None,
+        }
+
+
+def save_group_wrapped(session, group_id: int, year: int, payload: dict):
+    return recap.save_snapshot(session, SCOPE_GROUP_WRAPPED, group_id, str(year), payload)
+
+
+def load_group_wrapped(session, group_id: int, year: int) -> Optional[dict]:
+    return recap.load_snapshot(session, SCOPE_GROUP_WRAPPED, group_id, str(year))
+
+
+def groups_with_months(session, year: int) -> list[int]:
+    """Clans with at least one stored monthly recap this year: the batch's
+    candidate list (a clan with no monthly card had no story)."""
+    return [int(r[0]) for r in _rows(session,
+        "SELECT DISTINCT subject_id FROM recap_snapshots "
+        "WHERE scope = :sc AND period LIKE :y", {"sc": recap.SCOPE_GROUP, "y": f"{year}-%"})]

@@ -102,3 +102,56 @@ def test_media_state_reads_the_story_first(monkeypatch):
     monkeypatch.setattr(route, "_read",
                         lambda pid, year: {"media": {"video": {"url": "https://cdn/v.mp4"}}})
     assert route._media_state(2026, 1) == {"video": {"status": "done", "url": "https://cdn/v.mp4"}}
+
+
+def _status(exc):
+    return getattr(exc, "status", None) or getattr(exc, "status_code", None)
+
+
+def test_clan_story_is_gated_like_a_player_story(monkeypatch):
+    import asyncio
+
+    from web_api.common import ProblemException
+
+    monkeypatch.setattr(route, "wrapped_public", lambda year: False)
+    monkeypatch.setattr(route, "_can_view", lambda year: False)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(route.get_group_wrapped(2026, 7))
+    assert _status(exc.value) == 404
+
+
+def test_clan_and_player_markers_never_collide(monkeypatch):
+    import asyncio
+
+    from web_api.common import ProblemException
+
+    class _Store:
+        def __init__(self):
+            self.keys = {}
+
+        def get(self, key):
+            return self.keys.get(key)
+
+        def set(self, key, value, nx=False, ex=None):
+            if nx and key in self.keys:
+                return False
+            self.keys[key] = value
+            return True
+
+        def delete(self, key):
+            self.keys.pop(key, None)
+
+    store = _Store()
+    monkeypatch.setattr(route, "wrapped_public", lambda year: True)
+    monkeypatch.setattr(route, "_redis", lambda: store)
+
+    async def run(kind):
+        with pytest.raises(ProblemException):
+            await route._serve(2026, 7, kind, lambda sid, y: None, lambda sid, y: None)
+
+    asyncio.run(run("group"))
+    assert "wrapped:nocard:2026:g7" in store.keys
+    # A clan with no story must not hide player 7's.
+    assert "wrapped:nocard:2026:7" not in store.keys
+    asyncio.run(run("player"))
+    assert "wrapped:nocard:2026:7" in store.keys

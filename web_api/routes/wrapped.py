@@ -1,7 +1,9 @@
 """Year-end Wrapped reads.
 
   GET /api/v1/wrapped/{year}/players/{player_id}   one player's story
+  GET /api/v1/wrapped/{year}/groups/{group_id}     one clan's story
   GET /api/v1/wrapped/{year}/me                    the signed-in user's accounts
+                                                   and their clans' stories
 
 **Preview gate.** Until a year is launched, stories are visible only to site
 staff and to the internal render token (the capture pages the GIF and video
@@ -126,24 +128,63 @@ def _respond(payload: dict, public: bool):
 
 @wrapped_bp.get("/wrapped/<int:year>/players/<int:player_id>")
 async def get_player_wrapped(year: int, player_id: int):
+    return await _serve(year, player_id, "player", _read, _generate)
+
+
+def _read_group(group_id: int, year: int):
+    from services.wrapped_group import load_group_wrapped
+
+    with db_session() as s:
+        return load_group_wrapped(s, group_id, year)
+
+
+def _generate_group(group_id: int, year: int):
+    from services.recap import RosterTooLarge
+    from services.wrapped_group import compute_group_wrapped, save_group_wrapped
+    from scripts.generate_wrapped import default_through
+
+    with db_session() as s:
+        try:
+            payload = compute_group_wrapped(s, group_id, year, through=default_through(year))
+        except RosterTooLarge:
+            return None
+        if payload is None:
+            return None
+        # The annual clan rank is set by the batch across every clan; a story
+        # made on first view goes without one until the next batch.
+        save_group_wrapped(s, group_id, year, payload)
+        s.commit()
+        return payload
+
+
+@wrapped_bp.get("/wrapped/<int:year>/groups/<int:group_id>")
+async def get_group_wrapped(year: int, group_id: int):
+    return await _serve(year, group_id, "group", _read_group, _generate_group)
+
+
+async def _serve(year: int, subject_id: int, kind: str, read, generate):
+    """Stored story, or generated on first view under a lock. ``kind`` keys
+    the lock and miss markers so a clan and a player never share one."""
+    noun = "that player" if kind == "player" else "that clan"
     if not _valid_year(year):
         return abort_problem(404, "No Wrapped for that year")
     public = await asyncio.to_thread(wrapped_public, year)
     allowed = public or await asyncio.to_thread(_can_view, year)
     if not allowed:
-        return abort_problem(404, "No Wrapped for that player")
+        return abort_problem(404, f"No Wrapped for {noun}")
 
-    payload = await asyncio.to_thread(_read, player_id, year)
+    payload = await asyncio.to_thread(read, subject_id, year)
     if payload is not None:
         return _respond(payload, public)
 
     conn = _redis()
-    miss_key = f"wrapped:nocard:{year}:{player_id}"
-    lock_key = f"wrapped:gen:{year}:{player_id}"
+    tag = "" if kind == "player" else "g"
+    miss_key = f"wrapped:nocard:{year}:{tag}{subject_id}"
+    lock_key = f"wrapped:gen:{year}:{tag}{subject_id}"
     if conn is not None:
         try:
             if conn.get(miss_key):
-                return abort_problem(404, "No Wrapped for that player")
+                return abort_problem(404, f"No Wrapped for {noun}")
             got_lock = bool(conn.set(lock_key, "1", nx=True, ex=_GEN_LOCK_SECONDS))
         except Exception:
             conn, got_lock = None, True
@@ -153,21 +194,21 @@ async def get_player_wrapped(year: int, player_id: int):
     if not got_lock:
         for _ in range(_LOCK_POLL_TRIES):
             await asyncio.sleep(_LOCK_POLL_SECONDS)
-            payload = await asyncio.to_thread(_read, player_id, year)
+            payload = await asyncio.to_thread(read, subject_id, year)
             if payload is not None:
                 return _respond(payload, public)
         return abort_problem(503, "Wrapped is still being prepared, try again shortly")
 
     try:
-        payload = await asyncio.to_thread(_generate, player_id, year)
+        payload = await asyncio.to_thread(generate, subject_id, year)
     except Exception:
         from db.app_logger import AppLogger
 
         AppLogger().log(
             log_type="error",
-            data=f"wrapped generation failed for player {player_id} {year}",
+            data=f"wrapped generation failed for {kind} {subject_id} {year}",
             app_name="web_api",
-            description="get_player_wrapped",
+            description=f"get_{kind}_wrapped",
         )
         return abort_problem(500, "Wrapped could not be generated")
     finally:
@@ -183,7 +224,7 @@ async def get_player_wrapped(year: int, player_id: int):
                 conn.set(miss_key, "1", ex=_MISS_TTL_SECONDS)
             except Exception:
                 pass
-        return abort_problem(404, "No Wrapped for that player")
+        return abort_problem(404, f"No Wrapped for {noun}")
     return _respond(payload, public)
 
 
@@ -202,6 +243,18 @@ def _my_accounts(user_id: int, year: int) -> dict:
             ),
             {"uid": user_id, "period": str(year)},
         ).fetchall()
+        clans = s.execute(
+            text(
+                "SELECT DISTINCT g.group_id, g.group_name, g.icon_url "
+                "FROM players p "
+                "JOIN user_group_association uga ON uga.player_id = p.player_id "
+                "JOIN `groups` g ON g.group_id = uga.group_id "
+                "JOIN recap_snapshots r ON r.scope = 'group_wrapped' "
+                "  AND r.subject_id = g.group_id AND r.period = :period "
+                "WHERE p.user_id = :uid ORDER BY g.group_name"
+            ),
+            {"uid": user_id, "period": str(year)},
+        ).fetchall()
         return {
             "year": year,
             "public": wrapped_public(year),
@@ -209,6 +262,12 @@ def _my_accounts(user_id: int, year: int) -> dict:
             "accounts": [
                 {"player_id": int(pid), "name": name, "ready": bool(ready)}
                 for pid, name, ready in rows
+            ],
+            # Only clans whose story is already made: a clan story is a batch
+            # product, and listing one would start a compute on click.
+            "clans": [
+                {"group_id": int(gid), "name": name, "icon_url": icon}
+                for gid, name, icon in clans
             ],
         }
 

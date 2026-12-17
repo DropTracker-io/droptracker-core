@@ -50,8 +50,10 @@ import websockets
 
 # The teaser's slides, in the order of preference; whichever of these a story
 # has (up to TEASER_MAX_SLIDES) play in story order.
-TEASER_KINDS = ("total_loot", "biggest_drop", "luck", "persona", "spooned",
-                "driest", "summary")
+# Clan stories (services/wrapped_group) share total_loot, persona and summary;
+# moments and mvps are theirs, and never appear in a player's story.
+TEASER_KINDS = ("total_loot", "biggest_drop", "moments", "luck", "mvps", "persona",
+                "spooned", "driest", "biggest_drops", "summary")
 TEASER_MAX_SLIDES = 5
 # Each teaser slide plays its whole reveal fast-forwarded into TEASER_PLAY_MS,
 # then holds the finished frame for TEASER_HOLD_MS so it can be read. Cutting

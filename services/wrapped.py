@@ -46,7 +46,8 @@ from sqlalchemy import bindparam, text
 from services import recap
 
 SCOPE_WRAPPED = "wrapped"
-WRAPPED_VERSION = 1
+# 2: events became per-event detail (services/wrapped_events), shown only from 2 events.
+WRAPPED_VERSION = 2
 
 # Players below this many drops across the year get no Wrapped. Low enough
 # that a casual player still gets one, high enough that the story has
@@ -816,30 +817,13 @@ def _milestones(session, player_id: int, year: int, through: Optional[date]) -> 
     if row and row[0]:
         out["delve"] = {"deepest": int(row[0])}
 
-    ev = _rows(session,
-        "SELECT e.id, e.name, m.team_id, "
-        "  (SELECT COUNT(*) + 1 FROM web_event_teams t2 "
-        "    WHERE t2.event_id = e.id AND t2.score > t.score) AS place, "
-        "  (SELECT COUNT(*) FROM web_event_teams t3 WHERE t3.event_id = e.id) AS teams, "
-        "  e.status "
-        "FROM web_event_team_members m "
-        "JOIN web_events e ON e.id = m.event_id "
-        "JOIN web_event_teams t ON t.id = m.team_id "
-        "WHERE m.player_id = :p AND e.status IN ('active', 'past') "
-        "  AND COALESCE(e.starts_at, e.created_at) >= :s "
-        "  AND COALESCE(e.starts_at, e.created_at) < :e", p)
+    # One event is not a story: services/wrapped_events returns None below
+    # MIN_PLAYER_EVENTS, and the slide needs the block.
+    from services import wrapped_events
+
+    ev = wrapped_events.player_events(session, player_id, start, end)
     if ev:
-        done = [r for r in ev if r[5] == "past" and int(r[4] or 0) > 1]
-        row = _scalar(session,
-            "SELECT COUNT(*) FROM web_event_completions WHERE player_id = :p "
-            "AND status IN ('auto', 'confirmed', 'manual') "
-            "AND created_at >= :s AND created_at < :e", p)
-        out["events"] = {
-            "count": len({int(r[0]) for r in ev}),
-            "tasks": int(row[0]) if row and row[0] else 0,
-            "wins": sum(1 for r in done if int(r[3]) == 1),
-            "podiums": sum(1 for r in done if int(r[3]) <= 3),
-        }
+        out["events"] = ev
 
     badges = _rows(session,
         "SELECT b.name, b.icon_url, COUNT(*) FROM player_badges pb "
