@@ -365,3 +365,62 @@ def test_pending_count_follows_moderation_without_gp_moving(pilot, db):
     db.execute(sa.text("UPDATE drop_group_moderation SET status='rejected'"))
     r.mark_drops_changed(db, [100])
     assert settle(r, db, e)["pending_count"] == 0
+
+
+@pytest.fixture
+def plugin_page(pilot, db, monkeypatch):  # noqa: F811
+    from api.routes import plugin_events
+    from web_api.routes import events
+
+    load("services/plugin_display.py", "services.plugin_display", monkeypatch)
+    _, event = pilot
+    event.name = "Boss rush"
+    event.ended_at = None
+    teams = [
+        {"id": 10, "members": [{"player_id": 1}, {"player_id": 2}], "member_count": 2},
+        {"id": 20, "members": [{"player_id": 3}], "member_count": 1},
+    ]
+    monkeypatch.setattr(events, "_detail", lambda *a, **kw: {"teams": teams, "tasks": []})
+    monkeypatch.setattr(events, "_effective_status", lambda ev: ev.status)
+    monkeypatch.setattr(plugin_events, "team_colors", lambda teams: {})
+
+    def render(page):
+        payload = plugin_events.compose_page(db, event, None, page, None, now=START)
+        return plugin_events.apply_viewer(payload, 10)
+
+    return render
+
+
+def test_plugin_shows_only_qualifying_loot_on_overview_and_legacy_players(pilot, db, plugin_page):  # noqa: F811
+    runtime, event = pilot
+    configure(db, credit="full_value", competitors="individual", ranking="total_gp")
+    # A much larger drop from a different boss must not win the event.
+    db.execute(sa.text("INSERT INTO drops VALUES (101,3,13,9370000,1,'2026-01-01 00:05:00',NULL,0)"))
+    runtime.note_drop(db, 6, 101)
+    runtime.note_drop(db, 6, 100)
+    runtime.tick(db, event, db.scalar(sa.select(sa.func.now())) + timedelta(minutes=10))
+    for page in ("overview", "players", "standings"):
+        payload = plugin_page(page)
+        assert [p["key"] for p in payload["pages"]] == ["overview", "standings"]
+        assert payload["page"] == ("overview" if page == "overview" else "standings")
+        board, = [block for block in payload["blocks"] if block["type"] == "table"]
+        assert [r["cells"] for r in board["rows"]] == [
+            ["1st", "One", "1,000 GP"], ["—", "Two", "0 GP"], ["—", "Three", "0 GP"]
+        ]
+        assert board["rows"][0]["highlight"] and "highlight" not in board["rows"][2]
+
+
+def test_plugin_team_jackpot_uses_final_ranks_and_never_falls_back(pilot, db, plugin_page):  # noqa: F811
+    runtime, event = pilot
+    configure(db, competitors="team", ranking="largest_drop")
+    db.execute(sa.text("INSERT INTO drops VALUES (101,3,12,1000,1,'2026-01-01 00:05:00',NULL,0)"))
+    runtime.tick(db, event, db.scalar(sa.select(sa.func.now())) + timedelta(minutes=10))
+    event.status = "past"
+    assert plugin_page("standings")["blocks"][0]["text"] == "Standings unavailable."
+    runtime.finalize(db, event, END)
+    title, summary, board = plugin_page("standings")["blocks"]
+    assert "Jackpot" in title["text"] and "Final" in summary["text"]
+    assert board["columns"][1]["label"] == "Team"
+    assert [r["cells"] for r in board["rows"]] == [
+        ["1st", "Red", "1,000 GP"], ["1st", "Blue", "1,000 GP"]
+    ]

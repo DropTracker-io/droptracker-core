@@ -81,7 +81,7 @@ HISTORY_LIMIT = 50
 
 KIND_LABELS = {
     "standard": "Event", "bingo": "Bingo", "board_game": "Board Game",
-    "loot_sweep": "Loot Sweep", "conquest": "Conquest",
+    "loot_rush": "Loot Rush", "loot_sweep": "Loot Sweep", "conquest": "Conquest",
     "sotw": "Skill of the Week", "botw": "Boss of the Week",
 }
 COMPETITION_KINDS = ("sotw", "botw")
@@ -404,7 +404,7 @@ def _overview(s, ev, detail, now):
     blocks = []
     if detail.get("description"):
         blocks.append(text_block(detail["description"]))
-    if detail.get("tasks_hidden"):
+    if ev.kind != "loot_rush" and detail.get("tasks_hidden"):
         blocks.append(text_block("The organisers are keeping this event's tasks to "
                                  "themselves for now. Scores and standings still update.", "muted"))
     status_word = {"draft": "Upcoming", "past": "Ended"}.get(status, "Live")
@@ -418,7 +418,7 @@ def _overview(s, ev, detail, now):
     if teams and (ev.kind or "standard") not in COMPETITION_KINDS:
         items.append(("Teams", str(len(teams)), None))
     items.append(("Players", f"{members:,}", None))
-    if not detail.get("tasks_hidden") and detail["tasks"]:
+    if ev.kind != "loot_rush" and not detail.get("tasks_hidden") and detail["tasks"]:
         items.append(("Tasks", str(len([t for t in detail["tasks"] if not t.get("managed")])), None))
     blocks.append(stats(items))
     pot = detail.get("prize_pot") or {}
@@ -428,7 +428,9 @@ def _overview(s, ev, detail, now):
         blocks.append(stats([("Prize pot", abbrev(int(amount or 0)) + " GP", None)]))
     if detail.get("schedule_summary"):
         blocks.append(text_block("Schedule: " + detail["schedule_summary"], "muted"))
-    if (ev.kind or "standard") in COMPETITION_KINDS:
+    if ev.kind == "loot_rush":
+        blocks += _loot_rush_blocks(s, ev, detail, limit=10)
+    elif (ev.kind or "standard") in COMPETITION_KINDS:
         blocks += _competition_blocks(s, ev, limit=10)
     elif teams:
         blocks.append(heading("Standings"))
@@ -651,6 +653,42 @@ def _competition_blocks(s, ev, limit=ROWS_LIMIT):
     return blocks
 
 
+def _loot_rush_blocks(s, ev, detail, limit=ROWS_LIMIT):
+    """Use the website snapshot. Generic player loot includes unrelated drops."""
+    from services.loot_rush_runtime import standings
+
+    board = standings(s, ev)
+    if not board:
+        message = "Standings available after start." if ev.status == "draft" else "Standings unavailable."
+        return [text_block(message, "muted")]
+
+    rules = board["rules"]
+    teams = rules.get("competitors") == "team"
+    title = "Jackpot · largest drop" if rules["ranking"] == "largest_drop" else "Loot Rush · total GP"
+    status = "Final" if board["status"] == "final" else "Provisional"
+    sources = "All tracked sources" if rules["sources"]["mode"] == "all" else "Selected bosses"
+    summary = f"{status} · Revision {board['revision']} · {sources}"
+    if board["pending_count"]:
+        summary += f" · {board['pending_count']} pending review"
+
+    # Keep the shared cache viewer-independent. apply_viewer handles highlighting.
+    colors = {t["id"]: t["color"] for t in detail["teams"]}
+    team_by_player = {m["player_id"]: t["id"] for t in detail["teams"] for m in t["members"]}
+    rows = []
+    for entry in board["standings"][:limit]:
+        key = entry["competitor_id"]
+        team_id = key if teams else team_by_player.get(key)
+        rank = ordinal(entry["rank"]) if entry["rank"] is not None else "—"
+        rows.append(row([rank, entry["name"], f"{int(entry['gp']):,} GP"],
+                        team_id=team_id, color=colors.get(team_id)))
+    blocks = [heading(title), text_block(summary, "muted"),
+              table([column("#"), column("Team" if teams else "Player", 4),
+                     column("Score", 4, True)], rows, "No entrants yet.")]
+    if len(board["standings"]) > limit:
+        blocks.append(text_block(f"Showing {limit} of {len(board['standings'])} entrants.", "muted"))
+    return blocks
+
+
 def _players_page(s, ev, viewer_id, colors):
     from web_api.routes.events import event_players_payload
 
@@ -744,11 +782,14 @@ def _team_page(ev, detail, team_id, now):
 
 
 def _pages(ev, detail, is_admin):
+    kind = ev.kind or "standard"
+    pages = [("overview", "Overview")]
+    if kind == "loot_rush":
+        return pages + [("standings", "Leaderboard")]
+
     from services.event_board_image import board_kept_to_admins
     from web_api.routes.events import _effective_status
 
-    kind = ev.kind or "standard"
-    pages = [("overview", "Overview")]
     if kind not in BOARD_ONLY_KINDS:
         pages.append(("tasks", "Tasks"))
     visual = bool(ev.has_bingo) or kind in ("board_game",) + BOARD_ONLY_KINDS
@@ -779,7 +820,12 @@ def compose_page(s, ev, viewer_id, page: str, viewer_team, now=None) -> dict:
         viewer_id is not None and _is_event_admin(s, viewer_id, ev))
     pages = _pages(ev, detail, is_admin)
     keys = {k for k, _ in pages}
-    if page.startswith(("team:", "board:", "task:")):
+    if ev.kind == "loot_rush":
+        # Older windows may still request the generic Players tab or team links.
+        page = "standings" if page in ("players", "standings") else "overview"
+        blocks = (_loot_rush_blocks(s, ev, detail) if page == "standings"
+                  else _overview(s, ev, detail, now))
+    elif page.startswith(("team:", "board:", "task:")):
         prefix, _, raw = page.partition(":")
         try:
             team_id = int(raw)
