@@ -304,3 +304,38 @@ def test_clan_teaser_leads_with_its_moments_and_leaders():
     segs = wc.plan_segments(kinds, [6000] * len(kinds), teaser=True)
     assert [kinds[s.slide] for s in segs] == [
         "total_loot", "mvps", "biggest_drops", "moments", "persona"]
+
+
+# --------------------------------------------------------------------------- #
+# Clan stories: subject "g{group_id}"
+# --------------------------------------------------------------------------- #
+CLAN_VECTOR = "d21487f963fa3127c6391b8b64dd37fee0e4348021d75cac9b32e9c2037b11cd"   # web captureSignature("tok", "g7", 2026, 2e9)
+
+
+def test_clan_signature_matches_the_web_and_differs_from_the_player():
+    assert wm.capture_signature("tok", "g7", 2026, 2_000_000_000) == CLAN_VECTOR
+    assert wm.capture_signature("tok", 7, 2026, 2_000_000_000) != CLAN_VECTOR
+
+
+def test_clan_job_ids_round_trip_and_players_are_unchanged():
+    assert wm.job_id(2026, "g7", "gif") == "2026:g7:gif"
+    assert wm.parse_job_id("2026:g7:gif") == (2026, "g7", "gif")
+    assert wm.parse_job_id("2026:6959:video") == (2026, 6959, "video")
+    with pytest.raises(ValueError):
+        wm.parse_job_id("2026:gx:gif")
+
+
+def test_clan_capture_url_and_object_key():
+    url = wm.capture_url("https://x.io", "tok", "g7", 2026, now=1_000)
+    assert url.startswith("https://x.io/wrapped-image/groups/7/2026?exp=")
+    key = wm.object_key(2026, "g7", "video")
+    assert key.startswith("wrapped/2026/g7/video-")
+    assert wm.owns_object_key(key, 2026, "g7", "video")
+    assert not wm.owns_object_key(key, 2026, 7, "video")
+
+
+def test_clan_jobs_queue_and_claim(r):
+    assert wm.enqueue(r, 2026, "g7", "gif", priority="hi") == "queued"
+    job = wm.claim(r, ["gif"], "w1")
+    assert job["subject"] == "g7" and job["player_id"] == "g7"
+    assert wm.status(r, 2026, "g7")["gif"]["status"] == "rendering"

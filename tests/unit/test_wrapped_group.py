@@ -167,7 +167,7 @@ def _facts(**over):
         "members": [{"player_id": 1}, {"player_id": 2}],
         "moments": [{"mega": True}, {"mega": False}],
         "clan_log": {"count": 5},
-        "pets": [{"pet": "Olmlet"}],
+        "pets": {"total": 3, "kinds": 2, "list": [{"pet": "Olmlet", "count": 2}, {"pet": "Vorki", "count": 1}]},
         "achievements": {"pbs": 3, "pets": 1},
         "awards": [{"key": "pbs"}, {"key": "cas"}],
         "events": [{"participants": 30, "hosted": True}, {"participants": 10}],
@@ -187,7 +187,7 @@ class TestSlides:
         assert [s["index"] for s in slides if s["kind"] == "event"] == [0, 1]
 
     def test_quiet_clan_gets_only_what_it_has(self):
-        f = _facts(moments=[], clan_log={}, pets=[], awards=[], events=[], members=[],
+        f = _facts(moments=[], clan_log={}, pets={}, awards=[], events=[], members=[],
                    loot={"by_month": [], "biggest_drops": [], "top_npcs": []}, habits={},
                    achievements={})
         assert [s["kind"] for s in group.build_slides(f)] == [
@@ -246,3 +246,99 @@ class TestMonthCards:
         monkeypatch.setattr(group.recap, "compute_group_month", compute)
         with pytest.raises(group.recap.RosterTooLarge):
             group._month_cards(object(), 2, 2026, None, False, [])
+
+
+class TestPickMoments:
+    @staticmethod
+    def _m(pid, item, iron):
+        return {"player_id": pid, "item_id": item, "account_type": "ironman" if iron else None}
+
+    def test_ironmen_fill_at_most_half(self):
+        scored = [self._m(i, 100 + i, True) for i in range(6)] + [self._m(50 + i, 200 + i, False) for i in range(6)]
+        kept = group.pick_moments(scored, kept_n=6)
+        assert len(kept) == 6
+        assert sum(1 for m in kept if m["account_type"]) == 3
+
+    def test_one_per_item_and_player(self):
+        scored = [self._m(1, 10, False), self._m(1, 11, False), self._m(2, 10, False), self._m(3, 12, False)]
+        kept = group.pick_moments(scored, kept_n=5)
+        assert [(m["player_id"], m["item_id"]) for m in kept] == [(1, 10), (3, 12)]
+
+
+def test_grind_score_rewards_dryness():
+    assert group.grind_score(10, False) > group.grind_score(3, False)
+    assert group.grind_score(3, True) > group.grind_score(3, False)
+
+
+skills = _load("_wrapped_skills_under_test", "services/wrapped_skills.py")
+
+
+class TestSkills:
+    def test_xp_table(self):
+        assert skills.XP_99 == 13_034_431
+        assert skills.level_for_xp(0) == 1
+        assert skills.level_for_xp(83) == 2
+        assert skills.level_for_xp(13_034_430) == 98
+        assert skills.level_for_xp(200_000_000) == 99
+
+    def test_player_year_levels_and_99s(self):
+        months = {
+            "2026-01": {"overall": [1_000_000, 0, 0], "slayer": [1_000_000, 12_500_000, 13_500_000]},
+            "2026-03": {"overall": [500_000, 0, 0], "slayer": [500_000, 13_500_000, 14_000_000],
+                        "agility": [83, 0, 83]},
+            "2026-04": {"sailing": [10, -1, 10]},   # unranked at the start: unknown
+        }
+        y = skills.player_year(months)
+        assert y["xp"] == 1_500_000
+        assert y["nines"] == [("slayer", "2026-01")]
+        assert y["levels"] == 1 + 1          # slayer 98 -> 99, agility 1 -> 2
+
+    def test_maxed_needs_every_skill_now_and_a_99_this_year(self):
+        all99 = {"skills": {s: [skills.XP_99, 99] for s in skills.SKILLS}}
+        per = {
+            1: {"2026-05": {"overall": [9, 0, 0], "sailing": [9, skills.XP_99 - 9, skills.XP_99]}},
+            2: {"2026-05": {"overall": [9, 0, 0], "attack": [9, 0, 9]}},  # no 99 this year
+        }
+        out = skills.summarize_clan(per, {1: "maxer", 2: "old max"}, {1: all99, 2: all99}, {})
+        assert out["maxed"] == [{"name": "maxer", "month": "2026-05"}]
+        assert out["new_99s"]["count"] == 1 and out["new_99s"]["top_skill"] == "Sailing"
+
+    def test_not_maxed_without_levels_we_hold(self):
+        per = {1: {"2026-05": {"overall": [9, 0, 0], "sailing": [9, skills.XP_99 - 9, skills.XP_99]}}}
+        assert skills.summarize_clan(per, {1: "x"}, {}, {})["maxed"] == []
+
+    def test_skills_rank_by_clan_xp(self):
+        per = {
+            1: {"2026-01": {"overall": [300, 0, 0], "slayer": [200, 0, 200], "agility": [100, 0, 100]}},
+            2: {"2026-01": {"overall": [500, 0, 0], "agility": [500, 0, 500]}},
+        }
+        out = skills.summarize_clan(per, {1: "a", 2: "b"}, {}, {})
+        assert [x["slug"] for x in out["skills"]] == ["agility", "slayer"]
+        assert out["skills"][0]["top"] == {"name": "b", "xp": 500}
+        assert out["xp"] == 800 and out["top_xp"][0]["name"] == "b"
+
+
+bf = _load("_backfill_under_test", "scripts/backfill_wom_year.py")
+
+
+class TestBackfillPlan:
+    MONTHS = [f"2026-{m:02d}" for m in range(1, 12)]
+
+    def test_fetches_empty_and_thin_months_only(self):
+        cov = {"2026-09": 271, "2026-10": 276, "2026-11": 1}
+        todo = bf.months_to_fetch(cov, self.MONTHS, set())
+        assert "2026-11" in todo and "2026-09" not in todo and "2026-10" not in todo
+        assert todo[:8] == self.MONTHS[:8]
+
+    def test_never_refetches_what_it_already_fetched(self):
+        cov = {"2026-11": 1, "2026-10": 276}
+        assert "2026-11" not in bf.months_to_fetch(cov, self.MONTHS, {"2026-11"})
+
+    def test_a_small_clan_is_not_thin(self):
+        cov = {"2026-01": 3, "2026-02": 1}
+        assert bf.months_to_fetch(cov, ["2026-01", "2026-02"], set()) == []
+
+    def test_current_month_is_never_fetched(self):
+        from datetime import date
+        assert bf.closed_months(2026, date(2026, 12, 17))[-1] == "2026-11"
+        assert bf.closed_months(2026, date(2027, 1, 2))[-1] == "2026-12"

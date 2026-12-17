@@ -72,6 +72,8 @@ def main(argv=None) -> int:
     ap.add_argument("--kinds", default="gif,video")
     ap.add_argument("--player", type=int, action="append", default=[],
                     help="queue these accounts instead of the paid-group members")
+    ap.add_argument("--group", type=int, action="append", default=[],
+                    help="queue these clans' stories (instead of any players)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args(argv)
@@ -79,17 +81,23 @@ def main(argv=None) -> int:
 
     s = Session()
     try:
-        if args.player:
+        if args.group:
+            from services.wrapped_group import load_group_wrapped
+            ready = {f"g{g}" for g in sorted(set(args.group))
+                     if load_group_wrapped(s, g, args.year) is not None}
+            print(f"{len(ready)} of {len(set(args.group))} clans have a stored {args.year} story")
+        elif args.player:
             players = sorted(set(args.player))
             print(f"{len(players)} accounts given")
         else:
             groups = paid_group_ids(s)
             players = claimed_members(s, groups)
             print(f"{len(groups)} paid groups, {len(players)} claimed member accounts")
-        ready = with_story(s, args.year, players)
-        missing = [p for p in players if p not in ready]
-        print(f"{len(ready)} have a stored {args.year} story; {len(missing)} do not "
-              f"(generate those first)")
+        if not args.group:
+            ready = with_story(s, args.year, players)
+            missing = [p for p in players if p not in ready]
+            print(f"{len(ready)} have a stored {args.year} story; {len(missing)} do not "
+                  f"(generate those first)")
     finally:
         s.rollback()
         s.close()
@@ -102,7 +110,7 @@ def main(argv=None) -> int:
 
     conn = _rc()
     tally: dict[str, int] = {}
-    for pid in sorted(ready):
+    for pid in sorted(ready, key=str):
         for kind in kinds:
             out = wm.enqueue(conn, args.year, pid, kind, priority="lo", force=args.force)
             tally[out] = tally.get(out, 0) + 1

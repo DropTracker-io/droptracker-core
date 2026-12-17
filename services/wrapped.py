@@ -511,6 +511,7 @@ SLIDE_ORDER = (
     ("pvp", 50),
     ("delve", 55),
     ("deaths", 45),
+    ("skills", 62),
     ("events", 60),
     ("clan", 50),
     ("badges", 40),
@@ -570,6 +571,8 @@ def _slide_score(kind: str, weight: Optional[int], f: dict) -> Optional[float]:
         if not block:
             return None
         return float(weight)
+    if kind == "skills":
+        return weight if (f.get("skills") or {}).get("xp") else None
     if kind == "clan":
         return weight if (f.get("clan") or {}).get("groups") else None
     if kind == "character":
@@ -985,6 +988,17 @@ def _month_cards(session, player_id: int, year: int, through: Optional[date],
     return months
 
 
+def _skills(session, player_id: int, year: int, through: Optional[date]) -> dict:
+    """XP and levels from the stored WOM monthly gains (never a WOM call)."""
+    try:
+        from services import wrapped_skills
+
+        return wrapped_skills.player_skills(session, player_id, year, through)
+    except Exception:
+        session.rollback()
+        return {}
+
+
 RAID_NAME_MARKERS = ("chambers of xeric", "theatre of blood", "tombs of amascut", "fractured archive")
 
 
@@ -1051,6 +1065,7 @@ def compute_player_wrapped(
         "milestones": _milestones(session, player_id, year, through),
         "clan": {"groups": recap._player_groups(session, player_id, limit=3)},
         "character": _character(session, player_id, year, through),
+        "skills": _skills(session, player_id, year, through),
     }
     facts["persona"] = pick_persona(facts)
     return {

@@ -20,10 +20,11 @@ Who gets one
 
 Queue (Redis, no table)
 -----------------------
-A job is one (year, player, kind) and its id says so: ``2026:6959:video``.
+A job is one (year, subject, kind) and its id says so: ``2026:6959:video``
+for a player, ``2026:g7:video`` for a clan.
 Asking twice for the same thing is a no-op, which is all the dedupe needed.
 
-    wrapped:media:job:{year}:{pid}:{kind}   hash: status, priority, attempts,
+    wrapped:media:job:{year}:{subject}:{kind}   hash: status, priority, attempts,
                                             requested_by, created_at,
                                             claimed_at, worker, url, error
     wrapped:media:q:{kind}:{hi|lo}          list of job ids (LPUSH / RPOP)
@@ -88,15 +89,36 @@ def pick_track(persona_key: str | None) -> str:
 # Keys
 # --------------------------------------------------------------------------- #
 
-def job_id(year: int, player_id: int, kind: str) -> str:
-    return f"{int(year)}:{int(player_id)}:{kind}"
+def subject_key(subject) -> str:
+    """A story's subject in ids, keys and signatures: a player id (``6959``)
+    or a clan as ``g{group_id}`` (``g7``)."""
+    if isinstance(subject, str) and subject.startswith("g"):
+        gid = subject[1:]
+        if not gid.isdigit():
+            raise ValueError(f"bad clan subject {subject!r}")
+        return f"g{int(gid)}"
+    return str(int(subject))
 
 
-def parse_job_id(jid: str) -> tuple[int, int, str]:
-    year, pid, kind = jid.split(":")
+def parse_subject(raw: str):
+    """``"6959"`` -> 6959, ``"g7"`` -> ``"g7"``."""
+    return subject_key(raw) if raw.startswith("g") else int(raw)
+
+
+def group_id_of(subject) -> int | None:
+    return int(subject[1:]) if isinstance(subject, str) and subject.startswith("g") else None
+
+
+def job_id(year: int, subject, kind: str) -> str:
+    return f"{int(year)}:{subject_key(subject)}:{kind}"
+
+
+def parse_job_id(jid: str) -> tuple:
+    """``(year, subject, kind)``; subject is an int for a player, ``"g7"`` for a clan."""
+    year, subject, kind = jid.split(":")
     if kind not in KINDS:
         raise ValueError(f"bad kind in job id {jid!r}")
-    return int(year), int(pid), kind
+    return int(year), parse_subject(subject), kind
 
 
 def job_key(jid: str) -> str:
@@ -123,7 +145,7 @@ def _job(conn, jid: str) -> dict:
 # Queue
 # --------------------------------------------------------------------------- #
 
-def enqueue(conn, year: int, player_id: int, kind: str, *, priority: str = "lo",
+def enqueue(conn, year: int, subject, kind: str, *, priority: str = "lo",
             requested_by: int | None = None, force: bool = False,
             now: float | None = None) -> str:
     """Queue a render. Returns what happened: ``queued``, ``promoted`` (an
@@ -133,7 +155,7 @@ def enqueue(conn, year: int, player_id: int, kind: str, *, priority: str = "lo",
     if kind not in KINDS or priority not in PRIORITIES:
         raise ValueError("bad kind or priority")
     now = time.time() if now is None else now
-    jid = job_id(year, player_id, kind)
+    jid = job_id(year, subject, kind)
     job = _job(conn, jid)
     status = job.get("status")
     if status == "queued" and priority == "hi" and job.get("priority") == "lo":
@@ -210,9 +232,11 @@ def claim(conn, kinds, worker: str, now: float | None = None) -> dict | None:
                     "claimed_at": int(now), "worker": worker[:80],
                 })
                 conn.zadd(LEASES_KEY, {jid: now + LEASE_SECONDS[kind]})
-                year, pid, _ = parse_job_id(jid)
-                return {"job_id": jid, "year": year, "player_id": pid, "kind": kind,
-                        "attempt": attempts}
+                year, subject, _ = parse_job_id(jid)
+                # player_id stays for renderers that name files by it; for a
+                # clan it carries the "g7" subject.
+                return {"job_id": jid, "year": year, "subject": subject_key(subject),
+                        "player_id": subject, "kind": kind, "attempt": attempts}
     return None
 
 
@@ -232,12 +256,12 @@ def mark_failed(conn, jid: str, error: str) -> str:
     return _requeue_or_fail(conn, jid, _job(conn, jid), error)
 
 
-def status(conn, year: int, player_id: int) -> dict:
+def status(conn, year: int, subject) -> dict:
     """``{kind: {status, url?, error?}}`` for one story; kinds never asked for
     are absent."""
     out = {}
     for kind in KINDS:
-        job = _job(conn, job_id(year, player_id, kind))
+        job = _job(conn, job_id(year, subject, kind))
         if not job:
             continue
         entry = {"status": job.get("status") or "queued"}
@@ -255,44 +279,53 @@ def queue_depths(conn) -> dict:
 # Capture link and storage
 # --------------------------------------------------------------------------- #
 
-def capture_signature(token: str, player_id: int, year: int, exp: int) -> str:
+def capture_signature(token: str, subject, year: int, exp: int) -> str:
     """Must match web lib/wrapped-capture.ts captureSignature."""
-    msg = f"wrapped-image:{int(player_id)}:{int(year)}:{int(exp)}".encode()
+    msg = f"wrapped-image:{subject_key(subject)}:{int(year)}:{int(exp)}".encode()
     return hmac.new(token.encode(), msg, hashlib.sha256).hexdigest()
 
 
-def capture_url(site: str, token: str, player_id: int, year: int,
+def capture_url(site: str, token: str, subject, year: int,
                 now: float | None = None, ttl: int = CAPTURE_LINK_SECONDS) -> str:
     """A link to one story's capture page that works for ``ttl`` seconds, for
     a renderer that must not hold the token itself."""
     now = time.time() if now is None else now
     exp = int(now) + int(ttl)
-    sig = capture_signature(token, player_id, year, exp)
-    return f"{site.rstrip('/')}/wrapped-image/{int(player_id)}/{int(year)}?exp={exp}&sig={sig}"
+    sig = capture_signature(token, subject, year, exp)
+    gid = group_id_of(subject)
+    path = (f"/wrapped-image/groups/{gid}/{int(year)}" if gid is not None
+            else f"/wrapped-image/{int(subject)}/{int(year)}")
+    return f"{site.rstrip('/')}{path}?exp={exp}&sig={sig}"
 
 
-def object_key(year: int, player_id: int, kind: str) -> str:
+def object_key(year: int, subject, kind: str) -> str:
     """Unguessable, so a file is only found through the story that links it."""
-    return (f"wrapped/{int(year)}/{int(player_id)}/"
+    return (f"wrapped/{int(year)}/{subject_key(subject)}/"
             f"{kind}-{secrets.token_hex(8)}.{EXTENSIONS[kind]}")
 
 
-def owns_object_key(key: str, year: int, player_id: int, kind: str) -> bool:
-    prefix = f"wrapped/{int(year)}/{int(player_id)}/{kind}-"
+def owns_object_key(key: str, year: int, subject, kind: str) -> bool:
+    prefix = f"wrapped/{int(year)}/{subject_key(subject)}/{kind}-"
     return key.startswith(prefix) and key.endswith("." + EXTENSIONS[kind]) and ".." not in key
 
 
-def attach_media(session, player_id: int, year: int, kind: str, url: str, meta: dict | None = None) -> bool:
+def attach_media(session, subject, year: int, kind: str, url: str, meta: dict | None = None) -> bool:
     """Record a finished file on the stored story. False when the story is
     gone (recomputed away), in which case the file is simply not linked."""
-    from services.wrapped import load_wrapped, save_wrapped
+    gid = group_id_of(subject)
+    if gid is not None:
+        from services.wrapped_group import load_group_wrapped as _load, save_group_wrapped as _save
+        key = gid
+    else:
+        from services.wrapped import load_wrapped as _load, save_wrapped as _save
+        key = int(subject)
 
-    payload = load_wrapped(session, player_id, year)
+    payload = _load(session, key, year)
     if payload is None:
         return False
     media = payload.setdefault("media", {})
     media[kind] = {"url": url, "through": payload.get("through"),
                    "made_at": datetime.now().isoformat(timespec="seconds"),
                    **(meta or {})}
-    save_wrapped(session, player_id, year, payload)
+    _save(session, key, year, payload)
     return True

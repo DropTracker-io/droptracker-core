@@ -311,12 +311,16 @@ def _media_access(user_id: int | None, player_id: int) -> tuple[bool, bool]:
     return owner is not None and int(owner) == int(user_id), staff
 
 
-def _media_state(year: int, player_id: int) -> dict:
+def _media_state(year: int, player_id, read=None) -> dict:
+    """``player_id`` is a player id, or ``"g7"`` for a clan (with its reader)."""
     from services import wrapped_media as wm
 
     conn = _redis()
     jobs = wm.status(conn, year, player_id) if conn is not None else {}
-    stored = (_read(player_id, year) or {}).get("media") or {}
+    if read is None:
+        stored = (_read(player_id, year) or {}).get("media") or {}
+    else:
+        stored = (read() or {}).get("media") or {}
     out = {}
     for kind in wm.KINDS:
         if kind in stored:
@@ -385,5 +389,55 @@ async def request_wrapped_media(year: int, player_id: int, kind: str):
     await asyncio.to_thread(wm.enqueue, conn, year, player_id, kind,
                             priority="hi", requested_by=uid, force=True)
     resp = jsonify({"media": await asyncio.to_thread(_media_state, year, player_id)})
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+def _viewer_staff(user_id: int | None) -> bool:
+    if user_id is None:
+        return False
+    with db_session() as s:
+        return bool(is_superadmin(load_user(s, user_id)))
+
+
+@wrapped_bp.get("/wrapped/<int:year>/groups/<int:group_id>/media")
+async def get_group_wrapped_media(year: int, group_id: int):
+    if not _valid_year(year):
+        return abort_problem(404, "No Wrapped for that year")
+    if not await asyncio.to_thread(_can_view, year):
+        return abort_problem(404, "No Wrapped for that clan")
+    staff = await asyncio.to_thread(_viewer_staff, optional_user_id())
+    state = await asyncio.to_thread(_media_state, year, f"g{group_id}",
+                                    lambda: _read_group(group_id, year))
+    resp = jsonify({"media": state, "can_request": staff})
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@wrapped_bp.post("/wrapped/<int:year>/groups/<int:group_id>/media/<kind>")
+async def request_group_wrapped_media(year: int, group_id: int, kind: str):
+    """Staff only while clan stories are being finalized."""
+    from services import wrapped_media as wm
+
+    if not _valid_year(year) or kind not in wm.KINDS:
+        return abort_problem(404, "No Wrapped for that clan")
+    uid = optional_user_id()
+    if uid is None:
+        return abort_problem(401, "Sign in first")
+    if not await asyncio.to_thread(_viewer_staff, uid):
+        return abort_problem(403, "Clan videos aren't open yet")
+    if await asyncio.to_thread(_read_group, group_id, year) is None:
+        return abort_problem(409, "Open the clan's Wrapped first, then ask for the video")
+    conn = _redis()
+    if conn is None:
+        return abort_problem(503, "Try again shortly")
+    subject = f"g{group_id}"
+    read = lambda: _read_group(group_id, year)  # noqa: E731
+    state = await asyncio.to_thread(_media_state, year, subject, read)
+    if state.get(kind, {}).get("status") != "done":
+        await asyncio.to_thread(wm.enqueue, conn, year, subject, kind, priority="hi",
+                                requested_by=uid,
+                                force=state.get(kind, {}).get("status") not in ("queued", "rendering"))
+    resp = jsonify({"media": await asyncio.to_thread(_media_state, year, subject, read)})
     resp.headers["Cache-Control"] = "private, no-store"
     return resp

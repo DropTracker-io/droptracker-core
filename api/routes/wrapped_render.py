@@ -51,12 +51,18 @@ def _site() -> str:
     return os.environ.get("WRAPPED_CAPTURE_SITE", "") or WEBSITE_URL
 
 
-def _story_persona(player_id: int, year: int) -> str | None:
-    from services.wrapped import load_wrapped
+def _story_persona(subject, year: int) -> str | None:
+    from services.wrapped_media import group_id_of
 
     s = get_db_session()
     try:
-        payload = load_wrapped(s, player_id, year)
+        gid = group_id_of(subject)
+        if gid is not None:
+            from services.wrapped_group import load_group_wrapped
+            payload = load_group_wrapped(s, gid, year)
+        else:
+            from services.wrapped import load_wrapped
+            payload = load_wrapped(s, int(subject), year)
         return ((payload or {}).get("facts") or {}).get("persona", {}).get("key")
     finally:
         s.close()
