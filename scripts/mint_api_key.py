@@ -39,6 +39,11 @@ def main() -> int:
                         help="with --can-submit: the group already reviews what it sends")
     parser.add_argument("--can-adjust-points", action="store_true",
                         help="group keys: may add/remove the group's clan points (ticket #591)")
+    parser.add_argument("--points-access", nargs=2, metavar=("KEY_ID", "on|off"),
+                        help="switch an existing group key's clan points access "
+                             "(dry run unless --apply; audit-logged)")
+    parser.add_argument("--apply", action="store_true",
+                        help="with --points-access: write the change")
     args = parser.parse_args()
 
     from db.models import ApiKey, ApiKeyTier, Session
@@ -62,6 +67,45 @@ def main() -> int:
                     submit += "+pts"
                 print(f"#{row.id:<4} {state:<8} {row.tier_key:<10} {owner_desc:<12} "
                       f"{submit:<10} dtk_{row.id}_{row.token_prefix}…  {row.label}")
+            return 0
+
+        if args.points_access is not None:
+            key_arg, state = args.points_access
+            if state not in ("on", "off") or not key_arg.isdigit():
+                parser.error("--points-access KEY_ID on|off")
+            wanted = state == "on"
+            row = session.query(ApiKey).filter(ApiKey.id == int(key_arg)).first()
+            if row is None:
+                print(f"No key #{key_arg}")
+                return 1
+            if (row.scope or "group") != "group" or row.group_id is None:
+                print(f"Key #{row.id} is not a group key; only group keys can adjust points.")
+                return 1
+            if row.revoked_at is not None:
+                print(f"Key #{row.id} is revoked.")
+                return 1
+            before = bool(row.can_adjust_points)
+            print(f"Key #{row.id} (group {row.group_id}, {row.label!r}): "
+                  f"points access {before} -> {wanted}")
+            if before == wanted:
+                print("Nothing to change.")
+                return 0
+            if not args.apply:
+                print("Dry run. Re-run with --apply to write it.")
+                return 0
+            import json
+
+            from db.models import AuditLog
+
+            row.can_adjust_points = wanted
+            session.add(AuditLog(actor_user_id=None, group_id=None,
+                                 action="api_key.points_update", target=f"api_keys.{row.id}",
+                                 before=json.dumps({"can_adjust_points": before}),
+                                 after=json.dumps({"can_adjust_points": wanted,
+                                                   "group_id": row.group_id,
+                                                   "by": "scripts.mint_api_key"})))
+            session.commit()
+            print("Done.")
             return 0
 
         if args.revoke is not None:

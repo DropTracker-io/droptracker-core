@@ -12,7 +12,8 @@ a clan syncing ranks wants the all-time total. A group key always reads its
 own board; a global key reads a members-only board only if the clan made it
 public.
 
-**Writing.** A group key that staff minted with ``can_adjust_points`` may add
+**Writing.** A group key with ``can_adjust_points`` (switched on by staff or the group's own
+admins on the group's API page) may add
 or remove its own clan's points, one player per call. The data API's DB user is
 SELECT-only, so this module authorizes and resolves the player, then forwards
 to the website API's internal route (``web_api/routes/points.py``,
@@ -349,7 +350,8 @@ async def _forward(payload: dict):
 _NOT_ALLOWED = {
     "error": "forbidden",
     "detail": "This key cannot adjust points. That needs a group key with points "
-              "access, for its own group; ask DropTracker staff.",
+              "access, for its own group. A group admin can switch it on for the "
+              "key on the group's API access page on droptracker.io.",
 }
 
 

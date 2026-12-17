@@ -124,7 +124,8 @@ class ApiKey(Base):
     submit_preapproved = Column(Boolean, nullable=False, default=False, server_default="0")
     #: May this key add or remove the group's clan points through
     #: ``POST /v2/groups/{id}/points/adjustments`` (ticket #591)? Group keys
-    #: only, granted at mint like ``can_submit``, never by a PATCH.
+    #: only. Staff or the group's own admins may switch it on a live key
+    #: (``PATCH /groups/{id}/api-keys/{key}``); every change is audit-logged.
     can_adjust_points = Column(Boolean, nullable=False, default=False, server_default="0")
 
 

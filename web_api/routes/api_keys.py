@@ -289,6 +289,51 @@ async def mint_group_key(group_id: int):
     return jsonify(payload), 201
 
 
+@api_keys_bp.route("/groups/<int:group_id>/api-keys/<int:key_id>", methods=["PATCH"])
+async def update_group_key(group_id: int, key_id: int):
+    """A group admin switches points access on or off for one of the group's
+    own keys (ticket #591): ``{"can_adjust_points": true|false}``.
+
+    The key may then add and remove this group's clan points through
+    ``POST /v2/groups/{id}/points/adjustments``. That is no more than the
+    admin can already do on the website, so it is theirs to grant; every
+    change is audit-logged. Nothing else about a key is editable here.
+    """
+    user_id = current_user_id()
+    body = await request.get_json(silent=True) or {}
+    if not isinstance(body.get("can_adjust_points"), bool):
+        abort_problem(400, "Bad Request", "Send {\"can_adjust_points\": true or false}.")
+    wanted = body["can_adjust_points"]
+
+    def work():
+        from db.models import ApiKey
+
+        with db_session() as session:
+            assert_group_admin(session, user_id, group_id)
+            row = (session.query(ApiKey)
+                   .filter(ApiKey.id == key_id, ApiKey.group_id == group_id).first())
+            if row is None or (row.scope or "group") != "group":
+                return None
+            if row.revoked_at is not None:
+                return "revoked"
+            before = bool(row.can_adjust_points)
+            row.can_adjust_points = wanted
+            session.commit()
+            if before != wanted:
+                _audit(user_id, "api_key.points_update", f"api_keys.{row.id}",
+                       before=json.dumps({"can_adjust_points": before, "group_id": group_id}),
+                       after=json.dumps({"can_adjust_points": wanted, "group_id": group_id,
+                                         "by": "group_admin"}))
+            return _serialize(row)
+
+    result = await asyncio.to_thread(work)
+    if result is None:
+        abort_problem(404, "Not Found", "No such key.")
+    if result == "revoked":
+        abort_problem(409, "Conflict", "This key has been revoked.")
+    return jsonify(result)
+
+
 @api_keys_bp.route("/groups/<int:group_id>/api-keys/<int:key_id>", methods=["DELETE"])
 async def revoke_group_key(group_id: int, key_id: int):
     user_id = current_user_id()
@@ -518,13 +563,16 @@ async def admin_update_key(key_id: int):
                     return "preapproved_needs_submit"
                 row.submit_preapproved = wanted
             after_submit = (bool(row.can_submit), bool(row.submit_preapproved))
-            # Points writes (ticket #591), same rule: revoke only.
+            # Points writes (ticket #591). Unlike submit access this can be
+            # switched either way on a live key (owner's call 2026-12-17):
+            # it only touches the key's own group's points, and that group's
+            # admins can switch it themselves (PATCH /groups/{id}/api-keys/{key}).
             before_points = bool(row.can_adjust_points)
             if "can_adjust_points" in body:
-                if body["can_adjust_points"] is True and not row.can_adjust_points:
-                    return "points_grant_needs_mint"
-                if body["can_adjust_points"] is False:
-                    row.can_adjust_points = False
+                wanted = body["can_adjust_points"] is True
+                if wanted and (row.scope or "group") != "group":
+                    return "points_needs_group"
+                row.can_adjust_points = wanted
             session.commit()
             if bool(row.can_adjust_points) != before_points:
                 _audit(user_id, "api_key.points_update", f"api_keys.{row.id}",
@@ -550,10 +598,10 @@ async def admin_update_key(key_id: int):
     if result == "preapproved_needs_submit":
         abort_problem(400, "Bad Request",
                       "submit_preapproved only applies to a key with can_submit.")
-    if result == "points_grant_needs_mint":
+    if result == "points_needs_group":
         abort_problem(400, "Bad Request",
-                      "Points access is granted when a key is minted. "
-                      "Mint a new group key with can_adjust_points instead.")
+                      "Only a group key can adjust points: they are one group's "
+                      "clan points.")
     return jsonify(result)
 
 
