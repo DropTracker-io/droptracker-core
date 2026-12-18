@@ -209,10 +209,11 @@ async def _authorized(ctx, group_id=None) -> bool:
 # ── Registry access ──────────────────────────────────────────────────────────
 
 def _fields():
-    from web_api.config_registry import GROUP_CONFIG_FIELDS
+    from web_api.config_registry import GROUP_CONFIG_FIELDS, WEB_ONLY_CATEGORIES
 
     return [f for f in GROUP_CONFIG_FIELDS
-            if f["key"] not in HIDDEN_KEYS and not f.get("managed") and f.get("type") != "password"]
+            if f["key"] not in HIDDEN_KEYS and not f.get("managed") and f.get("type") != "password"
+            and f.get("category") not in WEB_ONLY_CATEGORIES]
 
 
 def _categories():

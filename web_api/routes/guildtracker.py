@@ -10,7 +10,7 @@ and the website shows nothing. Never opens a Discord connection and never
 calls GuildTracker: everything here reads what the worker in
 ``droptracker-player-updates`` stored, and writes requests it acts on.
 
-Voice time rules are ordinary group config keys (category ``voice_points``),
+Voice time rules are ordinary group config keys (category ``guildtracker``),
 saved through ``PATCH /groups/{id}/config``.
 
 Wording rule (private integration): nothing returned for display says API,

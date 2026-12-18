@@ -50,7 +50,7 @@ CONFIG_CATEGORIES: List[Dict[str, str]] = [
     {"key": "clan_log", "label": "Clan Log"},
     {"key": "bank", "label": "Clan bank"},
     {"key": "points_board", "label": "Points board"},
-    {"key": "voice_points", "label": "Voice time points"},
+    {"key": "guildtracker", "label": "GuildTracker"},
     {"key": "clan_chat", "label": "Clan chat"},
     {"key": "voice", "label": "Voice channel counters"},
     {"key": "hardcore", "label": "Hardcore Worlds"},
@@ -1509,18 +1509,18 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "managed": True,
     },
 
-    # --- Voice time points (dev-tracker #47 t506) ---
+    # --- GuildTracker: voice time points (dev-tracker #47 t506) ---
     # Clan points for time in the clan's Discord voice channels, as recorded by
     # GuildTracker (services/voice_points.py). Only does anything for a clan
     # whose points system is on and whose server has connected GuildTracker
     # with voice time allowed, behind the guildtracker_link flag. Rule changes
     # apply from when they are saved; the past is never recomputed. AFK
-    # channel time never counts and is deliberately not a setting. Edited in
-    # the GuildTracker card on the points settings, not the general editor.
+    # channel time never counts and is deliberately not a setting. The web
+    # settings page shows this section only while the clan has the link.
     {
         "key": "voice_points_enabled",
         "label": "Award points for voice time",
-        "category": "voice_points",
+        "category": "guildtracker",
         "type": "boolean",
         "help": "Give clan points for time members spend in your Discord voice channels. Time in the AFK channel never counts.",
         "default": False,
@@ -1528,7 +1528,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     {
         "key": "voice_points_per_hour",
         "label": "Points per hour",
-        "category": "voice_points",
+        "category": "guildtracker",
         "type": "int",
         "help": "Whole points for each hour of counted voice time. Shorter visits add up: three 20 minute visits make an hour.",
         "default": 1,
@@ -1538,7 +1538,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     {
         "key": "voice_points_daily_cap",
         "label": "Daily limit per member",
-        "category": "voice_points",
+        "category": "guildtracker",
         "type": "int",
         "help": "The most voice time points one member can earn in a day (UTC). 0 means no limit.",
         "default": 0,
@@ -1548,7 +1548,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     {
         "key": "voice_count_alone",
         "label": "Count time alone",
-        "category": "voice_points",
+        "category": "guildtracker",
         "type": "boolean",
         "help": "Count time a member spends in a voice channel with nobody else there. Bots don't count as company.",
         "default": False,
@@ -1556,7 +1556,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     {
         "key": "voice_count_deafened",
         "label": "Count deafened time",
-        "category": "voice_points",
+        "category": "guildtracker",
         "type": "boolean",
         "help": "Count time a member spends deafened.",
         "default": True,
@@ -1564,7 +1564,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     {
         "key": "voice_excluded_channels",
         "label": "Channels that don't count",
-        "category": "voice_points",
+        "category": "guildtracker",
         "type": "csv",
         "help": "Voice channels where time never earns points. Paste channel IDs, separated by commas.",
         "default": "",
@@ -1763,6 +1763,12 @@ _BY_KEY = {f["key"]: f for f in GROUP_CONFIG_FIELDS}
 #: its own), and the board silently stopped updating. To start a board over,
 #: POST /groups/{id}/boards/{board}/repost (web_api/routes/config.py).
 MANAGED_KEYS = frozenset(f["key"] for f in GROUP_CONFIG_FIELDS if f.get("managed"))
+
+#: Categories only the website edits, and only for clans the feature has been
+#: rolled out to (the site hides the section otherwise). The Discord setup
+#: panel and the in-game plugin settings leave them out entirely.
+WEB_ONLY_CATEGORIES = frozenset({"guildtracker"})
+WEB_ONLY_KEYS = frozenset(f["key"] for f in GROUP_CONFIG_FIELDS if f.get("category") in WEB_ONLY_CATEGORIES)
 
 # Sensitive keys never returned to non-admins (the endpoint is admin-gated, but
 # guard explicitly per §11 / Task 05).

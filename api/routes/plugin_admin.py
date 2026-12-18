@@ -318,6 +318,7 @@ def _settings_payload(s, user_id: int, group, errors=None) -> dict:
         HARDCORE_PREFIX,
         SEASONAL_PREFIX,
         SENSITIVE_KEYS,
+        WEB_ONLY_CATEGORIES,
         all_config_keys,
         get_config_field,
     )
@@ -330,7 +331,7 @@ def _settings_payload(s, user_id: int, group, errors=None) -> dict:
     for key in all_config_keys():
         field = get_config_field(key)
         # Bot-managed message ids are nobody's to edit, so they aren't shown.
-        if field is None or field["key"] in MANAGED_KEYS:
+        if field is None or field["key"] in MANAGED_KEYS or field.get("category") in WEB_ONLY_CATEGORIES:
             continue
         seasonal = key.startswith(SEASONAL_PREFIX) and key != field["key"]
         # Hardcore mirrors join the two switches on the Hardcore Worlds page
@@ -365,7 +366,8 @@ def _settings_payload(s, user_id: int, group, errors=None) -> dict:
             "locked": locked_reason is not None,
             "locked_reason": locked_reason,
         })
-    categories = [{"key": c["key"], "label": c["label"], "help": None} for c in CONFIG_CATEGORIES]
+    categories = [{"key": c["key"], "label": c["label"], "help": None} for c in CONFIG_CATEGORIES
+                  if c["key"] not in WEB_ONLY_CATEGORIES]
     categories.append({"key": "seasonal", "label": "Seasonal worlds",
                        "help": "The same settings for Leagues and Deadman worlds."})
     return {
@@ -391,6 +393,7 @@ def _validate(s, user_id: int, group_id: int, changes: dict) -> dict:
         SENSITIVE_KEYS,
         coerce_to_storage,
         get_config_field,
+        WEB_ONLY_CATEGORIES,
     )
 
     errors = {}
@@ -403,7 +406,8 @@ def _validate(s, user_id: int, group_id: int, changes: dict) -> dict:
         if field["key"] in MANAGED_KEYS:
             errors[key] = MANAGED
             continue
-        if key in SENSITIVE_KEYS or _AS_TYPE.get(field.get("type"), field.get("type")) not in EDITABLE_TYPES:
+        if (key in SENSITIVE_KEYS or field.get("category") in WEB_ONLY_CATEGORIES
+                or _AS_TYPE.get(field.get("type"), field.get("type")) not in EDITABLE_TYPES):
             errors[key] = ON_WEBSITE
             continue
         if field["key"] in HALL_OF_FAME_CONFIG_KEYS:

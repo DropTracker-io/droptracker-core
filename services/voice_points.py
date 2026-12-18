@@ -9,7 +9,7 @@ handles it independently, with its own rules and its own ledger: one piece
 can pay into two clans.
 
 **What counts** (the clan's rules, config keys in web_api/config_registry.py,
-category ``voice_points``):
+category ``guildtracker``):
 
 * AFK channel pieces count 0 (always; not a setting);
 * channels in ``voice_excluded_channels`` count 0;
