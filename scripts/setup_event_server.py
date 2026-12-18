@@ -21,6 +21,7 @@ Messages are separate steps, because the owner reposts the text ones by hand:
     --post welcome-text   the welcome + rules text in a code block, in #welcome
     --post help-text      the #help note in a code block
     --post role-button    the "Get my clan role" embed + buttons, in #welcome
+    --post register-button  the "Register my group" embed + button, in #register-my-group
 
     python -m scripts.setup_event_server                 # dry run
     python -m scripts.setup_event_server --apply
@@ -55,6 +56,7 @@ EMBED, ATTACH, HISTORY = 1 << 14, 1 << 15, 1 << 16
 MANAGE_CHANNELS, MANAGE_MESSAGES, MANAGE_ROLES = 1 << 4, 1 << 13, 1 << 28
 CREATE_PUBLIC, CREATE_PRIVATE, SEND_THREADS = 1 << 35, 1 << 36, 1 << 38
 CONNECT, SPEAK, ADMIN = 1 << 20, 1 << 21, 1 << 3
+MANAGE_THREADS = 1 << 34
 
 POSTING = VIEW | SEND | EMBED | ATTACH | HISTORY
 READ_ONLY_DENY = SEND | CREATE_PUBLIC | CREATE_PRIVATE | SEND_THREADS
@@ -62,10 +64,13 @@ BOT_ALLOW = POSTING | MANAGE_MESSAGES
 
 # (category, [(channel, kind_key, read_only, topic)]); kind_key is the
 # services/event_servers.CHANNEL_KEYS slot the channel fills (or None).
+# read_only "threads": nobody posts in the channel itself, but people can talk
+# in the private threads the bot opens there (registration requests).
 LAYOUT = [
     ("Info", "public", [
         ("welcome", "welcome", True, "Start here: rules and your clan role"),
         ("news", "news", True, "News from the DropTracker team"),
+        ("register-my-group", "register", "threads", "Clan leaders: ask for your clan to join the event"),
     ]),
     ("Event", "public", [
         ("announcements", "announcements", True, "Event updates from the bot"),
@@ -122,6 +127,16 @@ ROLE_EMBED = {
 }
 
 
+REGISTER_EMBED = {
+    "title": "Register your clan",
+    "description": ("Clan owners and admins: press the button to ask for your clan to join the event. "
+                    "You'll get a private thread with the event staff, where we can talk it through "
+                    "and get you approved.\n\nYour clan needs to be on DropTracker and your Discord "
+                    "linked at droptracker.io first."),
+    "color": 0xD4A63A,
+}
+
+
 def _code_block(text: str) -> str:
     return f"```\n{text}\n```"
 
@@ -147,9 +162,12 @@ def _overwrites(scope, read_only, everyone, staff_id, bot_role_id, bot_perms) ->
 
     if scope in ("hidden", "staff"):
         add(everyone, 0, deny=VIEW)
+    elif read_only == "threads":
+        add(everyone, 0, allow=SEND_THREADS, deny=SEND | CREATE_PUBLIC | CREATE_PRIVATE)
+        add(staff_id, 0, allow=POSTING | SEND_THREADS | MANAGE_THREADS)
     elif read_only:
         add(everyone, 0, deny=READ_ONLY_DENY)
-    if scope == "staff" or (scope == "public" and read_only):
+    if scope == "staff" or (scope == "public" and read_only is True):
         add(staff_id, 0, allow=POSTING)
     if bot_role_id:
         extra = MANAGE_CHANNELS | MANAGE_ROLES if scope == "hidden" else 0
@@ -234,7 +252,7 @@ async def run(apply: bool, posts: list) -> int:
 
         print("  slots: " + json.dumps(slots))
         if apply:
-            _register(slots)
+            _register(slots, staff_id if staff else None)
             try:
                 from services.channel_cache import request_channel_refresh
                 from utils.redis import redis_client
@@ -244,8 +262,10 @@ async def run(apply: bool, posts: list) -> int:
                 print(f"note: channel cache refresh not queued: {exc}")
 
         for post in posts:
-            target = {"welcome-text": "welcome", "help-text": "help", "role-button": "welcome"}[post]
-            channel_id = slots.get(target) or next(
+            target = {"welcome-text": "welcome", "help-text": "help", "role-button": "welcome",
+                      "register-button": "register-my-group"}[post]
+            slot = {"register-my-group": "register"}.get(target, target)
+            channel_id = slots.get(slot) or next(
                 (str(c["id"]) for c in await http.get_guild_channels(GUILD_ID) if c["name"] == target), None)
             print(f"  post {post} in #{target}")
             if not apply or channel_id is None:
@@ -254,6 +274,12 @@ async def run(apply: bool, posts: list) -> int:
                 payload = {"embeds": [ROLE_EMBED], "components": [{"type": 1, "components": [
                     {"type": 2, "style": 1, "label": "Get my clan role", "custom_id": "evsrv:role"},
                     {"type": 2, "style": 5, "label": "droptracker.io", "url": "https://www.droptracker.io"},
+                ]}]}
+            elif post == "register-button":
+                payload = {"embeds": [REGISTER_EMBED], "components": [{"type": 1, "components": [
+                    {"type": 2, "style": 1, "label": "Register my group", "custom_id": "evreg:start"},
+                    {"type": 2, "style": 5, "label": "Set up a clan",
+                     "url": "https://www.droptracker.io/groups/new"},
                 ]}]}
             else:
                 payload = {"content": _code_block(WELCOME_TEXT if post == "welcome-text" else HELP_TEXT),
@@ -264,7 +290,7 @@ async def run(apply: bool, posts: list) -> int:
         await http.close()
 
 
-def _register(slots: dict) -> None:
+def _register(slots: dict, staff_role_id: str | None) -> None:
     from db.models.base import Session
     from db.models.event_server import EventServer
 
@@ -275,6 +301,8 @@ def _register(slots: dict) -> None:
             row = EventServer(guild_id=GUILD_ID, name=SERVER_NAME, team_voice=False)
             s.add(row)
         row.channels = json.dumps(slots)
+        if staff_role_id:
+            row.staff_role_id = staff_role_id
         s.commit()
         print(f"  registered {SERVER_NAME} as an event server")
     finally:
@@ -284,7 +312,7 @@ def _register(slots: dict) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true")
-    ap.add_argument("--post", action="append", default=[], choices=["welcome-text", "help-text", "role-button"])
+    ap.add_argument("--post", action="append", default=[], choices=["welcome-text", "help-text", "role-button", "register-button"])
     args = ap.parse_args()
     return asyncio.run(run(args.apply, args.post))
 

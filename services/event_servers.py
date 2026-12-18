@@ -25,7 +25,7 @@ import json
 # The channels a server keeps. The first four map onto the event channel kinds
 # (EVENT_CHANNEL_KINDS); the rest are the server's own.
 EVENT_KIND_KEYS = ("announcements", "completions", "leaderboard", "admin")
-CHANNEL_KEYS = EVENT_KIND_KEYS + ("team_category", "news", "welcome")
+CHANNEL_KEYS = EVENT_KIND_KEYS + ("team_category", "news", "welcome", "register")
 
 ROLE_BUTTON_ID = "evsrv:role"
 

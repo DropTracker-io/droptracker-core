@@ -1318,6 +1318,9 @@ def _event_server_payload(row) -> dict:
         "team_voice": bool(row.team_voice),
         "channels": {k: channels.get(k) for k in CHANNEL_KEYS},
         "channel_names": {k: names.get(v) for k, v in channels.items()},
+        "staff_role_id": str(row.staff_role_id) if row.staff_role_id else None,
+        "staff_role_name": next((r.get("name") for r in (_guild_roles(str(row.guild_id)) or [])
+                                 if row.staff_role_id and str(r.get("id")) == str(row.staff_role_id)), None),
         "updated_at": row.updated_at.isoformat() + "Z" if row.updated_at else None,
     }
 
@@ -1351,7 +1354,9 @@ async def list_event_servers():
 
 @event_discord_bp.put("/admin/event-servers/<guild_id>")
 async def put_event_server(guild_id: str):
-    """Register or update one event server: ``{name, channels, team_voice}``."""
+    """Register or update one event server: ``{name, channels, team_voice,
+    staff_role_id}``. ``staff_role_id`` (web185a) is optional; leaving it out
+    keeps the stored role."""
     from services.event_servers import clean_channels
 
     user_id = current_user_id()
@@ -1366,6 +1371,10 @@ async def put_event_server(guild_id: str):
     team_voice = body.get("team_voice", False)
     if not isinstance(team_voice, bool):
         abort_problem(422, "Invalid team_voice", "'team_voice' must be a boolean.")
+    has_staff_role = "staff_role_id" in body
+    staff_role_id = str(body.get("staff_role_id") or "").strip() or None
+    if staff_role_id is not None:
+        staff_role_id = _clean_snowflake(staff_role_id, "staff_role_id")
 
     def _apply():
         from db.models.event_server import EventServer
@@ -1378,6 +1387,8 @@ async def put_event_server(guild_id: str):
                 row = EventServer(guild_id=guild_id)
                 s.add(row)
             row.name, row.channels, row.team_voice, row.updated_by = name, json.dumps(channels), team_voice, user_id
+            if has_staff_role:
+                row.staff_role_id = staff_role_id
             s.flush()
             after = _event_server_payload(row)
             s.add(AuditLog(actor_user_id=user_id, action="event_server.update", target=f"event_servers.{guild_id}",

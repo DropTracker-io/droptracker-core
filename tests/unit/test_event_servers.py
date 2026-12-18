@@ -107,3 +107,107 @@ def test_replies():
     assert "<@&42>" not in failed and "staff" in failed
     for text in (ok, wait, failed):
         assert "—" not in text  # no em dashes in user-facing copy
+
+
+# --------------------------------------------------------------------------- #
+# Registration requests (web185a)
+# --------------------------------------------------------------------------- #
+er = _real("event_registration")
+
+
+def test_register_channel_is_a_server_slot():
+    assert "register" in es.CHANNEL_KEYS
+    assert es.parse_channels({"register": ANN}) == {"register": ANN}
+
+
+def test_parse_decision_round_trip():
+    card = er.request_card(group="Iron Clan", group_id=77, event="Invitational", event_id=12,
+                           requester_id="528746710042804247")
+    ids = [c["custom_id"] for c in card["components"][0]["components"]]
+    assert er.parse_decision(ids[0]) == (True, 12, 77, "528746710042804247")
+    assert er.parse_decision(ids[1]) == (False, 12, 77, "528746710042804247")
+    assert er.parse_decision("evreg:ok:12:x:1") is None
+    assert er.parse_decision("evsrv:role") is None
+    assert all(len(i) <= 100 for i in ids)
+
+
+def test_card_outcome_drops_buttons():
+    card = er.request_card(group="Iron Clan", group_id=77, event="Invitational", event_id=12,
+                           requester_id="1", outcome="Approved by <@2>.")
+    assert card["components"] == []
+    assert card["embeds"][0]["fields"][0]["value"] == "Approved by <@2>."
+
+
+def test_thread_name_is_bounded():
+    assert er.thread_name("x" * 200).startswith("register-")
+    assert len(er.thread_name("x" * 200)) <= 90
+
+
+class _FakeQuery:
+    def __init__(self, result):
+        self.result = result
+
+    def filter(self, *a, **k):
+        return self
+
+    def first(self):
+        return self.result
+
+
+class _FakeSession:
+    def __init__(self, team=None):
+        self.added, self.team, self.committed = [], team, False
+
+    def query(self, *a):
+        return _FakeQuery(self.team)
+
+    def add(self, obj):
+        self.added.append(obj)
+
+    def flush(self):
+        pass
+
+    def commit(self):
+        self.committed = True
+
+
+@pytest.fixture
+def _syncs(monkeypatch):
+    calls = []
+    monkeypatch.setitem(sys.modules, "services.event_scheduled_events",
+                        SimpleNamespace(sync_event_guilds=lambda s, ev: calls.append("guilds")))
+    monkeypatch.setitem(sys.modules, "services.event_team_discord",
+                        SimpleNamespace(sync_event_team_discord=lambda s, ev: calls.append("teams")))
+    monkeypatch.setattr(er, "group_name", lambda s, gid: "Iron Clan")
+    return calls
+
+
+def test_approve_new_clan_gets_row_and_team(monkeypatch, _syncs):
+    from db import AuditLog, EventGroup, EventTeam
+
+    monkeypatch.setattr(er, "participation", lambda s, e, g: None)
+    s = _FakeSession()
+    assert er.approve(s, SimpleNamespace(id=12), 77, 5) == "approved"
+    rows = {type(o): o for o in s.added}
+    assert rows[EventGroup].status == "accepted" and rows[EventGroup].group_id == 77
+    assert rows[EventTeam].name == "Iron Clan" and rows[EventTeam].group_id == 77
+    assert rows[AuditLog].after == "accepted"
+    assert _syncs == ["teams", "guilds"] and s.committed
+
+
+def test_approve_accepts_a_pending_invite(monkeypatch, _syncs):
+    from db import EventGroup
+
+    row = SimpleNamespace(status="invited", responded_at=None)
+    monkeypatch.setattr(er, "participation", lambda s, e, g: row)
+    s = _FakeSession(team=(3,))
+    assert er.approve(s, SimpleNamespace(id=12), 77, None) == "approved"
+    assert row.status == "accepted" and row.responded_at is not None
+    assert not any(isinstance(o, EventGroup) for o in s.added)
+
+
+def test_approve_twice_is_a_no_op(monkeypatch, _syncs):
+    monkeypatch.setattr(er, "participation", lambda s, e, g: SimpleNamespace(status="accepted"))
+    s = _FakeSession()
+    assert er.approve(s, SimpleNamespace(id=12), 77, 5) == "already"
+    assert s.added == [] and _syncs == [] and not s.committed

@@ -23,6 +23,8 @@ class EventServer(Base):
     channels = Column(Text, nullable=True)
     # Team voice channels alongside the text ones.
     team_voice = Column(Boolean, nullable=False, default=False)
+    # Members with this role approve clans' requests to join (web185a).
+    staff_role_id = Column(String(32), nullable=True)
     created_at = Column(DateTime, nullable=False, default=func.now())
     updated_at = Column(DateTime, nullable=False, default=func.now(), onupdate=func.now())
     updated_by = Column(Integer, ForeignKey("users.user_id", ondelete="SET NULL"), nullable=True)
