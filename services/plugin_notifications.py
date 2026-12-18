@@ -490,6 +490,11 @@ def resolve_item_icon_id(session, item_name):
     if not item_name:
         return None
     try:
+        from utils.event_item_names import ids_for_event_name
+
+        listed = ids_for_event_name(item_name)
+        if listed:
+            return listed[0]
         from sqlalchemy import func
 
         from db.models import ItemList

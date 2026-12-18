@@ -1685,3 +1685,54 @@ def test_partial_item_points_rejects_garbage(bad):
             "config": {"kind": "all_of", "items": HILTS, "partial_item_points": bad},
         })
     assert exc.value.status == 422
+
+
+# ── Doom of Mokhaiotl levels ─────────────────────────────────────────────────
+# Loot and the kill count are recorded on the boss; the per-level rows only
+# hold delve PBs. The kill count is level-8-and-deeper clears.
+
+DOOM_NPCS = {"Doom of Mokhaiotl", "Doom of Mokhaiotl (Level: 3)",
+             "Doom of Mokhaiotl (Level: 8)", "Doom of Mokhaiotl (Level: 8+)"}
+_DOOM_BY_NORM = {n.lower(): n for n in DOOM_NPCS}
+
+
+@pytest.fixture
+def _stub_doom_npcs(monkeypatch):
+    monkeypatch.setattr(
+        etv, "_canonical_npc",
+        lambda s, name: _DOOM_BY_NORM.get((name or "").strip().lower()),
+    )
+
+
+@pytest.mark.parametrize("level", ["Doom of Mokhaiotl (Level: 8)",
+                                   "Doom of Mokhaiotl (Level: 8+)",
+                                   "doom of mokhaiotl (level:8+)"])
+def test_doom_kc_on_level_8_or_deeper_counts_the_boss(_stub_doom_npcs, level):
+    out = _validate({"type": "kc_target", "target": level, "target_value": 5})
+    assert out["target"] == "Doom of Mokhaiotl"
+
+
+def test_doom_kc_on_a_shallow_level_is_refused(_stub_doom_npcs):
+    with pytest.raises(ProblemException) as exc:
+        _validate({"type": "kc_target", "target": "Doom of Mokhaiotl (Level: 3)",
+                   "target_value": 5})
+    assert (exc.value.status, exc.value.title) == (422, "Not a kill count")
+    assert "level 8" in exc.value.detail
+
+
+def test_doom_kc_path_on_a_shallow_level_is_refused(_stub_doom_npcs):
+    with pytest.raises(ProblemException):
+        etv._validated_metric_path(None, {"metric": "kc", "need": 5,
+                                          "npcs": ["Doom of Mokhaiotl (Level: 3)"]}, 0)
+
+
+def test_doom_level_loot_restriction_points_at_the_boss(_stub_doom_npcs):
+    out = _validate({"type": "loot_value", "target_value": 1_000_000,
+                     "config": {"source_npcs": ["Doom of Mokhaiotl (Level: 3)"]}})
+    assert _cfg(out) == {"source_npcs": ["Doom of Mokhaiotl"]}
+
+
+def test_doom_level_pb_tasks_keep_their_level(_stub_doom_npcs):
+    out = _validate({"type": "pb_target", "target": "Doom of Mokhaiotl (Level: 3)",
+                     "target_value": 60})
+    assert out["target"] == "Doom of Mokhaiotl (Level: 3)"

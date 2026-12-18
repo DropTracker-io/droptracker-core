@@ -684,6 +684,9 @@ def _resolve_icon_ids(s, item_names: set, npc_names: set) -> tuple[dict, dict]:
             .all()
         ):
             item_ids[" ".join(name.strip().lower().split())] = item_id
+        from utils.event_item_names import icon_ids as _event_icon_ids
+
+        item_ids.update(_event_icon_ids(item_names))
     npc_ids: dict[str, int] = {}
     if npc_names:
         for npc_id, name in (
@@ -2183,6 +2186,9 @@ def _resolve_item_ids(s, names) -> dict[str, int]:
         .all()
     ):
         out[norm_item_name(name)] = int(item_id)
+    from utils.event_item_names import icon_ids as _event_icon_ids
+
+    out.update(_event_icon_ids(names))
     return out
 
 
@@ -6920,10 +6926,20 @@ async def search_items():
                 )
                 return len(seen) >= RECEIVABLE_MIN_ROWS
 
+            # Items sharing an in-game name with a different item (the Moon
+            # key's halves) are offered under their own event name, and the
+            # shared name then stands for the other item only.
+            from utils.event_item_names import EVENT_ITEM_NAMES, split_search_candidates
+
+            catalog_names = dict(
+                s.query(ItemList.item_id, ItemList.item_name)
+                .filter(ItemList.item_id.in_(list(EVENT_ITEM_NAMES))).all())
             return _rank_item_matches(
                 q,
-                [(name, min_id, [int(x) for x in str(ids_csv or min_id).split(",")])
-                 for name, min_id, ids_csv in candidates],
+                split_search_candidates(
+                    [(name, min_id, [int(x) for x in str(ids_csv or min_id).split(",")])
+                     for name, min_id, ids_csv in candidates],
+                    q, catalog_names),
                 receivable,
             )
 
@@ -7150,18 +7166,22 @@ async def search_npcs():
         # ``wom_metric``: the NPC's WOM hiscores boss slug (None = plugin-only
         # tracking) — the botw picker badges non-rankable bosses with it.
         from utils.wiseoldman import wom_boss_metric
+        from web_api.routes.npc_source_aliases import npc_hint
 
         entries = alias_search_entries(q)
-        entries.extend(
-            {
+        for i, n in rows:
+            entry = {
                 "id": i,
                 "name": n,
                 "icon_url": f"{IMG_BASE}/npcdb/{i}.png",
                 "tracked": n in tracked_names,
                 "wom_metric": wom_boss_metric(n),
             }
-            for i, n in rows
-        )
+            # What this NPC counts for, where that isn't obvious (Doom).
+            hint = npc_hint(n)
+            if hint:
+                entry["hint"] = hint
+            entries.append(entry)
         return entries[:15]
 
     return jsonify(await asyncio.to_thread(_search))

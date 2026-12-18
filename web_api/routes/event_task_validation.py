@@ -211,6 +211,13 @@ PROGRESS_NOTIFY_MODES = ("off", "milestones", "all")
 
 
 def _canonical_item(s, name: str) -> str | None:
+    # An event-only name for an item whose in-game name is shared with a
+    # different item (utils/event_item_names.py) is not in the catalog.
+    from utils.event_item_names import canonical_event_name
+
+    listed = canonical_event_name(name)
+    if listed:
+        return listed
     row = (
         s.query(ItemList.item_name)
         .filter(ItemList.item_name == (name or "").strip())
@@ -221,6 +228,11 @@ def _canonical_item(s, name: str) -> str | None:
 
 def _canonical_item_with_id(s, name: str) -> tuple[str | None, int | None]:
     """Canonical item name + game id (for config icon refs), or (None, None)."""
+    from utils.event_item_names import canonical_event_name, ids_for_event_name
+
+    listed = canonical_event_name(name)
+    if listed:
+        return listed, ids_for_event_name(listed)[0]
     row = (
         s.query(ItemList.item_name, ItemList.item_id)
         .filter(ItemList.item_name == (name or "").strip())
@@ -248,6 +260,23 @@ def _canonical_npc(s, name: str) -> str | None:
         .first()
     )
     return row[0] if row else None
+
+
+def _reject_shallow_doom_kc(names, prefix: str = "") -> None:
+    """422 for a kill count asked of a Doom delve level shallower than 8.
+
+    Doom's kill count is deep delves completed (level 8 and each deeper level
+    cleared), and levels 8 and 8+ fold onto the boss in ``expand_source_names``.
+    Levels 1 to 7 never add to it, so a kill count on one could never move."""
+    from web_api.routes.npc_source_aliases import DOOM_FIRST_KC_LEVEL, doom_level
+
+    if any((doom_level(n) or DOOM_FIRST_KC_LEVEL) < DOOM_FIRST_KC_LEVEL for n in names or ()):
+        abort_problem(
+            422, "Not a kill count",
+            prefix + "Doom of Mokhaiotl's kill count only goes up for delve level 8 and "
+            "deeper, one per level cleared, so levels 1 to 7 can't be counted as kills. "
+            "Pick Doom of Mokhaiotl to count those, or use a personal best task for a "
+            "single level.")
 
 
 def _validated_source_npcs(s, raw) -> list[str]:
@@ -748,6 +777,7 @@ def _validated_metric_path(s, path: dict, pi: int) -> dict:
             abort_problem(422, "Invalid config",
                           f"Path {pi}: at most {MAX_KC_NPCS} NPCs per kill-count path.")
         need = _require_target_value(path.get("need"), what=f"Path {pi} kill count")
+        _reject_shallow_doom_kc(npcs_raw, prefix=f"Path {pi}: ")
     elif metric == "loot_value":
         if npcs_raw is not None and len(npcs_raw) > MAX_SOURCE_NPCS:
             abort_problem(422, "Invalid config",
@@ -1930,6 +1960,8 @@ def validate_task_payload(s, body: dict) -> dict:
                 abort_problem(422, "Invalid config",
                               f"At most {MAX_KC_NPCS} NPCs per kill-count task.")
         names = [str(n) for n in npcs_raw] if npcs_raw is not None else [target]
+        if ttype == "kc_target":
+            _reject_shallow_doom_kc(names)
         canonical_npcs, unknown = [], []
         for name in names:
             # kc_target lists support "a kill of ANY counts", so a source alias

@@ -6381,6 +6381,11 @@ def handle_envelope(session, redis_conn, state: MatcherState, envelope: dict,
         player_id = int(envelope.get("player_id"))
     except (TypeError, ValueError):
         return results
+    # Items that share an in-game name with a different item (the Moon key's
+    # halves) are matched, stored and announced under their event name.
+    from utils.event_item_names import rename_envelope_item
+
+    rename_envelope_item(envelope)
     memberships = state.participants.get(player_id) or []
     ended_memberships = state.ended_participants.get(player_id) or []
     if not memberships and not ended_memberships:
