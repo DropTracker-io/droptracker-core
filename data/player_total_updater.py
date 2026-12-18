@@ -794,6 +794,32 @@ async def github_update_loop():
         # ONLY publisher; heartbeat's competing 15-minute task was removed).
         await sleep_with_watchdog_heartbeats(600)
 
+async def guildtracker_loop():
+    """GuildTracker link (dev-tracker #47): connected clans, the event log
+    (voice points, name problems) and Discord name pushes. Idles without a
+    key; see services/guildtracker_worker.py."""
+    from services import guildtracker_worker as gtw
+
+    state = gtw.WorkerState()
+    last_report = 0.0
+    while not shutdown_event.is_set():
+        busy = False
+        try:
+            out = await asyncio.to_thread(gtw.run_pass_with_new_session, state)
+            if out is not None:
+                deadman.beat("guildtracker_events")
+                busy = bool(out.get("has_more"))
+                ev = out.get("events") or {}
+                if time.time() - last_report >= 600 and (ev.get("events") or out.get("dirty")):
+                    print(f"guildtracker: events={ev.get('events')} errors={ev.get('errors')} "
+                          f"voice={ev.get('voice')} dirty={out.get('dirty')} full={out.get('full')}")
+                    last_report = time.time()
+        except Exception as e:
+            deadman.beat("guildtracker_events", error=e)
+            print(f"Error in guildtracker loop: {type(e).__name__}: {e}")
+        await sleep_with_watchdog_heartbeats(1 if busy else 30)
+
+
 async def _report_loop_crash(name, exc, crashes):
     """A supervised loop raised: say so in the automation channel."""
     from services.automation_updates import report_run
@@ -821,6 +847,7 @@ async def setup_background_tasks():
     app.hiscores_poller_task = _start("hiscores_poller_loop", hiscores_poller_loop)
     app.plugin_release_task = _start("plugin_release_loop", plugin_release_loop)
     app.stat_derivations_task = _start("stat_derivations_loop", stat_derivations_loop)
+    app.guildtracker_task = _start("guildtracker_loop", guildtracker_loop)
     app_logger.log(log_type="access", data=f"Started background tasks", app_name="player_updates", description="setup_background_tasks")
 
 async def get_all_groups(session_to_use = None):

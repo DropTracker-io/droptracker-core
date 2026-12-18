@@ -89,6 +89,11 @@ PIPELINES: dict[str, Pipeline] = {p.name: p for p in [
     Pipeline("stat_derivations", "Stat derivations (gains, records)", 15, _UPDATES),
     # Runs at most every 30 min (its Redis gate) and re-checks every 10.
     Pipeline("github_pages", "GitHub Pages publisher", 1800, _UPDATES, stale_after=2 * 3600),
+    # GuildTracker link (dev-tracker #47): event reader every ~30 s, and the
+    # nightly name reconcile (after 04:00 UTC). Silent until a key is set.
+    Pipeline("guildtracker_events", "GuildTracker event reader", 30, _UPDATES),
+    Pipeline("guildtracker_names_reconcile", "GuildTracker nightly name reconcile", 86400, _UPDATES,
+             stale_after=30 * 3600),
     # Other units.
     Pipeline("lootboard_generator", "Lootboard image generator", 60, "droptracker-lootboards"),
     # Scheduled activations and ends (the 2026-08-17 auto-activate outage).
