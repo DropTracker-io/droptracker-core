@@ -72,6 +72,7 @@ _LONG_VALUE_BASE_KEYS = {
     "pb_message_variants",
     "notify_pet_duplicate_pets",
     "pb_notify_bosses",
+    "voice_excluded_channels",
 }
 
 
