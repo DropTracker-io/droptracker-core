@@ -244,6 +244,10 @@ async def group_lootboard(group_id: int):
             style = s.query(LootboardStyle).filter(LootboardStyle.id == style_id).first()
             if not style:
                 style = s.query(LootboardStyle).filter(LootboardStyle.id == 1).first()
+            # Same holiday swap as the PNG generator (utils/seasonal_boards).
+            from utils.seasonal_boards import seasonal_style
+
+            style = seasonal_style(s, config) or style
             background_url = _theme_url(style.local_url if style else None)
 
             hidden = {
