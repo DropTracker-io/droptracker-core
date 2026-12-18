@@ -18,7 +18,7 @@ from data.submissions import try_create_player
 import asyncio
 from interactions import AutocompleteContext, SlashContext, Embed, OptionType, Extension, SlashCommandChoice, slash_command, slash_option
 from db.models import Session, User, Group, Guild, Player, UserConfiguration, session
-from db.player_claims import claim_player, unclaim_player
+from db.player_claims import claim_player, unclaim_player, _main_account_changed
 from services.components import build_help_components
 from services.points import award_points_to_player
 from utils.format import format_time_since_update, get_command_id, pick_player_by_rsn
@@ -390,6 +390,7 @@ class UserCommands(Extension):
         if account == "all":
             user.hidden = not user.hidden
             session.commit()
+            _main_account_changed(user.user_id)
             if user.hidden:
                 embed = Embed(title=tr("Success!", loc),
                               description=tr("All of your accounts will **no longer** be visible in our global listings.\nYou can also manage this from the website account settings page.", loc))
@@ -408,6 +409,7 @@ class UserCommands(Extension):
                 return await ctx.send(tr("You don't have any accounts by that name.", loc), ephemeral=True)
             player.hidden = not player.hidden
             session.commit()
+            _main_account_changed(user.user_id)
             if player.hidden:
                 embed = Embed(title=tr("Success!", loc),
                               description=tr("Your account, `{player}` will **no longer** be visible in our global listings.\nYou can also change this from your website account page.", loc,
@@ -449,7 +451,12 @@ class UserCommands(Extension):
             
     @slash_command(name="accounts",
                    description=ldesc("View your currently claimed RuneScape character names, if you have any"))
-    async def user_accounts_cmd(self, ctx: SlashContext):
+    @slash_option(name="main",
+                  description=ldesc("Pick your main account. Used for your Discord nickname and voice time points."),
+                  required=False,
+                  opt_type=OptionType.STRING,
+                  autocomplete=True)
+    async def user_accounts_cmd(self, ctx: SlashContext, main: str = None):
         """
         Display all accounts claimed by the user.
         
@@ -466,6 +473,9 @@ class UserCommands(Extension):
             await try_create_user(ctx=ctx)
             user = session.query(User).filter(User.discord_id == ctx.author.id).first()
             
+        main_note = None
+        if main:
+            main_note = await asyncio.to_thread(_pick_main_account, user.user_id, main, loc)
         accounts = session.query(Player).filter_by(user_id=user.user_id)
         account_names = ""
         count = 0
@@ -486,8 +496,16 @@ class UserCommands(Extension):
             claim_rsn_mention = "`/claim-rsn`"
         account_emb.add_field(name="/claim-rsn",value=tr("To claim another, you can use the {command} command.", loc, command=claim_rsn_mention), inline=False)
         account_emb.add_field(name="/unclaim-rsn", value=tr("To remove an account, use the `/unclaim-rsn` command.", loc), inline=False)
+        if main_note:
+            account_emb.add_field(name=tr("Main account", loc), value=main_note, inline=False)
         account_emb.set_footer(text="https://www.droptracker.io/")
         await ctx.send(embed=account_emb, ephemeral=True)
+
+    @user_accounts_cmd.autocomplete("main")
+    async def accounts_main_autocomplete(self, ctx: AutocompleteContext):
+        loc = ctx_locale(ctx)
+        choices = await asyncio.to_thread(_main_account_choices, str(ctx.user.id), loc)
+        return await ctx.send(choices=choices[:25])
     
     @slash_command(name="claim-rsn",
                     description=ldesc("Claim ownership of your RuneScape account names in the DropTracker database"))
@@ -1014,3 +1032,59 @@ class UserCommands(Extension):
                    url=stats_url(group.group_id, window.period))
         )
         return await ctx.send(embed=embed, components=components)
+
+
+# --------------------------------------------------------------------------- #
+# Main account pick (dev-tracker #47 t504). Own private sessions, run in a
+# thread: never the shared scoped session, never on the event loop.
+# --------------------------------------------------------------------------- #
+_AUTO_MAIN = "__auto__"
+
+
+def _main_account_choices(discord_id: str, loc) -> list:
+    from db.models.base import Session as _Session
+
+    with _Session() as s:
+        user = s.query(User).filter(User.discord_id == str(discord_id)).first()
+        if user is None:
+            return []
+        players = (s.query(Player).filter(Player.user_id == user.user_id)
+                   .order_by(Player.player_name.asc()).all())
+        choices = [{"name": tr("Automatic (most recently played)", loc), "value": _AUTO_MAIN}]
+        hide_all = bool(user.hidden)
+        choices += [{"name": p.player_name, "value": str(p.player_id)}
+                    for p in players if not p.hidden and not hide_all
+                    and (getattr(p, "world", None) or "main") != "hardcore"]
+        return choices
+
+
+def _pick_main_account(user_id: int, value: str, loc) -> str:
+    from db.main_accounts import set_choice, user_changed
+    from db.models.base import Session as _Session
+
+    with _Session() as s:
+        player_id = None
+        if value != _AUTO_MAIN:
+            player = None
+            if str(value).isdigit():
+                player = s.query(Player).filter(Player.player_id == int(value),
+                                                Player.user_id == user_id).first()
+            if player is None:
+                owned = s.query(Player).filter(Player.user_id == user_id).all()
+                player = pick_player_by_rsn(owned, value)
+            if player is None:
+                return tr("You don't have any accounts by that name.", loc)
+            player_id = player.player_id
+        result = set_choice(s, user_id, player_id)
+        if result == "hidden":
+            return tr("Hidden accounts can't be your main account.", loc)
+        if result != "ok":
+            return tr("You don't have any accounts by that name.", loc)
+        s.commit()
+        user_changed(user_id)
+        if player_id is None:
+            return tr("Your main account is now picked automatically: the one you played most recently in each clan.", loc)
+        name = s.query(Player.player_name).filter(Player.player_id == player_id).scalar()
+        return tr("`{name}` is now your main account. It is used for your Discord nickname and voice time points.",
+                  loc, name=name)
+

@@ -63,6 +63,9 @@ from .tester_builds import PluginTestDownload, PlayerPluginVersion, TesterUpdate
 from .admin_widget_token import AdminWidgetToken
 from .feature_flags import FeatureFlag, FeatureFlagTarget
 from .product_analytics import AnalyticsEvent
+from .guildtracker import (GuildTrackerLink, GuildTrackerState, GuildTrackerNameIssue,
+                           GuildTrackerNameState, VoicePointCarry, VoicePointPiece)
+from .main_account import UserMainChoice, UserGroupMain
 from .group_bank import (
     GroupBankEntry,
     BANK_ENTRY_KINDS,

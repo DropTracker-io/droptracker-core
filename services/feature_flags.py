@@ -56,6 +56,11 @@ FLAGS: dict[str, Flag] = {f.key: f for f in [
     Flag("activity_stream_publish",
          "Processors publish to the shared activity stream "
          "(services/activity_stream.py).", default=False, client=False),
+    Flag("guildtracker_link",
+         "GuildTracker link: Discord nicknames from clan accounts and clan points "
+         "for voice time (dev-tracker #47). Target clans (groups); staff see the "
+         "settings card. Evaluated by the backend per clan.",
+         default=False, client=False),
 ]}
 
 
