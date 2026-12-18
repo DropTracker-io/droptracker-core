@@ -33,6 +33,8 @@ LINK_SYNC_EVERY = 300
 MAINS_SWEEP_EVERY = 600
 RECONCILE_HOUR_UTC = 4
 NAMES_MOVED_PREFIX = "names_moved:"
+NAMES_PROBE_PREFIX = "names_probe:"
+NAMES_PROBE_EVERY = 1800
 RECONCILE_DAY_KEY = "names_reconcile_day"
 METRICS_PREFIX = "gt:voice:"
 
@@ -70,16 +72,43 @@ def _active_links(session):
             if link_enabled(l.group_id, session=session)]
 
 
-def mains_sweep(session, client) -> dict:
+def probe_names_off(session, link, now: datetime) -> bool:
+    """In-game names were switched off on the server (``ign_off``). GuildTracker
+    sends no event when a server turns them back on, so queue a full sync at
+    most every 30 minutes to find out: it clears ``names_off_at`` on the first
+    push that works, or leaves it set. True when a probe was queued."""
+    from services.guildtracker_events import get_state, set_state
+
+    if link.names_off_at is None or link.resync_requested_at is not None:
+        return False
+    key = f"{NAMES_PROBE_PREFIX}{link.group_id}"
+    last = get_state(session, key)
+    try:
+        since = (now - datetime.fromisoformat(last)).total_seconds() if last else None
+    except ValueError:
+        since = None
+    base = since if since is not None else (now - link.names_off_at).total_seconds()
+    if base < NAMES_PROBE_EVERY:
+        return False
+    link.resync_requested_at = now
+    set_state(session, key, now.isoformat(timespec="seconds"))
+    return True
+
+
+def mains_sweep(session, client, now: Optional[datetime] = None) -> dict:
     """Recompute mains for linked clans; push name differences vs what we sent."""
     from db.main_accounts import recompute_groups
     from services import guildtracker_names as names
 
+    now = now or datetime.utcnow()
     links = _active_links(session)
     recompute_groups(session, [l.group_id for l in links])
     stats = names._empty_stats()
     for link in names._names_links(session, [l.group_id for l in links]):
-        if link.names_off_at is not None or link.resync_requested_at is not None:
+        if link.names_off_at is not None:
+            probe_names_off(session, link, now)
+            continue
+        if link.resync_requested_at is not None:
             continue
         desired = names.desired_for_group(session, link.group_id)
         sent = names.sent_state(session, link.group_id)
@@ -165,7 +194,7 @@ def run_pass(session, client, state: WorkerState, now: Optional[datetime] = None
         session.commit()
     out["full"] = requested_full_syncs(session, client)
     if mono - state.last_mains_sweep >= MAINS_SWEEP_EVERY or not state.last_mains_sweep:
-        out["sweep"] = mains_sweep(session, client)
+        out["sweep"] = mains_sweep(session, client, now)
         state.last_mains_sweep = mono
     nightly_stats = nightly(session, client, now)
     if nightly_stats is not None:

@@ -219,6 +219,40 @@ class TestNames:
         assert link.names_off_at is not None
         assert len([c for c in client.calls if c[0] == "put"]) == 1   # stopped after the first
 
+    def test_names_off_probed_every_30_minutes_and_recovers(self, mods, s):
+        from datetime import timedelta
+
+        N, W = mods["guildtracker_names"], mods["guildtracker_worker"]
+        link = setup_names(mods, s)
+        N.full_sync(s, FakeClient(errors={"500": gt_error("ign_off")}), link, now=NOW)
+        s.commit()
+        assert link.names_off_at is not None and link.resync_requested_at is None
+        off_at = link.names_off_at
+        # Too soon: nothing queued.
+        assert not W.probe_names_off(s, link, off_at + timedelta(minutes=10))
+        # After 30 minutes a full sync is queued, then not again for 30 more.
+        t1 = off_at + timedelta(minutes=31)
+        assert W.probe_names_off(s, link, t1)
+        assert link.resync_requested_at == t1
+        link.resync_requested_at = None
+        assert not W.probe_names_off(s, link, t1 + timedelta(minutes=20))
+        assert W.probe_names_off(s, link, t1 + timedelta(minutes=31))
+        # The server turned names back on: the queued sync pushes and clears it.
+        W.requested_full_syncs(s, FakeClient())
+        assert link.names_off_at is None and link.resync_requested_at is None
+
+    def test_sweep_queues_probe_for_names_off_link(self, mods, s):
+        from datetime import timedelta
+
+        N, W = mods["guildtracker_names"], mods["guildtracker_worker"]
+        link = setup_names(mods, s)
+        N.full_sync(s, FakeClient(errors={"500": gt_error("ign_off")}), link, now=NOW)
+        s.commit()
+        client = FakeClient()
+        W.mains_sweep(s, client, link.names_off_at + timedelta(hours=1))
+        assert link.resync_requested_at is not None
+        assert not [c for c in client.calls if c[0] == "put"]   # the sweep itself pushes nothing
+
     def test_404_disconnects(self, mods, s):
         from utils import guildtracker as gt
 
