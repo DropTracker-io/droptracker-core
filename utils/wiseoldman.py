@@ -1441,6 +1441,23 @@ def wom_boss_metric(npc_name: str) -> Optional[str]:
     return token or None
 
 
+# Minigames the hiscores count like a kill count but file under activities, so
+# wom_boss_metric has no slug for them. Kill-count event tiles accept these;
+# KC milestones and the Hall of Fame stay on bosses only. Keyed by the NPC name
+# the drops arrive under.
+_KC_ACTIVITY_METRICS = {
+    "guardians_of_the_rift": "guardians_of_the_rift",
+}
+
+
+def wom_kc_metric(npc_name: str) -> Optional[str]:
+    """The hiscores counter a kill-count event tile can read for an NPC: its
+    boss metric, or an activity counted the same way (Guardians of the Rift).
+    None when the hiscores keep no count for it."""
+    return (wom_boss_metric(npc_name)
+            or _KC_ACTIVITY_METRICS.get(_norm_metric_token(npc_name)))
+
+
 def _iso_utc(dt) -> str:
     """Naive-UTC datetime (server tz is UTC) → WOM's ISO-8601 'Z' format."""
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")

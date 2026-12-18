@@ -615,7 +615,7 @@ class TestStatsSourceSwitch:
             calls["shadow_rows"] = len(rows)
             return 0
 
-        def fake_ours(target, start, end):
+        def fake_ours(target, start, end, seen=None):
             calls["ours"] += 1
             return [{"player": {"id": 2188996, "username": "btw fe male",
                                 "updatedAt": "2026-07-09T00:00:00.000Z"},
@@ -679,3 +679,137 @@ class TestStatsSourceSwitch:
             {"player_id": 901, "name": "btw fe male", "wom_id": 2188996},
             {"player_id": 902, "name": "Name Only", "wom_id": None}]
         assert recon._relevant_slugs(target) == ["attack", "runecrafting", "vorkath", "zulrah"]
+
+
+class TestKcActivityMetrics:
+    """Kill-count tiles also read minigame counters the hiscores keep as
+    activities (Guardians of the Rift); boss-only consumers do not."""
+
+    def test_gotr_is_a_kc_metric_but_not_a_boss_metric(self):
+        assert womutils.wom_kc_metric("Guardians of the Rift") == "guardians_of_the_rift"
+        assert womutils.wom_boss_metric("Guardians of the Rift") is None
+
+    def test_bosses_resolve_the_same_either_way(self):
+        for name in ("TzTok-Jad", "Lunar Chest", "Zulrah", "Made Up Boss"):
+            assert womutils.wom_kc_metric(name) == womutils.wom_boss_metric(name), name
+
+
+class TestOurStore:
+    """Events on our own stat store (STATS_SOURCE_EVENTS=ours)."""
+
+    NOW = datetime(2026, 7, 10)
+
+    def test_interval_follows_the_source(self, monkeypatch):
+        monkeypatch.setenv("STATS_SOURCE_EVENTS", "ours")
+        assert recon.reconcile_interval() == recon.OURS_RECONCILE_SECONDS
+        monkeypatch.setenv("STATS_SOURCE_EVENTS", "wom")
+        assert recon.reconcile_interval() == recon.WOM_RECONCILE_SECONDS
+        assert recon.OURS_RECONCILE_SECONDS < recon.WOM_RECONCILE_SECONDS
+
+    def test_a_row_matches_by_droptracker_id_without_wom_id_or_name(self):
+        entry = (903, "No Wom", datetime(2026, 6, 30), False)
+        target = _target(participants_by_wom={}, participants_by_name={},
+                         participants_by_id={903: entry})
+        row = {"player": {"id": None, "username": "renamed since",
+                          "updatedAt": "2026-07-09T00:00:00.000Z"},
+               "endDate": "2026-07-09T00:00:00.000Z", "dt_player_id": 903,
+               "data": [{"metric": "zulrah", "start": 5, "end": 6, "gained": 1}]}
+        r, stats, pushed = _emit(target, row)
+        assert pushed == 1 and r.pushed[0]["player_id"] == 903
+        assert stats["players_unmatched"] == 0
+
+    def test_participants_include_players_known_only_by_id(self):
+        entry = (903, "No Wom", None, False)
+        target = _target(participants_by_id={
+            901: (901, "btw fe male", None, False), 903: entry})
+        assert recon._participants(target) == [
+            {"player_id": 901, "name": "btw fe male", "wom_id": 2188996},
+            {"player_id": 903, "name": "No Wom", "wom_id": None}]
+
+    def _ours(self, monkeypatch, *, force, seen_epoch):
+        import asyncio
+
+        captured = {}
+
+        def fake_rows(target, start, end, seen=None):
+            captured["seen"] = seen
+            return []
+
+        monkeypatch.setenv("STATS_SOURCE_EVENTS", "ours")
+        monkeypatch.setattr(recon, "_snapshot_rows_db", fake_rows)
+        r = _FakeRedis()
+        if seen_epoch is not None:
+            r.set(recon._womseen_key(42, 901), seen_epoch)
+        asyncio.run(recon._reconcile_target(r, _target(), now=self.NOW, force=force,
+                                            stats=recon._new_stats()))
+        return captured["seen"]
+
+    def test_a_regular_pass_hands_over_the_last_emitted_readings(self, monkeypatch):
+        assert self._ours(monkeypatch, force=False, seen_epoch=1752000000) == {901: 1752000000}
+        assert self._ours(monkeypatch, force=False, seen_epoch=None) == {901: 0}
+
+    def test_a_forced_pass_measures_everyone(self, monkeypatch):
+        assert self._ours(monkeypatch, force=True, seen_epoch=1752000000) is None
+
+    def test_key_moment_wom_updates_are_skipped(self, monkeypatch):
+        import asyncio
+
+        monkeypatch.setenv("STATS_SOURCE_EVENTS", "ours")
+        spawned = []
+        monkeypatch.setattr(recon, "_spawn_freshness", lambda *a, **k: spawned.append(a))
+        monkeypatch.setattr(recon, "_cached_targets", [_target()])
+        state = MagicMock(events={42: {}})
+        r = _FakeRedis()
+        asyncio.run(recon.run_key_moment_updates(state, r, now=datetime(2026, 7, 1, 0, 30)))
+        assert spawned == [] and r.kv == {}
+
+
+class TestOurStoreOnlyMeasuresNewReadings:
+    """_snapshot_rows_db with ``seen``: one grouped query decides who is
+    measured, so a pass every couple of minutes stays cheap."""
+
+    def _run(self, monkeypatch, readings, seen):
+        import types
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        import db.models.base as base
+        from db.models import PlayerStatSnapshot
+
+        engine = create_engine("sqlite://")
+        PlayerStatSnapshot.__table__.create(engine)
+        factory = sessionmaker(bind=engine)
+        s = factory()
+        for pid, taken_at, flagged in readings:
+            s.add(PlayerStatSnapshot(player_id=pid, taken_at=taken_at, source="plugin",
+                                     total_xp=1, total_level=1, skills="{}", flagged=flagged))
+        s.commit()
+        measured = []
+        fake = types.ModuleType("services.player_stats")
+        fake.bulk_gained_rows = lambda session, players, start, end: measured.extend(
+            p["player_id"] for p in players) or []
+        monkeypatch.setitem(sys.modules, "services.player_stats", fake)
+        monkeypatch.setattr(base, "Session", factory)
+        target = _target(participants_by_wom={}, participants_by_id={
+            pid: (pid, f"p{pid}", None, False) for pid in (1, 2, 3, 4)})
+        recon._snapshot_rows_db(target, datetime(2026, 7, 1), datetime(2026, 7, 20), seen)
+        return sorted(measured)
+
+    def test_only_players_with_a_newer_reading_in_the_window(self, monkeypatch):
+        at = datetime(2026, 7, 5, 12, 0)
+        epoch = recon._utc_epoch(at)
+        readings = [
+            (1, at, False),                        # already emitted from this one
+            (2, at + timedelta(minutes=14), False),  # newer: measure
+            (3, datetime(2026, 6, 20), False),     # only before the window
+            (4, at + timedelta(hours=1), True),    # newer, but flagged
+        ]
+        seen = {1: epoch, 2: epoch, 3: 0, 4: epoch}
+        assert self._run(monkeypatch, readings, seen) == [2]
+
+    def test_without_seen_everyone_is_measured(self, monkeypatch):
+        assert self._run(monkeypatch, [], None) == [1, 2, 3, 4]
+
+    def test_utc_epoch_matches_the_wom_timestamp_parse(self):
+        at = datetime(2026, 12, 18, 8, 14, 15)
+        assert recon._utc_epoch(at) == recon._parse_wom_ts("2026-12-18T08:14:15.000Z")

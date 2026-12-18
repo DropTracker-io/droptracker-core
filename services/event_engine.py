@@ -1811,14 +1811,16 @@ def window_scope(seq) -> str:
 def _task_wom_metrics(task_type, npcs) -> dict:
     """``{wom metric slug -> normalized NPC name}`` for a kc_target's (or a
     botw competition's) NPC set (NPCs without a WOM hiscores metric are
-    absent — those stay plugin-only)."""
+    absent — those stay plugin-only). A kc_target also reads minigame counters
+    the hiscores keep as activities (Guardians of the Rift), which have no
+    loot event per game and so no other way to be counted."""
     if task_type not in ("kc_target", "competition") or not npcs:
         return {}
     out: dict = {}
     for npc in npcs:
         try:
-            from utils.wiseoldman import wom_boss_metric
-            slug = wom_boss_metric(npc)
+            from utils.wiseoldman import wom_boss_metric, wom_kc_metric
+            slug = (wom_kc_metric if task_type == "kc_target" else wom_boss_metric)(npc)
         except Exception:
             slug = None
         if slug:

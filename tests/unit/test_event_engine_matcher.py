@@ -2159,3 +2159,33 @@ def test_loot_rush_notes_roster_drops_from_selected_sources(monkeypatch):
         assert engine.handle_envelope(None, _FakeRedis(), state, _env("drop", data)) == []
     assert engine.handle_envelope(None, _FakeRedis(), state, _env("pb", {"npc_id": 7})) == []
     assert noted == [(10, 42), (11, 42), (10, 43)]
+
+
+class TestKcTaskMetrics:
+    """_task_wom_metrics: a kill-count tile reads activity counters too
+    (Guardians of the Rift); a competition race stays on boss metrics."""
+
+    def _fake_wom(self, monkeypatch):
+        import types
+
+        fake = types.ModuleType("utils.wiseoldman")
+        fake.wom_boss_metric = lambda n: {"TzTok-Jad": "tztok_jad"}.get(n)
+        fake.wom_kc_metric = lambda n: {"TzTok-Jad": "tztok_jad",
+                                        "Guardians of the Rift": "guardians_of_the_rift"}.get(n)
+        monkeypatch.setitem(sys.modules, "utils.wiseoldman", fake)
+
+    def test_kc_target_includes_activity_counters(self, monkeypatch):
+        self._fake_wom(monkeypatch)
+        assert engine._task_wom_metrics("kc_target", ["Guardians of the Rift", "TzTok-Jad"]) == {
+            "guardians_of_the_rift": "Guardians of the Rift", "tztok_jad": "TzTok-Jad"}
+
+    def test_competition_stays_on_bosses(self, monkeypatch):
+        self._fake_wom(monkeypatch)
+        assert engine._task_wom_metrics("competition", ["Guardians of the Rift", "TzTok-Jad"]) == {
+            "tztok_jad": "TzTok-Jad"}
+
+    def test_a_gotr_tile_accepts_its_hiscores_counter(self):
+        task = {"id": 6223, "type": "kc_target", "target": "Guardians of the Rift",
+                "wom_metrics": {"guardians_of_the_rift": "guardians of the rift"}}
+        out = engine.match_task(task, _env("wom_kc", {"boss_metric": "guardians_of_the_rift", "kc": 20}))
+        assert out == {"mode": "kc_abs", "quantity": 0}

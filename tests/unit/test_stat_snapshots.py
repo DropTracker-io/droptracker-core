@@ -288,3 +288,43 @@ class TestCorrectingStoredBossCounts:
         changed, _ = self._run([(goblin, "Goblin"), (sol, "Sol Heredit"), (unranked, "Scorpia")],
                                {"sol_heredit": 3})
         assert changed == []
+
+
+class TestStaleClientCountIsNotAnOpening:
+    """A client's stored kill count can sit far below the real one (Zulrah 44
+    vs the hiscores' 77, 2026-12-18). As a window's opening it would turn the
+    next hiscores reading into dozens of phantom kills."""
+
+    START, END = datetime(2026, 12, 18, 8, 0), datetime(2026, 12, 20, 8, 0)
+
+    def _add(self, s, taken_at, source, activities):
+        import json as _json
+        s.add(PlayerStatSnapshot(player_id=PID, taken_at=taken_at, source=source,
+                                 total_xp=1, total_level=1, skills="{}",
+                                 activities=_json.dumps(activities)))
+        s.flush()
+
+    def test_opening_is_raised_to_an_earlier_hiscores_reading(self, s):
+        from utils.stat_snapshots import first_values_in_window
+        self._add(s, datetime(2026, 12, 17, 22, 7), SOURCE_HISCORES, {"zulrah": 77, "tztok_jad": 12})
+        self._add(s, datetime(2026, 12, 18, 8, 14), SOURCE_PLUGIN, {"zulrah": 44, "tztok_jad": 13})
+        opening = first_values_in_window(s, PID, self.START, self.END)
+        assert opening["activities"]["zulrah"] == 77
+        # A client count above the floor is the newer truth and stays.
+        assert opening["activities"]["tztok_jad"] == 13
+
+    def test_a_reading_before_the_window_never_adds_a_baseline(self, s):
+        from utils.stat_snapshots import first_values_in_window
+        self._add(s, datetime(2026, 12, 17, 22, 7), SOURCE_HISCORES, {"zulrah": 77, "vorkath": 50})
+        self._add(s, datetime(2026, 12, 18, 8, 14), SOURCE_PLUGIN, {"zulrah": 44})
+        opening = first_values_in_window(s, PID, self.START, self.END)
+        assert "vorkath" not in opening["activities"]
+
+    def test_only_a_hiscores_reading_taken_before_the_opening_is_a_floor(self, s):
+        from utils.stat_snapshots import first_values_in_window
+        # The hiscores reading comes AFTER the plugin's: kills in between are
+        # real, so it must not lift the opening.
+        self._add(s, datetime(2026, 12, 18, 8, 14), SOURCE_PLUGIN, {"tztok_jad": 12})
+        self._add(s, datetime(2026, 12, 18, 9, 30), SOURCE_HISCORES, {"tztok_jad": 13})
+        opening = first_values_in_window(s, PID, self.START, self.END)
+        assert opening["activities"]["tztok_jad"] == 12
