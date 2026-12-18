@@ -84,7 +84,7 @@ from .group_bot_profile import GroupBotProfile
 from .group_notification_footer import GroupNotificationFooter
 from .guild_meta import Guild, GroupWomAssociation, GroupPersonalBestMessage, LBUpdate
 from .webhooks import Webhook, BackupWebhook, WebhookPendingDeletion, NewWebhook
-from .lootboard import LootboardStyle
+from .lootboard import LootboardSeason, LootboardStyle
 from .analytics import (
     PlayerItemHourlyTotals,
     PlayerNpcHourlyTotals,
