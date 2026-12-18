@@ -34,6 +34,11 @@ def main(argv=None) -> int:
     ap.add_argument("--no-call", action="store_true", help="don't call GuildTracker")
     args = ap.parse_args(argv)
 
+    from pathlib import Path
+
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     from utils import guildtracker as gt
 
     client = gt.client()
