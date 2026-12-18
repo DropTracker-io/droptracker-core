@@ -249,13 +249,34 @@ def _load_card(guild_id, viewer_discord_id, *, target_discord_id=None, rsn: Opti
                 key=lambda item: -item[1],
             )
 
+        voice_seconds = _voice_month_seconds(s, gid, viewer_discord_id) if (is_self and gid is not None) else None
+
     return cards.player_card(
         accounts=_add_month_loot(accounts), is_self=is_self, group_id=gid,
         group_name=group["group_name"] if group else None, card=card,
         other_groups=other_groups,
         points_active=_points_active(gid) if gid is not None else True,
         loc=loc,
+        voice_month_seconds=voice_seconds,
     )
+
+
+def _voice_month_seconds(s, group_id, discord_id) -> Optional[int]:
+    """Counted voice time this month (dev-tracker #47 t509), only when the
+    clan awards voice time through its GuildTracker link. Never raises."""
+    try:
+        from services import voice_points
+        from services.guildtracker_link import SCOPE_VOICE, get_link, has_scope, link_enabled
+
+        link = get_link(s, group_id)
+        if (link is None or not link.connected or not has_scope(link.scopes, SCOPE_VOICE)
+                or not link_enabled(group_id, session=s)):
+            return None
+        if not voice_points.load_rules(s, group_id).active:
+            return None
+        return int(voice_points.month_summary(s, group_id, str(discord_id))["seconds"])
+    except Exception:
+        return None
 
 
 def _suggest_names(guild_id, typed: str) -> list:
