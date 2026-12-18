@@ -327,6 +327,8 @@ async def on_startup(event: Startup):
     bot.load_extension("services.user_context")
     bot.load_extension("services.group_poll")
     bot.load_extension("services.activity_launch")
+    # "Get my clan role" button in staff-run event servers (web184a).
+    bot.load_extension("services.event_server_discord")
     # Submit button + Discord review buttons (suggestion #198).
     bot.load_extension("services.submit_panel_discord")
     bot.load_extension("services.review_buttons_discord")
