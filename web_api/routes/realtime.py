@@ -435,4 +435,10 @@ async def stream():
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
     }
-    return Response(event_source(), headers=headers)
+    response = Response(event_source(), headers=headers)
+    # Quart's RESPONSE_TIMEOUT (60s) applies to streaming bodies too: without
+    # this every SSE connection was cut mid-body once a minute, the browser
+    # reconnected, and the Next proxy logged "failed to pipe response" each
+    # time (~60k/day). The stream ends when the client goes away instead.
+    response.timeout = None
+    return response
