@@ -1041,6 +1041,7 @@ class NotificationService:
         if scope is not None and "nonce" not in kwargs and not relayed:
             kwargs["nonce"] = scope.nonce_for(getattr(channel, "id", None))
             kwargs["enforce_nonce"] = True
+        self._image_into_embed(kwargs)
         self._rewind_uploads(kwargs.get("files"), kwargs.get("file"))
         started_ms = time.time() * 1000
         result = await channel.send(*args, **kwargs)
@@ -1062,6 +1063,32 @@ class NotificationService:
                 description="send",
             )
         return result
+
+    @staticmethod
+    def _image_into_embed(kwargs) -> None:
+        """Show the uploaded screenshot inside the embed, not above it.
+
+        Only when the group's template asks for it: its large image is
+        {image_url}, which ``replace_placeholders`` filled with the URL of the
+        very file being uploaded here (suggestion #289). See
+        ``utils.format.embed_image_to_attachment``."""
+        from utils.format import embed_image_to_attachment
+
+        embeds = kwargs.get("embeds")
+        if embeds is None:
+            embeds = [kwargs.get("embed")]
+        elif not isinstance(embeds, (list, tuple)):
+            embeds = [embeds]
+        names = []
+        for upload in (kwargs.get("files"), kwargs.get("file")):
+            items = upload if isinstance(upload, (list, tuple)) else [upload]
+            names.extend(getattr(item, "file_name", None) for item in items if item is not None)
+        names = [n for n in names if n]
+        if not names:
+            return
+        for embed in embeds:
+            # Anything without an .image (None, a dict) is left alone.
+            embed_image_to_attachment(embed, names)
 
     @staticmethod
     def _rewind_uploads(*uploads) -> None:
@@ -1414,6 +1441,14 @@ class NotificationService:
                         return None, None
             with open(local_path, "wb") as f:
                 f.write(data)
+            # Upload it under the URL's own file name, so a template that shows
+            # {image_url} inside the embed can match it to this upload.
+            import re as _re
+            from urllib.parse import unquote, urlparse
+
+            url_name = os.path.basename(unquote(urlparse(image_url).path))
+            if _re.fullmatch(r"[A-Za-z0-9._-]{1,100}", url_name or ""):
+                return interactions.File(local_path, file_name=url_name), local_path
             return interactions.File(local_path), local_path
         except Exception as e:
             print(f"Debug - couldn't resolve image attachment: {e}")

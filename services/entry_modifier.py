@@ -443,7 +443,7 @@ async def _rebuild_and_edit_message(bot, drop, player, item, npc, notified, db,
         if channel:
             msg = await channel.fetch_message(int(notified.message_id))
             if msg:
-                await msg.edit(embeds=[new_embed])
+                await msg.edit(embeds=[_inline_image(new_embed, msg)])
     except Exception as e:
         print(f"[EntryModifier] Could not edit message {notified.message_id}: {e}")
 
@@ -674,6 +674,18 @@ async def _try_delete_discord_message(bot, channel_id: str, message_id: str):
         print(f"[EntryModifier] Could not delete Discord message {message_id}: {e}")
 
 
+
+def _inline_image(embed: Embed, msg) -> Embed:
+    """Keep a screenshot shown inside the embed pointing at the message's
+    own upload (suggestion #289). A rebuilt embed carries the screenshot's
+    public URL, and one read back from Discord a signed CDN link that
+    expires; either, re-sent as is, would show the image twice or break it."""
+    from utils.format import embed_image_to_attachment
+
+    names = [getattr(a, "filename", None) for a in (getattr(msg, "attachments", None) or ())]
+    embed_image_to_attachment(embed, names)
+    return embed
+
 async def _try_replace_embed(bot, channel_id: str, message_id: str, new_embed: Embed):
     """Replace the embed(s) on a message entirely (used for hide)."""
     try:
@@ -681,7 +693,7 @@ async def _try_replace_embed(bot, channel_id: str, message_id: str, new_embed: E
         if channel:
             msg = await channel.fetch_message(int(message_id))
             if msg:
-                await msg.edit(embeds=[new_embed])
+                await msg.edit(embeds=[_inline_image(new_embed, msg)])
     except Exception as e:
         print(f"[EntryModifier] Could not replace embed on message {message_id}: {e}")
 
@@ -693,7 +705,7 @@ async def _try_restore_embed(bot, channel_id: str, message_id: str, embed: Embed
         if channel:
             msg = await channel.fetch_message(int(message_id))
             if msg:
-                await msg.edit(embeds=[embed])
+                await msg.edit(embeds=[_inline_image(embed, msg)])
     except Exception as e:
         print(f"[EntryModifier] Could not restore embed on message {message_id}: {e}")
 
@@ -743,7 +755,7 @@ async def _update_history_field(bot, channel_id: str, message_id: str, line: str
         else:
             embed.add_field(name=tr("History", loc), value=new_line, inline=False)
 
-        await msg.edit(embeds=[embed])
+        await msg.edit(embeds=[_inline_image(embed, msg)])
     except Exception as e:
         print(f"[EntryModifier] Could not update History field on message {message_id}: {e}")
 

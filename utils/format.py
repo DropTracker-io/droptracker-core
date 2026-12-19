@@ -342,6 +342,51 @@ def fill_url_template(template, value_dict, schemes=("http", "https")) -> str:
     return url
 
 
+# Discord cannot show a video as an embed image; the senders that map
+# {image_url} to the clip's URL keep posting the clip as a file instead.
+_VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
+
+
+def fill_image_url(template, value_dict) -> str:
+    """The embed's large image: ``fill_url_template`` minus video URLs."""
+    from urllib.parse import urlparse
+
+    url = fill_url_template(template, value_dict, schemes=("http", "https", "attachment"))
+    if url and urlparse(url).path.lower().endswith(_VIDEO_EXTENSIONS):
+        return ""
+    return url
+
+
+def embed_image_to_attachment(embed, filenames) -> bool:
+    """Show an uploaded file inside ``embed`` instead of above it.
+
+    A template whose large image is ``{image_url}`` comes out of
+    ``replace_placeholders`` with the screenshot's public URL, while the
+    sender also uploads that screenshot as a file, which Discord draws above
+    the embed. When one of ``filenames`` is the file that URL names, the
+    image is pointed at the upload (``attachment://name``) and Discord shows
+    it once, inside the embed (suggestion #289). Any other image (a banner,
+    say) is left alone. Returns whether it changed the embed.
+    """
+    from urllib.parse import unquote, urlparse
+
+    image = getattr(embed, "image", None) if embed is not None else None
+    url = str(getattr(image, "url", None) or "")
+    if not url or url.startswith("attachment://"):
+        return False
+    try:
+        name = os.path.basename(unquote(urlparse(url).path))
+    except ValueError:
+        return False
+    if not name:
+        return False
+    for filename in filenames or ():
+        if filename and str(filename) == name:
+            image.url = f"attachment://{name}"
+            return True
+    return False
+
+
 _TITLE_WHITESPACE = re.compile(r"\s+")
 
 
@@ -602,12 +647,17 @@ def _replace_placeholders(embed: interactions.Embed, value_dict: dict, global_se
             else:
                 embed.thumbnail = None
 
-    # Replace placeholders in the embed's image URL
+    # The large image, as the group's template sets it ("Large image URL").
+    # Usually {image_url}: the senders then point it at the uploaded
+    # screenshot (embed_image_to_attachment) so it shows inside the embed.
+    # A token with no value, or a video, leaves no image rather than a
+    # broken one.
     if embed.image and embed.image.url:
-        embed.image = None
-
-        # embed.image.url = replace_placeholders_in_text(embed.image.url, value_dict)
-    #print("Placeholder replacement complete.")
+        image_url = fill_image_url(embed.image.url, value_dict)
+        if image_url:
+            embed.image.url = image_url
+        else:
+            embed.image = None
     return embed
 
 def replace_placeholders_in_text(text, value_dict):
