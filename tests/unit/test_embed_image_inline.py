@@ -147,3 +147,70 @@ async def test_send_without_template_image_is_unchanged():
     await service._send(channel, "line", embed=embed,
                         files=File(io.BytesIO(b"jpg"), file_name="abc123.jpg"))
     assert channel.sent[0]["embed"].image is None
+
+
+# ── the stored template (db/ops.get_group_embed) ──────────────────────────────
+# The tests above start from an embed that already has an image. The real one
+# is built from the group's saved template, and the loader never copied the
+# image column, so the fix above did nothing in production (#289 follow-up).
+
+def _load_real_ops():
+    spec = importlib.util.spec_from_file_location(
+        "_ops_embed_image_under_test", os.path.join(_REPO, "db", "ops.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_ops_embed_image_under_test"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _TemplateEmbed(_Embed):
+    """interactions is stubbed here: just the builder calls the loader makes."""
+
+    def __init__(self, title=None, url=None, description=None, color=None):
+        super().__init__()
+        self.title, self.url, self.description = title, url, description
+
+    def set_thumbnail(self, url):
+        self.thumbnail = _Image(url) if url else None
+
+    def set_image(self, url):
+        self.image = _Image(url)
+
+    def set_footer(self, footer):
+        self.footer = None  # the global footer has no placeholders
+
+    def add_field(self, name, value, inline=False):
+        self.fields.append((name, value, inline))
+
+
+def _ops_with_template(image):
+    ops = _load_real_ops()
+    stored = MagicMock(
+        group_id=463, embed_id=7, title="{player_name} received a drop", url=None,
+        description="desc", color="#ff0095", timestamp=False,
+        thumbnail="https://www.droptracker.io/img/itemdb/1.png", image=image,
+    )
+    db_session = MagicMock()
+    db_session.query.return_value.filter.return_value.first.return_value = stored
+    db_session.query.return_value.filter.return_value.all.return_value = []
+    session_cm = MagicMock()
+    session_cm.__enter__.return_value = db_session
+    ops.Session = MagicMock(return_value=session_cm)
+    ops.Embed = _TemplateEmbed
+    return ops.DatabaseOperations()
+
+
+@pytest.mark.asyncio
+async def test_saved_large_image_reaches_the_embed_and_the_upload():
+    embed = await _ops_with_template("{image_url}").get_group_embed("drop", 463)
+    assert embed.image is not None and embed.image.url == "{image_url}"
+    embed = replace_placeholders(embed, {"{image_url}": SHOT})
+    assert embed.image.url == SHOT
+    assert embed_image_to_attachment(embed, ["abc123.jpg"])
+    assert embed.image.url == "attachment://abc123.jpg"
+
+
+@pytest.mark.asyncio
+async def test_template_without_large_image_has_none():
+    embed = await _ops_with_template(None).get_group_embed("drop", 463)
+    assert embed.image is None
