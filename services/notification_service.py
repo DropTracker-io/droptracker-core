@@ -3891,13 +3891,10 @@ class NotificationService:
                 # clicker. Staff-hosted events (no group) review on the site only.
                 if notification_type == "event_pending" and event.group_id:
                     try:
-                        cid = int(data.get("completion_id"))
-                        extra_rows.append(interactions.ActionRow(
-                            interactions.Button(style=interactions.ButtonStyle.GREEN,
-                                                label=tr("Approve", event_loc), custom_id=f"dtrv:e:a:{cid}"),
-                            interactions.Button(style=interactions.ButtonStyle.RED,
-                                                label=tr("Reject", event_loc), custom_id=f"dtrv:e:r:{cid}"),
-                        ))
+                        from services.event_pending_cards import review_button_rows
+
+                        extra_rows.extend(review_button_rows(
+                            data.get("completion_id"), event_loc, event.group_id))
                     except Exception:
                         pass  # no completion id / component error: links still work
                 return extra_rows
@@ -3912,6 +3909,11 @@ class NotificationService:
             configured_ping = ping_content(
                 event_ping_role_ids(getattr(event, "ping_config", None), notification_type)
             )
+
+            # How the last _send_to rendered (components vs. the embed
+            # fallback), so an awaiting-review card can be re-rendered the same
+            # way when a screenshot arrives later (services/event_pending_cards.py).
+            last_render = {}
 
             async def _send_to(channel, ping_text, loc=None):
                 """One destination: Components-V2 layout, embed fallback.
@@ -3948,6 +3950,8 @@ class NotificationService:
                         locale=loc,
                     )
                     send_kwargs = {"files": image_attachment} if image_attachment else {}
+                    last_render.update(kind="components", locale=loc, ping_text=ping_text,
+                                       allow_launch=channel_supports_launch(channel))
                     if allowed:
                         return await self._send(channel, components=components,
                                                   allowed_mentions=allowed, **send_kwargs)
@@ -3968,6 +3972,8 @@ class NotificationService:
                     send_kwargs = {"components": dest_rows} if dest_rows else {}
                     if image_attachment:
                         send_kwargs["files"] = image_attachment
+                    last_render.update(kind="embed", locale=loc, ping_text=ping_text,
+                                       allow_launch=True)
                     if ping_text:
                         return await self._send(channel, content=ping_text, embed=embed,
                                                   allowed_mentions=allowed, **send_kwargs)
@@ -4007,8 +4013,23 @@ class NotificationService:
                             image_ref, image_attachment = board_image_ref, board_image_file
                         else:
                             image_ref, image_attachment = None, None
+                    last_render.clear()
                     sent_message = await _send_to(channel, dest_ping, dest_loc)
                     sent_count += 1
+                    # Remember the awaiting-review card so a screenshot attached
+                    # afterwards (/submit proof) can fill in its thumbnail.
+                    if (notification_type == "event_pending" and sent_message is not None
+                            and data.get("completion_id") and last_render):
+                        try:
+                            from services.event_pending_cards import record_card
+
+                            record_card(data["completion_id"], dest["channel_id"],
+                                        sent_message.id, kind=last_render["kind"],
+                                        data=data, locale=last_render.get("locale"),
+                                        ping_text=last_render.get("ping_text"),
+                                        allow_launch=last_render.get("allow_launch", True))
+                        except Exception:
+                            pass  # bookkeeping never fails a delivered card
                     # Remember the sign-up prompt so the bot can come back and
                     # retire its button when sign-ups close (web70a) — without
                     # this the post advertises a window it no longer honours.

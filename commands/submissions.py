@@ -806,6 +806,15 @@ class SubmissionCommands(Extension):
             )
 
         clear_awaiting_proof(getattr(redis_client, "client", None), discord_id)
+        if updated > 0:
+            # The "awaiting review" card posted before the screenshot existed;
+            # give it the thumbnail the website's review queue already shows.
+            try:
+                from services.event_pending_cards import refresh_cards
+
+                await refresh_cards(self.bot, session, [t["id"] for t in targets])
+            except Exception as e:
+                print(f"[submit] review card refresh failed: {e}")
         if updated <= 0:
             return self._error_embed(
                 attached_summary_text(targets, updated, loc), title=tr("Nothing to attach it to", loc)
