@@ -61,6 +61,10 @@ FLAGS: dict[str, Flag] = {f.key: f for f in [
          "for voice time (dev-tracker #47). Target clans (groups); staff see the "
          "settings card. Evaluated by the backend per clan.",
          default=False, client=False),
+    Flag("event_sites",
+         "Event sites (web186a): groups may claim an osrs.site address for an "
+         "event and design it in the page builder. Target pilot groups; the "
+         "claim route checks it per host group.", default=False),
 ]}
 
 

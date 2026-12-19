@@ -26,6 +26,8 @@ class TestEntitlementsRegistry:
             "custom_points": True,
             "ai_task_gen_daily": 25,
             "custom_site": False,
+            "event_site": True,
+            "event_sites_max_live": 1,
             "custom_bot_profile": False,
             "custom_footer": False,
         }

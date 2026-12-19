@@ -223,14 +223,15 @@ HIGHLIGHT_TYPES = ("drop", "pet", "clog", "pb")
 
 # --- block catalog --------------------------------------------------------------
 # type -> (label, scopes, default surface, props)
-# scopes: "group" pages, "player" profiles (member_default uses "player").
+# scopes: "group" pages, "player" profiles (member_default uses "player"),
+# "event" sites (web186a).
 
 _SHARED: dict[str, tuple[str, tuple, str, dict[str, Spec]]] = {
-    "markdown": ("Text", ("group", "player"), "plain", {
+    "markdown": ("Text", ("group", "player", "event"), "plain", {
         "body": text(8000),
         "align": enum(ALIGNS, "left"),
     }),
-    "image": ("Image", ("group", "player"), "plain", {
+    "image": ("Image", ("group", "player", "event"), "plain", {
         "url": optional(image_url),
         "alt": text(200),
         "caption": text(300),
@@ -238,12 +239,12 @@ _SHARED: dict[str, tuple[str, tuple, str, dict[str, Spec]]] = {
         "height": enum(("sm", "md", "lg", "auto"), "md"),
         "link": optional(link_url),
     }),
-    "buttons": ("Buttons", ("group", "player"), "plain", {
+    "buttons": ("Buttons", ("group", "player", "event"), "plain", {
         "items": _button_items,
         "style": enum(LINK_STYLES, "solid"),
         "align": enum(ALIGNS, "left"),
     }),
-    "divider": ("Divider", ("group", "player"), "plain", {
+    "divider": ("Divider", ("group", "player", "event"), "plain", {
         "size": enum(("sm", "md", "lg"), "md"),
         "rule": boolean(True),
     }),
@@ -383,15 +384,53 @@ _PLAYER: dict[str, tuple[str, tuple, str, dict[str, Spec]]] = {
     "player_badges": ("Badges", ("player",), "plain", {}),
 }
 
+# Event sites (web186a): blocks that read one event. The event is the page's
+# subject, so no block carries an event id. Data comes from the public event
+# endpoints, so a private event or hidden task list shows what it shows
+# anywhere else.
+_EVENT: dict[str, tuple[str, tuple, str, dict[str, Spec]]] = {
+    "event_hero": ("Event header", ("event",), "plain", {
+        "tagline": text(200),
+        "show_dates": boolean(True),
+        "show_countdown": boolean(True),
+        "align": enum(ALIGNS, "center"),
+    }),
+    "event_team_standings": ("Team standings", ("event",), "card", {
+        "limit": int_range(1, 50, 10),
+        "show_progress": boolean(True),
+    }),
+    "event_board": ("Board", ("event",), "card", {
+        # Bingo grid, board-game map or conquest map: whichever the event has.
+        "show_legend": boolean(True),
+    }),
+    "event_leaderboard": ("Player leaderboard", ("event",), "card", {
+        "limit": int_range(3, 50, 10),
+    }),
+    "event_feed": ("Recent completions", ("event",), "card", {
+        "limit": int_range(1, 25, 10),
+    }),
+    "event_teams": ("Teams", ("event",), "card", {
+        "show_members": boolean(False),
+    }),
+    "event_rules": ("Rules", ("event",), "card", {
+        "body": text(8000),
+        "show_description": boolean(True),
+    }),
+    "event_signup": ("Sign-up button", ("event",), "plain", {
+        "label": text(40, default="Sign up"),
+        "align": enum(ALIGNS, "center"),
+    }),
+}
+
 BLOCK_CATALOG: dict[str, tuple[str, tuple, str, dict[str, Spec]]] = {
-    **_SHARED, **_GROUP, **_PLAYER,
+    **_SHARED, **_GROUP, **_PLAYER, **_EVENT,
 }
 
 
 def block_types_for(scope: str) -> tuple[str, ...]:
     """Block types a layout of ``scope`` may hold. member_default layouts are
     player profiles, so they take player blocks."""
-    kind = "group" if scope == "group" else "player"
+    kind = scope if scope in ("group", "event") else "player"
     return tuple(t for t, (_l, scopes, _s, _p) in BLOCK_CATALOG.items() if kind in scopes)
 
 

@@ -219,7 +219,13 @@ def _site_url(subdomain: str) -> str:
 
 
 def _load_site(s, group_id: int) -> GroupSite | None:
-    return s.query(GroupSite).filter(GroupSite.group_id == group_id).first()
+    """The group's own clan address. Event addresses (event_id set, web186a)
+    share the table and are never this group's site."""
+    return (
+        s.query(GroupSite)
+        .filter(GroupSite.group_id == group_id, GroupSite.event_id.is_(None))
+        .first()
+    )
 
 
 def _audit(s, user_id: int | None, group_id: int, action: str, target: str,
@@ -1298,6 +1304,11 @@ async def resolve_site():
             site = s.query(GroupSite).filter(GroupSite.subdomain == sub).first()
             if site is None:
                 abort_problem(404, "No such site", "Unknown site.")
+            if site.event_id:
+                # Event address (web186a): its own gate and payload.
+                from web_api import event_sites
+
+                return event_sites.resolve_payload(s, site)
             gate = _render_gate(site)
             if gate != "ok":
                 # group_id lets the parked card link to the group page instead
@@ -1310,6 +1321,7 @@ async def resolve_site():
             group = s.query(Group).filter(Group.group_id == site.group_id).first()
             return {
                 "status": "ok",
+                "kind": "group",
                 "subdomain": site.subdomain,
                 # Redirect modes short-circuit rendering in the tenant layout.
                 "mode": _effective_mode(site),
@@ -1342,7 +1354,7 @@ async def site_page(sub: str, slug: str):
     def _load():
         with db_session() as s:
             site = s.query(GroupSite).filter(GroupSite.subdomain == sub).first()
-            if site is None:
+            if site is None or site.event_id:
                 abort_problem(404, "No such site", "Unknown site.")
             preview = bool(token) and preview_token_valid(site.site_id, token)
             if token and not preview:
