@@ -854,3 +854,26 @@ class TestKeepSystemMarkers:
     def test_null_config_on_an_instance_keeps_the_identity(self):
         out = json.loads(ea._keep_system_markers(json.dumps(self._INSTANCE), None))
         assert out["board_instance"] is True and out["source_task_id"] == 1030
+
+
+class TestUpdateTaskSetAside:
+    """web188a (suggestion #284): the designers' holding area."""
+
+    async def test_set_aside_saves_without_a_retro_choice(self, client, monkeypatch):
+        task = _task(set_aside=False)
+        s = _S([_event(status="active")], [task], [SimpleNamespace(id=1)])
+        _wire_admin(monkeypatch, s)
+        calls = _fake_engine(monkeypatch)
+        r = await client.patch("/api/v1/events/1/tasks/9", json={"set_aside": True})
+        assert r.status_code == 200
+        assert task.set_aside is True and s.committed and not calls
+        assert (await r.get_json())["set_aside"] is True
+        assert json.loads(s.added[-1].after)["set_aside"] is True
+
+    async def test_set_aside_must_be_a_boolean(self, client, monkeypatch):
+        s = _S([_event(status="draft")], [_task()])
+        _wire_admin(monkeypatch, s)
+        _fake_engine(monkeypatch)
+        r = await client.patch("/api/v1/events/1/tasks/9", json={"set_aside": "yes"})
+        assert r.status_code == 422
+        assert not s.committed

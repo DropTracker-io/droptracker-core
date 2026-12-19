@@ -1157,3 +1157,40 @@ class TestAdminMoveTeam:
             bg.admin_move_team(self._session(pos, _tiles()), EVENT_ID, TEAM, 3,
                                settings=_fixed(1))
         assert e.value.status == 409
+
+
+class TestTaskPoolSetAside:
+    """web188a (suggestion #284): a task parked in the designers' holding
+    area stays in the event but is never drawn by a difficulty tile."""
+
+    @pytest.fixture()
+    def pool_session(self, monkeypatch):
+        class FakeTaskModel:
+            event_id = _F("event_id")
+            type = _F("type")
+
+        dbm = sys.modules["db.models"]
+        monkeypatch.setattr(dbm, "EventTask", FakeTaskModel, raising=False)
+        s = FakeSession()
+
+        def task(tid, difficulty, set_aside=False, config=None):
+            return SimpleNamespace(id=tid, event_id=EVENT_ID, type="kc_target",
+                                   difficulty=difficulty, set_aside=set_aside,
+                                   config=config)
+
+        s._map[FakeTaskModel] = [
+            task(1, "air"),
+            task(2, "air", set_aside=True),
+            task(3, "fire", set_aside=True),
+            task(4, "water", config='{"board_instance": true}'),
+            task(5, "water"),
+        ]
+        return s
+
+    def test_set_aside_task_is_not_drawn_for_its_tier(self, pool_session):
+        assert [t.id for t in bg._task_pool(pool_session, EVENT_ID, "air")] == [1]
+
+    def test_empty_tier_fallback_skips_set_aside_tasks_too(self, pool_session):
+        # Fire's only task is set aside, so the tier is empty and the draw
+        # falls back to any tier — still without the parked ones.
+        assert [t.id for t in bg._task_pool(pool_session, EVENT_ID, "fire")] == [1, 5]

@@ -212,3 +212,21 @@ class TestLibraryDelete:
         _wire(monkeypatch, s)
         r = await client.delete("/api/v1/event-task-library/11")
         assert r.status_code == 404
+
+
+class TestLibraryListOwnerFilter:
+    """GET ?group_id= — "our clan's tasks" (suggestion #284)."""
+
+    async def test_other_clans_saves_are_refused(self, client, monkeypatch):
+        s = _S([FakeRow()])
+        _wire(monkeypatch, s, developer=False)
+        monkeypatch.setattr(evadm, "manageable_guild_ids", lambda uid: set())
+        monkeypatch.setattr(evadm, "_admin_group_ids", lambda s, uid, m: {5})
+        r = await client.get("/api/v1/event-task-library?group_id=6")
+        assert r.status_code == 403
+
+    async def test_non_integer_group_id_422(self, client, monkeypatch):
+        _wire(monkeypatch, _S([FakeRow()]))
+        monkeypatch.setattr(evadm, "manageable_guild_ids", lambda uid: set())
+        r = await client.get("/api/v1/event-task-library?group_id=abc")
+        assert r.status_code == 422

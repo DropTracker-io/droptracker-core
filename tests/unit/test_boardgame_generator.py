@@ -121,3 +121,35 @@ def test_grid_partial_last_row_and_reproducible():
     assert len(a["tiles"]) == 25 and a["meta"]["rows"] == 3
     assert a["tiles"] == b["tiles"]
     assert a["tiles"][24]["tile_kind"] == "finish"
+
+
+# --- Difficulty order (suggestion #284) ------------------------------------
+def test_difficulty_order_defaults_to_mixed_and_rejects_unknown():
+    assert gen.normalize_params().difficulty_order == "mixed"
+    assert gen.normalize_params(difficulty_order="bogus").difficulty_order == "mixed"
+    assert gen.normalize_params(difficulty_order=" Rising ").difficulty_order == "rising"
+
+
+def test_rising_grid_puts_easy_tiles_at_the_bottom_and_elite_at_the_top():
+    a = gen.build_board_assets(gen.normalize_params(
+        style="grid", tiles=100, seed=1, difficulty_order="rising"))
+    tiers = [t["difficulty"] for t in a["tiles"]]
+    rank = {d: i for i, d in enumerate(DIFFS)}
+    # Never steps back down along the track, and every tier gets an even band.
+    assert all(rank[x] <= rank[y] for x, y in zip(tiers, tiers[1:]))
+    assert [tiers.count(d) for d in DIFFS] == [25, 25, 25, 25]
+    bottom = [t for t in a["tiles"] if t["idx"] < 10]
+    top = [t for t in a["tiles"] if t["idx"] >= 90]
+    assert {t["difficulty"] for t in bottom} == {DIFFS[0]}
+    assert {t["difficulty"] for t in top} == {DIFFS[-1]}
+    assert max(t["y"] for t in top) < min(t["y"] for t in bottom)
+
+
+def test_rising_path_board_climbs_and_mixed_still_cycles():
+    rising = gen.build_board_assets(gen.normalize_params(
+        seed=42, regions=8, tiles=37, difficulty_order="rising"))["tiles"]
+    rank = {d: i for i, d in enumerate(DIFFS)}
+    tiers = [rank[t["difficulty"]] for t in rising]
+    assert tiers == sorted(tiers) and tiers[0] == 0 and tiers[-1] == len(DIFFS) - 1
+    mixed = gen.build_board_assets(gen.normalize_params(seed=42, regions=8, tiles=37))["tiles"]
+    assert [t["difficulty"] for t in mixed[:5]] == [DIFFS[i % 4] for i in range(5)]

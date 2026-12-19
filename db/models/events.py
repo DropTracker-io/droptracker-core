@@ -626,6 +626,9 @@ class EventTask(Base):
     # web187a: the key of the event tab this task shows under (Event.task_tabs);
     # null, or a key no longer on the event, shows under "Other".
     tab = Column(String(24), nullable=True)
+    # web188a: parked in the board designers' holding area (suggestion #284).
+    # Still the event's task, but a board-game difficulty tile never draws it.
+    set_aside = Column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class EventTeam(Base):

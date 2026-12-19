@@ -995,6 +995,7 @@ async def update_task(event_id: int, task_id: int):
                 "config": task.config or None,
                 "requires_confirmation": bool(task.requires_confirmation),
                 "tab": getattr(task, "tab", None),
+                "set_aside": bool(getattr(task, "set_aside", False)),
             }
             if "label" in body:
                 label = (body.get("label") or "").strip()
@@ -1041,6 +1042,12 @@ async def update_task(event_id: int, task_id: int):
                 task.points = points
             if "requires_confirmation" in body:
                 task.requires_confirmation = bool(body.get("requires_confirmation"))
+            if "set_aside" in body:
+                # web188a: parked in the designers' holding area; a board-game
+                # difficulty tile never draws it (suggestion #284).
+                if not isinstance(body.get("set_aside"), bool):
+                    abort_problem(422, "Invalid set_aside", "'set_aside' must be true or false.")
+                task.set_aside = body["set_aside"]
             if "tab" in body:
                 # web187a: the event tab this task shows under; null = none.
                 from web_api.routes.events import clean_task_tab_or_422
@@ -1071,6 +1078,7 @@ async def update_task(event_id: int, task_id: int):
                 "config": task.config or None,
                 "requires_confirmation": bool(task.requires_confirmation),
                 "tab": getattr(task, "tab", None),
+                "set_aside": bool(getattr(task, "set_aside", False)),
             }
 
             # ── Live-edit retroactivity (web68a) ─────────────────────────────
@@ -1196,6 +1204,7 @@ async def update_task(event_id: int, task_id: int):
                 "requires_confirmation": bool(task.requires_confirmation),
                 "visibility": task.visibility or "public",
                 "config": task.config or None,
+                "set_aside": bool(getattr(task, "set_aside", False)),
             }
             if recompute_summary is not None:
                 payload["recompute"] = recompute_summary
@@ -1690,6 +1699,15 @@ async def list_task_library():
         page = max(int(request.args.get("page") or 1), 1)
     except (TypeError, ValueError):
         page = 1
+    # "Our clan's tasks" (suggestion #284): only rows saved by this group,
+    # public or private. Admins of that group (or staff) only.
+    owner_raw = (request.args.get("group_id") or "").strip()
+    owner_gid = None
+    if owner_raw:
+        try:
+            owner_gid = int(owner_raw)
+        except ValueError:
+            abort_problem(422, "Invalid group_id", "group_id must be an integer.")
 
     manage_ids = manageable_guild_ids(user_id)
 
@@ -1708,6 +1726,10 @@ async def list_task_library():
                 # any linked guild qualifies.
                 if not admin_gids and not manage_ids:
                     abort_problem(403, "Forbidden", "Event admins only.")
+            if (owner_gid is not None and not superadmin
+                    and owner_gid not in admin_gids):
+                abort_problem(403, "Forbidden",
+                              "Only that clan's admins can list its saved tasks.")
             q = s.query(EventTaskLibraryItem).filter(
                 EventTaskLibraryItem.active.is_(True))
             if not superadmin:
@@ -1715,6 +1737,8 @@ async def list_task_library():
                 if admin_gids:
                     visible.append(EventTaskLibraryItem.group_id.in_(sorted(admin_gids)))
                 q = q.filter(sa_or(*visible))
+            if owner_gid is not None:
+                q = q.filter(EventTaskLibraryItem.group_id == owner_gid)
             if query:
                 like = f"%{query}%"
                 q = q.filter(EventTaskLibraryItem.name.like(like)

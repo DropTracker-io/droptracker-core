@@ -754,6 +754,8 @@ def _detail(s, ev: Event, viewer_id: int | None = None) -> dict:
             "difficulty": getattr(t, "difficulty", None),
             # web187a: the event tab this task shows under (null = "Other").
             "tab": getattr(t, "tab", None),
+            # web188a: parked in the designers' holding area (not drawn).
+            "set_aside": bool(getattr(t, "set_aside", False)),
             # Raw JSON config (item lists, source NPCs) so participants can
             # see exactly which items/NPCs count toward a task.
             "config": t.config or None,

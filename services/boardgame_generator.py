@@ -55,6 +55,10 @@ MIN_TILES, MAX_TILES = 10, 400          # 400 < the board's 512 EventBoardTile c
 # "grid" (2026-09): the numbered Chutes & Ladders board — a boustrophedon
 # grid that starts bottom-left, rendered by build_grid_assets (no hex engine).
 STYLES = ("path", "filled", "grid")
+# How tile tiers run along the track (suggestion #284). "mixed" cycles
+# easy -> medium -> hard -> elite from start to finish; "rising" climbs instead:
+# easy near the start (the bottom rows of the grid) and elite near the finish.
+DIFFICULTY_ORDERS = ("mixed", "rising")
 GRID_COLS = 10
 _MAX_SEED = 2**31 - 1
 
@@ -72,6 +76,7 @@ class GenParams:
     title: str
     subtitle: str
     watermark: str | None
+    difficulty_order: str = "mixed"
 
 
 def normalize_params(
@@ -83,6 +88,7 @@ def normalize_params(
     title=None,
     subtitle=None,
     watermark=None,
+    difficulty_order=None,
 ) -> GenParams:
     """Coerce/clamp the raw request knobs into a valid GenParams. Raises
     ValueError on a hard type problem; clamps everything else into range so a
@@ -109,8 +115,11 @@ def normalize_params(
     title = (str(title).strip() if title else "") or "Gielinor Race"
     subtitle = (str(subtitle).strip() if subtitle else "") or "a DropTracker Board Game"
     watermark = (str(watermark).strip() or None) if watermark else None
+    order = (str(difficulty_order).strip().lower() if difficulty_order else "") or "mixed"
+    if order not in DIFFICULTY_ORDERS:
+        order = "mixed"
     return GenParams(seed, regions, tiles, style, title[:120], subtitle[:120],
-                     watermark[:60] if watermark else None)
+                     watermark[:60] if watermark else None, order)
 
 
 def _clamp_int(value, lo, hi, *, default, name):
@@ -131,9 +140,16 @@ def _canvas_for(tiles: int) -> tuple[int, int]:
     return round(_BASE_W * factor), round(_BASE_H * factor)
 
 
-def _difficulty_for(i: int) -> str:
-    """air -> water -> earth -> fire, repeating (the designer's cycle)."""
-    return EVENT_TASK_DIFFICULTIES[i % len(EVENT_TASK_DIFFICULTIES)]
+def _difficulty_for(i: int, count: int = 0, order: str = "mixed") -> str:
+    """The tier of track tile ``i`` of ``count``.
+
+    "mixed": air -> water -> earth -> fire, repeating (the designer's cycle).
+    "rising": the track split into four even bands, easiest first, so the
+    start is easy and the run to the finish is elite."""
+    tiers = EVENT_TASK_DIFFICULTIES
+    if order == "rising" and count > 0:
+        return tiers[min(len(tiers) - 1, max(0, i) * len(tiers) // count)]
+    return tiers[i % len(tiers)]
 
 
 def build_board(p: GenParams) -> Board:
@@ -161,12 +177,12 @@ def build_board(p: GenParams) -> Board:
     return board
 
 
-def board_to_tiles(board: Board) -> list[dict]:
+def board_to_tiles(board: Board, order: str = "mixed") -> list[dict]:
     """Walk ``board.path`` into a BoardInput ``tiles`` array.
 
     idx follows the path order (0..N-1, contiguous), x/y are the tile's pixel
     centre as a fraction of the canvas, the ends are start/finish and every
-    tile takes a cycled difficulty (admins can retune any tile afterward)."""
+    tile takes a difficulty per ``order`` (admins can retune any tile afterward)."""
     w = float(board.width) or 1.0
     h = float(board.height) or 1.0
     last = len(board.path) - 1
@@ -180,7 +196,7 @@ def board_to_tiles(board: Board) -> list[dict]:
             "idx": i,
             "x": round(min(1.0, max(0.0, t.x / w)), 4),
             "y": round(min(1.0, max(0.0, t.y / h)), 4),
-            "difficulty": _difficulty_for(i),
+            "difficulty": _difficulty_for(i, len(board.path), order),
             "tile_kind": kind,
         })
     return tiles
@@ -273,7 +289,7 @@ def build_grid_assets(p: GenParams) -> dict:
             "idx": i,
             "x": round((x + cell / 2) / width, 4),
             "y": round((y + cell / 2) / height, 4),
-            "difficulty": _difficulty_for(i),
+            "difficulty": _difficulty_for(i, n, p.difficulty_order),
             "tile_kind": "start" if i == 0 else "finish" if i == last else "normal",
         })
 
@@ -321,7 +337,7 @@ def build_board_assets(p: GenParams) -> dict:
         return build_grid_assets(p)
     board = build_board(p)
     svg = render(board, watermark=p.watermark).render()
-    tiles = board_to_tiles(board)
+    tiles = board_to_tiles(board, p.difficulty_order)
     return {
         "svg": svg,
         "tiles": tiles,
