@@ -11,6 +11,7 @@ events where group_id is NULL):
   POST  /api/v1/events/{id}/completions/{completionId}/reject  { note? }  -> { ok }
   POST  /api/v1/events/{id}/award   { task_id, team_id, quantity?, note? } -> { id }
   POST  /api/v1/events/{id}/revoke  { completion_id, note? }               -> { ok }
+  POST  /api/v1/events/{id}/completions/{completionId}/restore            -> { ok, status, restored_with_kill, score_change }
   PATCH /api/v1/events/{id}/tasks/{taskId}  { label?, target?, target_value?,
                                               points?, requires_confirmation? }
 
@@ -488,6 +489,28 @@ async def reject_completion(event_id: int, completion_id: int):
     return private_no_store(jsonify({"ok": True}))
 
 
+@event_admin_bp.post("/events/<int:event_id>/completions/<int:completion_id>/restore")
+async def restore_completion(event_id: int, completion_id: int):
+    """Undo a revoke: the row goes back to the status it had and is applied
+    again like a confirmation (services/event_review.restore)."""
+    user_id = current_user_id()
+
+    def _apply():
+        from services import event_review
+
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            _assert_event_admin(s, user_id, ev)
+            try:
+                return event_review.restore(s, ev, completion_id, user_id)
+            except event_review.ReviewError as e:
+                abort_problem(e.status, e.title, e.detail)
+
+    result = await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return private_no_store(jsonify({"ok": True, **(result or {})}))
+
+
 # --------------------------------------------------------------------------- #
 # Manual award / revoke (event admins — PRD D3/D10; awards stop once the
 # event has ended, revoke stays available for post-event corrections)
@@ -907,8 +930,10 @@ async def revoke_completion(event_id: int):
             summary = _engine().revoke_ledger_row(s, comp)
             # A revoked BotW kill takes its clanmate / learner bonus rows
             # with it (they were written for that kill alone).
-            cascaded = []
+            cascaded, cascaded_status = [], {}
             for sibling in _engine().kill_bonus_siblings(s, comp):
+                # Remembered so a restore can put each row back as it was.
+                cascaded_status[str(sibling.id)] = sibling.status
                 sibling.status = "revoked"
                 sibling.acted_by_user_id = user_id
                 _engine().revoke_ledger_row(s, sibling)
@@ -917,6 +942,7 @@ async def revoke_completion(event_id: int):
             after["recomputed"] = summary
             if cascaded:
                 after["revoked_with_kill"] = cascaded
+                after["revoked_with_kill_status"] = cascaded_status
             s.add(AuditLog(
                 actor_user_id=user_id,
                 group_id=ev.group_id,

@@ -67,7 +67,7 @@ def _category_for(action: str) -> str:
         return "approval"
     if action == "event.award":
         return "manual_award"
-    if action == "event.revoke":
+    if action in ("event.revoke", "event.completion.restore"):
         return "revoke"
     if action.startswith("event.task."):
         return "task"
@@ -102,7 +102,7 @@ def _audit_action_clause(categories: set):
     if "manual_award" in categories:
         clauses.append(AuditLog.action == "event.award")
     if "revoke" in categories:
-        clauses.append(AuditLog.action == "event.revoke")
+        clauses.append(AuditLog.action.in_(["event.revoke", "event.completion.restore"]))
     if "task" in categories:
         clauses.append(AuditLog.action.like("event.task.%"))
     if "settings" in categories:
@@ -467,6 +467,7 @@ _ACTION_VERB = {
     "event.completion.reject": "rejected a submission",
     "event.award": "manually awarded",
     "event.revoke": "revoked a completion",
+    "event.completion.restore": "restored a revoked completion",
     "event.task.create": "added task",
     "event.task.update": "edited task",
     "event.task.delete": "deleted task",

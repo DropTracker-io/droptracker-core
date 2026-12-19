@@ -207,3 +207,151 @@ def reject(s, ev, completion_id: int, actor_user_id: Optional[int],
     publish_pending_update(s, ev, comp)
     if settle_clan:
         _settle_clan(s, ev, comp, "reject", actor_user_id)
+
+
+# ── Restore (undo a revoke) ──────────────────────────────────────────────────
+# A revoke is an admin correction, and corrections are sometimes wrong. Restore
+# puts the row back the way the revoke found it: the status it had (auto /
+# confirmed / manual), the note the revoke may have overwritten, and any BotW
+# clanmate / learner bonus rows the revoke took down with it. The row then goes
+# through the same engine apply as a confirmation, so points, bingo cells,
+# lines and the live board come back exactly as if it had just been approved.
+
+RESTORABLE_STATUSES = ("auto", "confirmed", "manual")
+
+
+def _revoke_audit(s, event_id: int, completion_id: int):
+    """``(before, after)`` dicts of the newest ``event.revoke`` audit row for
+    this completion, or ``(None, None)`` (rows revoked by a cascade or before
+    the audit trail existed have none)."""
+    from db.models import AuditLog
+
+    row = (s.query(AuditLog)
+           .filter(AuditLog.event_id == event_id,
+                   AuditLog.action == "event.revoke",
+                   AuditLog.target == f"web_event_completions.{completion_id}")
+           .order_by(AuditLog.id.desc())
+           .first())
+    if row is None:
+        return None, None
+
+    def _parse(raw):
+        try:
+            data = json.loads(raw) if raw else None
+        except (ValueError, TypeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    return _parse(row.before), _parse(row.after)
+
+
+def restored_status(comp, before: Optional[dict]) -> str:
+    """The status a revoked row goes back to: what it was when revoked, else
+    the best guess from how it was recorded (an admin award is ``manual``,
+    anything else was reviewed or counted on its own — ``confirmed``)."""
+    status = (before or {}).get("status")
+    if status in RESTORABLE_STATUSES:
+        return status
+    return "manual" if (comp.source_type or "") == "manual" else "confirmed"
+
+
+def restore(s, ev, completion_id: int, actor_user_id: Optional[int],
+            audit_extra: Optional[dict] = None) -> dict:
+    """revoked -> its earlier applied status, re-applied through the engine.
+    Commits. Returns ``{"status", "restored_with_kill", "score_change"}``."""
+    from db.models import AuditLog, EventCompletion, EventTask
+    from services import event_credit_receipt, event_engine
+
+    # Same rule as confirm and award: an ended event's standings are settled
+    # and re-applying would post completion messages after the wrap-up.
+    if ev.status == "past":
+        raise ReviewError(
+            409, "Event has ended",
+            "This event is over — a revoked completion can no longer be "
+            "restored.")
+    comp = (s.query(EventCompletion)
+            .filter(EventCompletion.id == completion_id,
+                    EventCompletion.event_id == ev.id)
+            .with_for_update()
+            .first())
+    if comp is None:
+        raise ReviewError(404, "Completion not found",
+                          f"No completion {completion_id} in this event.")
+    if comp.status != "revoked":
+        raise ReviewError(
+            409, "Not revoked",
+            f"Completion {completion_id} is '{comp.status}'; only revoked rows "
+            f"can be restored.")
+    if (comp.source_type or "") == "bonus":
+        # Line / blackout bonuses follow the board: they come back by
+        # themselves when the completions that earned them are restored.
+        raise ReviewError(
+            409, "Bonus rows can't be restored",
+            "Line and blackout bonuses are re-awarded automatically once the "
+            "completions that earned them are restored.")
+
+    task_row = s.query(EventTask).filter(EventTask.id == comp.task_id).first()
+    if task_row is None:
+        raise ReviewError(409, "Task is gone",
+                          "This completion's task no longer exists.")
+    task = event_engine._task_to_dict(task_row)
+    # Something else may have covered the same need since the revoke (the
+    # same item from another drop, a player's later kill): restoring would
+    # then add a row that moves nothing, the same dead weight the worker
+    # refuses to record.
+    if not event_engine._row_advances_progress(s, task, comp.team_id, comp):
+        raise ReviewError(
+            409, "Already covered",
+            "Another completion has credited this since it was revoked, so "
+            "restoring it would change nothing. Revoke that one first if this "
+            "is the one that should count.")
+
+    revoke_before, revoke_after = _revoke_audit(s, ev.id, completion_id)
+    before = snapshot(comp)
+    credit_before = event_credit_receipt.capture(
+        s, event_id=ev.id, task=task, team_id=comp.team_id,
+        player_id=comp.player_id)
+    comp.status = restored_status(comp, revoke_before)
+    comp.acted_by_user_id = actor_user_id
+    if revoke_before is not None and "note" in revoke_before:
+        comp.note = revoke_before.get("note")
+    event_engine.apply_completion(s, comp)
+
+    # BotW: the kill's clanmate / learner bonus rows went down with it.
+    restored_kill = []
+    sibling_ids = [int(i) for i in ((revoke_after or {}).get("revoked_with_kill") or [])
+                   if isinstance(i, int)]
+    if sibling_ids:
+        siblings = (s.query(EventCompletion)
+                    .filter(EventCompletion.id.in_(sibling_ids),
+                            EventCompletion.event_id == ev.id,
+                            EventCompletion.status == "revoked")
+                    .with_for_update()
+                    .all())
+        for sib in siblings:
+            if not event_engine._row_advances_progress(s, task, sib.team_id, sib):
+                continue  # its player has since reached the rule's cap
+            prior = ((revoke_after or {}).get("revoked_with_kill_status") or {}).get(str(sib.id))
+            sib.status = prior if prior in RESTORABLE_STATUSES else "auto"
+            sib.acted_by_user_id = actor_user_id
+            event_engine.apply_completion(s, sib)
+            restored_kill.append(sib.id)
+
+    score_change = event_credit_receipt.finish(
+        s, credit_before, event_id=ev.id, task=task,
+        team_id=comp.team_id, player_id=comp.player_id)
+    extra = dict(audit_extra or {})
+    if restored_kill:
+        extra["restored_with_kill"] = restored_kill
+    s.add(AuditLog(
+        actor_user_id=actor_user_id,
+        group_id=ev.group_id,
+        event_id=ev.id,
+        action="event.completion.restore",
+        target=f"web_event_completions.{completion_id}",
+        before=before,
+        after=_after(comp, extra),
+    ))
+    s.commit()
+    return {"status": comp.status, "restored_with_kill": restored_kill,
+            "score_change": score_change}
