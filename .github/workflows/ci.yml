@@ -29,8 +29,12 @@ jobs:
       # checkout lacks turns itself off rather than failing, so without this the
       # log cannot tell "5200 passed" from "5200 passed and the parity checks
       # have not run since March".
+      # -n auto spreads the suite over the runner's cores (pytest-xdist). Every
+      # worker collects on its own and must see the same test ids, so a
+      # parametrize value built at import time has to be deterministic (no
+      # timestamps, no set ordering).
       - name: Run unit tests
-        run: python -m pytest tests/unit/ -q --tb=short -rs
+        run: python -m pytest tests/unit/ -q --tb=short -rs -n auto
 
   # The edge Worker sits in front of POST /webhook and decides whether a
   # submission is answered 200. Its contract tests encode the 2026-08-18 lesson

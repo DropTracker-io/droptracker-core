@@ -720,6 +720,37 @@ def mock_group():
     return group
 
 
+@pytest.fixture(scope="session", autouse=True)
+def shared_web_api_app():
+    """Build the website API app once per test session.
+
+    ``web_api.create_app()`` registers ~670 routes, and werkzeug compiles each
+    one on registration: about 0.5 s per call, more on a busy box. Route tests
+    call it for every test, which was 6 of the suite's 8.5 minutes
+    (2026-12-19). The app holds no per-test state (handlers look their
+    dependencies up at call time, so monkeypatching still works), so every
+    ``web_api.create_app()`` in the suite now returns the same app.
+
+    A test that changes something create_app itself reads (an env var such as
+    ``WEB_API_CORS_ORIGINS``, a blueprint list) must build its own with
+    ``web_api.create_app.fresh()``.
+    """
+    import web_api
+
+    real = web_api.create_app
+    built = []
+
+    def create_app():
+        if not built:
+            built.append(real())
+        return built[0]
+
+    create_app.fresh = real
+    web_api.create_app = create_app
+    yield
+    web_api.create_app = real
+
+
 @pytest.fixture(autouse=True)
 def ensure_event_loop():
     """Structural order-independence guard for the whole unit suite.

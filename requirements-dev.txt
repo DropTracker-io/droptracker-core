@@ -5,3 +5,6 @@
 pytest~=9.2.0
 pytest-asyncio>=0.23,<2
 pytest-mock>=3.12,<4
+# Runs the unit suite across the CI runner's cores (ci.yml: -n auto).
+# Optional locally: without it, pytest runs serially as before.
+pytest-xdist>=3.6,<4
