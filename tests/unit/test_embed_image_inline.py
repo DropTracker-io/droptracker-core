@@ -214,3 +214,26 @@ async def test_saved_large_image_reaches_the_embed_and_the_upload():
 async def test_template_without_large_image_has_none():
     embed = await _ops_with_template(None).get_group_embed("drop", 463)
     assert embed.image is None
+
+
+# ── {total_value} ─────────────────────────────────────────────────────────────
+# The embed editor documents and previews {total_value} as "1,624,461"; the
+# bot sent the bare number ("20091"). Short form stays {item_value}.
+
+def test_total_value_has_thousands_separators():
+    from utils.format import format_exact_value
+
+    assert format_exact_value(20091) == "20,091"
+    assert format_exact_value(1624461) == "1,624,461"
+    assert format_exact_value(999) == "999"
+    assert format_exact_value(0) == "0"
+    assert format_exact_value(None) == "0"
+
+
+def test_total_value_inside_a_code_block_template():
+    # Rinev's field: ```{total_value}``` with the value's own backticks.
+    from utils.format import format_exact_value, replace_placeholders_in_text
+
+    out = replace_placeholders_in_text(
+        "```{total_value}```", {"{total_value}": f"`{format_exact_value(20091)}`"})
+    assert out == "```20,091```"

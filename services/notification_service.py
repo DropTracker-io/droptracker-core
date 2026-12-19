@@ -29,7 +29,7 @@ from utils.app_emojis import emoji as app_emoji, with_skill_icons
 from utils.game_emojis import emoji_for_item, emoji_for_item_id
 from utils.redis import redis_client
 from utils.messages import confirm_new_npc, confirm_new_item, name_change_message, new_player_message
-from utils.format import format_number, replace_placeholders, replace_placeholders_in_text, convert_from_ms, normalize_player_display_equivalence
+from utils.format import format_number, format_exact_value, replace_placeholders, replace_placeholders_in_text, convert_from_ms, normalize_player_display_equivalence
 from utils.site_urls import PREMIUM_URL, WEBSITE_URL, group_link, player_link
 from utils.pet_notifications import DUPE_NOTIFICATION_TYPE as PET_DUPE_TYPE
 from db.app_logger import AppLogger
@@ -4798,7 +4798,7 @@ class NotificationService:
                 "{kill_count}": str(kill_count),
                 "{item_value}": item_value_text,
                 "{quantity}": "`" + str(quantity) + "`",
-                "{total_value}": "`" + str(total_value) + "`",
+                "{total_value}": "`" + format_exact_value(total_value) + "`",
                 "{player_name}": player_link(player_name, player_id),
                 "{player_name_plain}": player_name,
                 # Prefer video for display; keep image_url for attachments/local files.

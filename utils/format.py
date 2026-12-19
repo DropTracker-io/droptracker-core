@@ -58,6 +58,18 @@ def format_number(number):
         return f"{number:,}"
 
 
+
+def format_exact_value(number) -> str:
+    """A GP amount in full with thousands separators: 20091 -> "20,091".
+
+    What the embed editor documents and previews for {total_value}; the short
+    form ("20.09K") is format_number, behind {item_value}.
+    """
+    try:
+        return f"{int(float(number or 0)):,}"
+    except (TypeError, ValueError):
+        return "0"
+
 def get_current_partition() -> int:
     """
         Returns the naming scheme for a partition of drops

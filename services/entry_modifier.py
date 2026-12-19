@@ -199,7 +199,7 @@ async def _rebuild_notification_embed(drop, player, item, npc, group_id, db):
     """
     from db.ops import DatabaseOperations, get_formatted_name
     from db.entitlements import has_custom_embeds
-    from utils.format import replace_placeholders, format_number
+    from utils.format import replace_placeholders, format_number, format_exact_value
 
     db_ops = DatabaseOperations()
 
@@ -343,7 +343,7 @@ async def _rebuild_notification_embed(drop, player, item, npc, group_id, db):
         "{kill_count}": str(kill_count),
         "{item_value}": f"`{format_number(total_value)}`",
         "{quantity}": f"`{quantity}`",
-        "{total_value}": f"`{total_value}`",
+        "{total_value}": f"`{format_exact_value(total_value)}`",
         "{player_name}": player_link(player_name, player_id),
         "{image_url}": video_url or image_url,
         "{video_url}": video_url,
