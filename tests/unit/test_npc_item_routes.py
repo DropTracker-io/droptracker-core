@@ -411,3 +411,72 @@ class TestRankItemMatches:
     def test_limit_applies_after_ranking(self):
         candidates = [(f"Item {i:02d}", i, [i]) for i in range(40)]
         assert len(evr._rank_item_matches("item", candidates, lambda n, ids: True)) == 25
+
+
+class TestPetLedger:
+    """Pet receipts live in player_pets; most never reach ``drops`` (bug: pet
+    item pages read as never received). See items._uncovered_pets."""
+
+    from datetime import datetime as _dt
+
+    T = _dt(2026, 12, 19, 9, 57, 25)
+
+    def test_pet_without_any_drop_row_counts(self):
+        pets = [(1, 10, self.T)]
+        assert items._uncovered_pets(pets, []) == pets
+
+    def test_pet_also_sent_as_a_drop_is_not_counted_twice(self):
+        from datetime import timedelta
+        pets = [(1, 10, self.T)]
+        drops = [(10, self.T - timedelta(seconds=1))]
+        assert items._uncovered_pets(pets, drops) == []
+
+    def test_drop_far_from_the_pet_row_does_not_cover_it(self):
+        from datetime import timedelta
+        pets = [(1, 10, self.T)]
+        drops = [(10, self.T + timedelta(days=30))]  # a later duplicate pet
+        assert items._uncovered_pets(pets, drops) == pets
+
+    def test_another_players_drop_does_not_cover_it(self):
+        pets = [(1, 10, self.T)]
+        assert items._uncovered_pets(pets, [(11, self.T)]) == pets
+
+    def test_undated_pet_row_covered_by_any_drop_of_that_player(self):
+        assert items._uncovered_pets([(1, 10, None)], [(10, self.T)]) == []
+        assert items._uncovered_pets([(1, 10, None)], []) == [(1, 10, None)]
+
+    def _stats(self):
+        return {
+            "lifetime": {"loot": items.money(0), "quantity": 2, "drop_count": 2,
+                         "unique_players": 2, "last_drop_ts": 100},
+            "month": {"partition": 202612, "loot": items.money(0), "quantity": 1,
+                      "drop_count": 1, "unique_players": 1},
+            "top_receivers": [],
+        }
+
+    def test_stats_add_receipts_and_new_receivers_only(self):
+        from datetime import datetime
+        extra = [
+            (1, 10, datetime(2026, 12, 19, 12, 0)),  # this month, known player
+            (2, 11, datetime(2026, 11, 2, 12, 0)),   # last month, new player
+            (3, 12, None),                            # undated, new player
+        ]
+        out = items._add_pets_to_stats(self._stats(), extra, 202612,
+                                       known_players={10}, known_month_players=set())
+        assert out["lifetime"]["drop_count"] == 5
+        assert out["lifetime"]["quantity"] == 5
+        assert out["lifetime"]["unique_players"] == 4
+        assert out["lifetime"]["last_drop_ts"] == int(datetime(2026, 12, 19, 12, 0).timestamp())
+        assert out["month"]["drop_count"] == 2
+        assert out["month"]["unique_players"] == 2
+        assert out["lifetime"]["loot"]["value"] == 0
+
+    def test_stats_untouched_without_pets(self):
+        assert items._add_pets_to_stats(self._stats(), [], 202612, set(), set()) == self._stats()
+
+    def test_duplicate_ledger_rows_collapse_to_the_earliest(self):
+        from datetime import timedelta
+        a = (1, 10, self.T)
+        b = (2, 10, self.T + timedelta(minutes=5))
+        c = (3, 11, None)
+        assert items._one_per_player([b, a, c]) == [a, c]
