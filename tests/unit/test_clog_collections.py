@@ -80,6 +80,21 @@ class TestCompletedPage:
         held = [13262, 13273, 7979, 13274, 13275, 13276, 13277, 13265]
         assert completed_page(_Session(held), 1, 4151, "Abyssal whip") == "Abyssal Sire"
 
+    # My Notes: 26 slots, ids 11341-11366, every one named "Ancient page".
+    NOTES = list(range(11341, 11367))
+
+    def test_one_ancient_page_does_not_complete_my_notes(self):
+        # The #285 find: the name matched all 26 slots, so any page "completed" it.
+        assert completed_page(_Session([]), 1, 11341, "Ancient page") is None
+        assert completed_page(_Session(self.NOTES[:5]), 1, 11341, "Ancient page") is None
+
+    def test_last_ancient_page_by_id_still_completes(self):
+        assert completed_page(_Session(self.NOTES[:-1]), 1, self.NOTES[-1], "Ancient page") == "My Notes"
+
+    def test_repeated_name_alone_never_vouches(self):
+        # No usable id and a name shared by 26 slots: can't tell which is new.
+        assert completed_page(_Session(self.NOTES[:-1]), 1, None, "Ancient page") is None
+
     def test_not_a_slot_never_queries(self):
         session = _Session([])
         assert completed_page(session, 1, 995, "Coins") is None
