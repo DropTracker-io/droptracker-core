@@ -480,3 +480,30 @@ class TestPetLedger:
         b = (2, 10, self.T + timedelta(minutes=5))
         c = (3, 11, None)
         assert items._one_per_player([b, a, c]) == [a, c]
+
+
+class TestRankByCount:
+    """Zero-value items (pets, untradeables) rank top receivers by how many
+    each player has obtained, not by GP (everyone ties at 0)."""
+
+    def test_clog_count_beats_tracked_when_higher(self):
+        # Player 1: tracked once, but 3 in the collection log.
+        rows = items._rank_by_count([(1, 1, 1), (2, 2, 2)], [], [(1, 3)], set(), 10)
+        assert [(r[0], r[2], r[3]) for r in rows] == [(1, 3, 1), (2, 2, 2)]
+
+    def test_pet_ledger_rows_count_for_players_without_drops(self):
+        rows = items._rank_by_count([], [(7, 5, None), (8, 6, None)], [(6, 2)], set(), 10)
+        assert [(r[0], r[2]) for r in rows] == [(6, 2), (5, 1)]
+
+    def test_tracked_beats_a_stale_clog(self):
+        rows = items._rank_by_count([(1, 4, 4)], [], [(1, 2)], set(), 10)
+        assert rows == [(1, 0, 4, 4)]
+
+    def test_hidden_players_dropped_and_limit_applied(self):
+        clog = [(i, 10 - i) for i in range(1, 6)]
+        rows = items._rank_by_count([], [], clog, {1}, 2)
+        assert [r[0] for r in rows] == [2, 3]
+
+    def test_ties_break_on_tracked_receipts_then_player_id(self):
+        rows = items._rank_by_count([(9, 1, 1)], [], [(4, 1), (9, 1), (3, 1)], set(), 10)
+        assert [r[0] for r in rows] == [9, 3, 4]
