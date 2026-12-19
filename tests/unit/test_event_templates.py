@@ -334,6 +334,8 @@ class TestSnapshot:
             # Recurring schedule rule (web82a) — recompiled against the new
             # run's dates on instantiate; None for a continuous event.
             "schedule": None,
+            # web187a: task tabs (off and empty on an untabbed event).
+            "task_tabs": {"enabled": False, "tabs": []},
             # The owning clan's clan-point payout (web114a); none configured.
             "clan_points": None,
         }
@@ -468,6 +470,26 @@ class TestInstantiate:
         audit = next(a for a in s.added if isinstance(a, FakeAudit))
         assert audit.action == "event.template.instantiate"
         assert s.committed
+
+    async def test_task_tabs_travel_and_unknown_keys_drop(self, client, monkeypatch):
+        # web187a: the tab list and each task's tab come back; a task naming
+        # a tab the list doesn't have lands in no tab rather than a dead key.
+        payload = _payload(task_tabs={"enabled": True, "tabs": [
+            {"key": "easy", "label": "Easy"}, {"key": "hard", "label": "Hard"}]})
+        payload["tasks"][0]["tab"] = "hard"
+        payload["tasks"][1]["tab"] = "raids"
+        group = SimpleNamespace(group_id=42, guild_id="777")
+        s = _S([_template(payload=json.dumps(payload))], [group])
+        _wire(monkeypatch, s)
+        r = await client.post("/api/v1/event-templates/33/instantiate",
+                              json={"group_id": 42, "starts_at": 1780000000})
+        assert r.status_code == 200
+        ev = next(a for a in s.added if isinstance(a, FakeEvent))
+        assert json.loads(ev.task_tabs) == [{"key": "easy", "label": "Easy"},
+                                            {"key": "hard", "label": "Hard"}]
+        assert ev.task_tabs_enabled is True
+        tasks = [a for a in s.added if isinstance(a, FakeTask)]
+        assert [t.tab for t in tasks] == ["hard", None]
 
     async def test_skipped_tasks_reported_and_cells_unbound(self, client, monkeypatch):
         def _picky_validate(sess, body):

@@ -994,6 +994,7 @@ async def update_task(event_id: int, task_id: int):
                 "visibility": task.visibility,
                 "config": task.config or None,
                 "requires_confirmation": bool(task.requires_confirmation),
+                "tab": getattr(task, "tab", None),
             }
             if "label" in body:
                 label = (body.get("label") or "").strip()
@@ -1040,6 +1041,11 @@ async def update_task(event_id: int, task_id: int):
                 task.points = points
             if "requires_confirmation" in body:
                 task.requires_confirmation = bool(body.get("requires_confirmation"))
+            if "tab" in body:
+                # web187a: the event tab this task shows under; null = none.
+                from web_api.routes.events import clean_task_tab_or_422
+
+                task.tab = clean_task_tab_or_422(ev, body.get("tab"))
             if "difficulty" in body:
                 # Board-game tier (web44a). Null clears it. Per the product
                 # brief, editing here also updates the task's library copy
@@ -1064,6 +1070,7 @@ async def update_task(event_id: int, task_id: int):
                 "visibility": task.visibility,
                 "config": task.config or None,
                 "requires_confirmation": bool(task.requires_confirmation),
+                "tab": getattr(task, "tab", None),
             }
 
             # ── Live-edit retroactivity (web68a) ─────────────────────────────

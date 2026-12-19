@@ -561,6 +561,11 @@ class Event(Base):
     # the event ends.
     partial_points_display = Column(String(16), nullable=False, default="folded",
                                     server_default="folded")
+    # web187a: tasks split into named tabs on the event page (Easy / Medium /
+    # Hard, or "Raids", "Bonus"...). JSON [{"key", "label"}] in tab order,
+    # kept while the switch is off. See web_api/event_task_tabs.py.
+    task_tabs = Column(Text, nullable=True)
+    task_tabs_enabled = Column(Boolean, nullable=False, default=False, server_default="0")
     activated_at = Column(DateTime, nullable=True)
     ended_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -618,6 +623,9 @@ class EventTask(Base):
     # library row when a task is added so difficulty-tiles have a filterable
     # roll pool; NULL on tasks that never set one (bingo/standard don't care).
     difficulty = Column(String(24), nullable=True)
+    # web187a: the key of the event tab this task shows under (Event.task_tabs);
+    # null, or a key no longer on the event, shows under "Other".
+    tab = Column(String(24), nullable=True)
 
 
 class EventTeam(Base):
