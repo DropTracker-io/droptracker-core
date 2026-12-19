@@ -1,0 +1,22 @@
+# Fires droptracker-auto-release.service every 10 minutes.
+#
+# With the 15-minute settle time, a pushed fix goes live roughly 15-35 minutes
+# after its last commit (plus one test run). A pass that is still running when
+# the next tick comes is simply not started twice (oneshot), and the release
+# lock keeps it off a manual `scripts.release apply`.
+#
+# Install:  sudo cp deploy/systemd/droptracker-auto-release.{service,timer} /etc/systemd/system/
+#           sudo systemctl daemon-reload
+#           sudo systemctl enable --now droptracker-auto-release.timer
+
+[Unit]
+Description=DropTracker automatic release trigger (every 10 minutes)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+AccuracySec=30s
+Unit=droptracker-auto-release.service
+
+[Install]
+WantedBy=timers.target

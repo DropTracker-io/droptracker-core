@@ -23,7 +23,11 @@ child process load fresh code on every run.
     python -m scripts.release status            # what is stale, and why
     python -m scripts.release plan              # the restarts, in order
     python -m scripts.release plan --files web_api/routes/me.py
-    python -m scripts.release apply --yes       # do it (owner's call)
+    python -m scripts.release apply --yes       # do it by hand
+
+Normally nobody runs ``apply``: ``scripts/auto_release.py`` (a timer) does it
+once the code is committed, pushed, settled and passing its tests, and DMs the
+owner what went live.
 
 ``apply`` restarts one unit at a time, waits for it to be active (and its HTTP
 health check, where it has one) before the next, and stops at the first
@@ -346,6 +350,16 @@ def web_staleness(web: str = WEB_REPO) -> Staleness:
 
 
 STRANDED_HOURS = 12
+AUTO_STATE_PATH = os.path.join(REPO, "logs", "auto_release_state.json")
+
+
+def auto_release_hold(path: str = AUTO_STATE_PATH) -> str:
+    """Why scripts/auto_release.py last declined to release, if it did."""
+    try:
+        with open(path) as fh:
+            return str((json.load(fh).get("hold") or {}).get("reason") or "")
+    except Exception:
+        return ""
 
 
 def stranded_rows(now: float | None = None, hours: float = STRANDED_HOURS,
@@ -399,6 +413,9 @@ def stranded_rows(now: float | None = None, hours: float = STRANDED_HOURS,
             more = f" and {len(newer) - 3} more" if len(newer) > 3 else ""
             detail = (f"{len(newer)} changed file(s) not live for {waiting / 3600:.0f} h "
                       f"({sample}{more}). See `python -m scripts.release plan`")
+            held = auto_release_hold()
+            if held:
+                detail += f". Auto-release is holding it: {held}"
         rows.append((f"stranded:{unit}", f"Code on disk not live: {unit}", ok, detail))
     return rows
 
@@ -503,6 +520,58 @@ def _healthy(unit: Unit | None, name: str, timeout: float = 90) -> bool:
     return False
 
 
+LOCK_PATH = os.path.join(REPO, "logs", "release.lock")
+
+
+class ReleaseBusy(RuntimeError):
+    """Another release (by hand or scripts/auto_release.py) is running."""
+
+
+class release_lock:
+    """One release at a time across processes: ``apply`` by hand and the
+    auto-release timer must never restart units over each other. Non-blocking:
+    a second release gives up rather than queueing behind the first."""
+
+    def __enter__(self):
+        import fcntl
+
+        os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+        self._fh = open(LOCK_PATH, "a")
+        try:
+            fcntl.flock(self._fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self._fh.close()
+            raise ReleaseBusy("another release is running")
+        return self
+
+    def __exit__(self, *exc):
+        import fcntl
+
+        fcntl.flock(self._fh, fcntl.LOCK_UN)
+        self._fh.close()
+        return False
+
+
+def web_dirty_files(web: str = WEB_REPO) -> set[str]:
+    """Uncommitted tracked web files that a deploy would build."""
+    return {f for f in dirty_files(web)
+            if f in WEB_SOURCE_FILES or any(f.startswith(d + "/") for d in WEB_SOURCE_DIRS)}
+
+
+def dirty_blockers(units: list[str]) -> list[str]:
+    """Uncommitted files that would go live with ``units``: someone else's
+    half-finished work, since every service loads the working tree."""
+    backend = [u for u in units if u != WEB_UNIT]
+    out: set[str] = set()
+    if backend:
+        every = unit_files(REPO, _redis())
+        loaded = set().union(*(every[u][0] for u in backend if u in every))
+        out |= dirty_files(REPO) & loaded
+    if WEB_UNIT in units:
+        out |= {f"web/{f}" for f in web_dirty_files()}
+    return sorted(out)
+
+
 def cmd_apply(args) -> int:
     units = plan_from(args)
     if not units:
@@ -512,16 +581,29 @@ def cmd_apply(args) -> int:
         cmd_plan(args)
         print("\nRe-run with --yes to restart these.")
         return 1
-    if not args.allow_dirty:
-        every = unit_files(REPO, _redis())
-        loaded = set().union(*(every[u][0] for u in units if u in every)) if units else set()
-        dirty = sorted(dirty_files(REPO) & loaded)
+    try:
+        with release_lock():
+            return _apply_checked(units, allow_dirty=args.allow_dirty)
+    except ReleaseBusy:
+        print("Refusing: another release is running (by hand or the auto-release timer).")
+        return 4
+
+
+def _apply_checked(units: list[str], allow_dirty: bool = False) -> int:
+    if not allow_dirty:
+        dirty = dirty_blockers(units)
         if dirty:
             print("Refusing: these files have uncommitted changes and would go live:")
             for f in dirty:
                 print(f"  {f}")
             print("Commit them, or check whose they are and pass --allow-dirty.")
             return 2
+    return apply_units(units)
+
+
+def apply_units(units: list[str]) -> int:
+    """Restart ``units`` in order, each healthy before the next; stop at the
+    first failure. The caller holds ``release_lock`` and has checked them."""
     by_name = {u.name: u for u in UNITS}
     for name in units:
         print(f"-> {name} ...", flush=True)
