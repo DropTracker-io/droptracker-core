@@ -828,7 +828,8 @@ def _npc_category_index() -> dict:
 
     # Tracked content the encounter list leaves out (no KC task to size).
     index: dict = {"fractured-archive": "raids", "tempoross": "skilling",
-                   "wintertodt": "skilling", "zalcano": "skilling"}
+                   "wintertodt": "skilling", "zalcano": "skilling",
+                   "elder-chaos-druid": "wilderness"}
     for enc in ENCOUNTERS:
         category = enc.get("category")
         if not category or category == "general":
@@ -852,10 +853,28 @@ def _npc_category(npc_name) -> str:
         index = _npc_category_index()
         if key in index:
             return index[key]
+        if key.startswith("revenant-"):
+            return "wilderness"
         base = npc_base_slug(key)
         return index.get(base, "other") if base else "other"
     except Exception:
         return "other"
+
+
+def npc_names_category(names) -> str:
+    """One heading for a bundle of names (a Loot Sweep set's NPCs plus its
+    labels): the most common catalogued category among them, ``other`` when
+    none is catalogued. Ties go to the first name's category."""
+    counts: dict = {}
+    for name in names:
+        if not name:
+            continue
+        cat = _npc_category(name)
+        if cat != "other":
+            counts[cat] = counts.get(cat, 0) + 1
+    if not counts:
+        return "other"
+    return max(counts, key=lambda c: counts[c])
 
 
 def _fold_npc_boxes(months):

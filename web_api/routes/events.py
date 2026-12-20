@@ -2848,6 +2848,7 @@ async def get_loot_sweep_board(event_id: int):
     """
     # Lazy: services is stubbed by the unit-test conftest.
     from db import NpcList
+    from web_api.routes.profiles import npc_names_category
     from services.loot_sweep import (LootSweepConfig, counts_from_rows, score_counts,
                                      icon_ids_for, _norm)
 
@@ -2970,6 +2971,12 @@ async def get_loot_sweep_board(event_id: int):
                 base["sets"].append({
                     "task_id": task.id,
                     "label": task.label,
+                    # Content heading for the board's category tabs (raids,
+                    # gwd, dt2, bosses, slayer, wilderness, group, skilling,
+                    # other), from the same classifier as the loot tracker.
+                    "category": npc_names_category(
+                        [n for g in cfg.groups for n in g.npcs]
+                        + [g.label for g in cfg.groups] + [task.label]),
                     "decay_percent": cfg.decay_percent,
                     "decay_mode": cfg.decay_mode,
                     "set_bonus_points": cfg.set_bonus_points,
