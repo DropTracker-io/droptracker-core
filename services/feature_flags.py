@@ -65,6 +65,11 @@ FLAGS: dict[str, Flag] = {f.key: f for f in [
          "Event sites (web186a): groups may claim an osrs.site address for an "
          "event and design it in the page builder. Target pilot groups; the "
          "claim route checks it per host group.", default=False),
+    Flag("event_server_clan_roles",
+         "Event servers: the webhook bot gives each participating clan's members a "
+         "'{Clan}' role and its owner/admins/event managers a '{Clan} - Staff' role "
+         "(services/event_server_roles.py). On by default; turn off to stop it.",
+         default=True, client=False),
 ]}
 
 

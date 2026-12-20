@@ -29,6 +29,7 @@ from services.points import award_points_to_player
 from services import discord_roles
 from services import discord_membership
 from services import reaction_roles
+from services import event_server_roles
 from services import nitro_attribution
 from services import nitro_notifications
 from services import webhook_catchup
@@ -450,6 +451,96 @@ async def on_member_add(event: MemberAdd):
             await asyncio.to_thread(discord_membership.mark_joined, event.member.id)
     except Exception as e:
         print(f"[roles] member join handling failed: {e}")
+    try:
+        if str(event.guild_id) in _evsrv_guilds:
+            await asyncio.to_thread(_evsrv_wake, str(event.guild_id), str(event.member.id))
+            _evsrv_dirty.set()
+    except Exception as e:
+        print(f"[evsrv-roles] member join handling failed: {e}")
+
+
+# --- Clan roles in event servers (services/event_server_roles.py) -----------------
+# A pass per event server when someone joins one, when who-should-have-what
+# changes (checked every minute from the database) and every few minutes anyway.
+_evsrv_dirty = asyncio.Event()
+_evsrv_started = False
+_evsrv_guilds: set = set()
+_EVSRV_CHECK_SECONDS = 60
+_EVSRV_FULL_SECONDS = 300
+_EVSRV_DEBOUNCE_SECONDS = 3
+
+
+def _evsrv_wake(guild_id: str, discord_id: str) -> None:
+    """A joiner the core bot is waiting on gets their roster role on its next pass."""
+    from utils.redis import redis_client
+    with Session() as s:
+        n = event_server_roles.wake_absentees(s, redis_client.client, guild_id, discord_id)
+    if n:
+        print(f"[evsrv-roles] {discord_id} joined {guild_id}: woke {n} roster row(s)")
+
+
+def _evsrv_load():
+    from services import feature_flags
+    with Session() as s:
+        if not feature_flags.is_enabled("event_server_clan_roles", session=s):
+            return None, set()
+        wants = event_server_roles.load_wants(s)
+        reserved = {g: event_server_roles.roster_role_ids(s, g) for g in wants}
+        return wants, reserved
+
+
+async def _evsrv_fetch_members(http, guild_id):
+    return await discord_roles.fetch_guild_members(http, guild_id)
+
+
+async def _evsrv_loop():
+    from utils.redis import redis_client
+    await asyncio.sleep(60)  # let the gateway settle first
+    last_sig = None
+    last_full = 0.0
+    while not shutdown_event.is_set():
+        try:
+            wants, reserved = await asyncio.to_thread(_evsrv_load)
+            if wants is None:
+                _evsrv_guilds.clear()
+            else:
+                _evsrv_guilds.clear()
+                _evsrv_guilds.update(wants.keys())
+                sig = event_server_roles.wants_signature(wants)
+                due = (_evsrv_dirty.is_set() or sig != last_sig
+                       or time.monotonic() - last_full >= _EVSRV_FULL_SECONDS)
+                if due:
+                    _evsrv_dirty.clear()
+                    clean = True
+                    for guild_id, clans in wants.items():
+                        try:
+                            stats = await event_server_roles.sync_guild(
+                                bot.http, redis_client.client, guild_id, clans,
+                                reserved.get(guild_id, {}), _evsrv_fetch_members)
+                            if any(stats.get(k) for k in ("created", "renamed", "added", "removed",
+                                                          "errors", "deferred", "held_back")):
+                                print(f"[evsrv-roles] {guild_id}: {stats}")
+                            if stats.get("errors") or stats.get("deferred") or stats.get("held_back"):
+                                clean = False
+                        except Exception as e:
+                            clean = False
+                            print(f"[evsrv-roles] pass for {guild_id} failed: {e}")
+                    last_full = time.monotonic()
+                    last_sig = sig if clean else None
+        except Exception as e:
+            # A failed read raises before any plan, so nothing is removed on a
+            # partial read.
+            print(f"[evsrv-roles] sync failed: {e}")
+            last_sig = None
+        deadline = time.monotonic() + _EVSRV_CHECK_SECONDS
+        while not shutdown_event.is_set() and time.monotonic() < deadline:
+            try:
+                await asyncio.wait_for(_evsrv_dirty.wait(),
+                                       timeout=max(0.1, deadline - time.monotonic()))
+                await asyncio.sleep(_EVSRV_DEBOUNCE_SECONDS)  # coalesce a burst of joins
+                break
+            except asyncio.TimeoutError:
+                break
 
 
 @listen(MemberRemove)
@@ -957,6 +1048,10 @@ async def on_startup(event: Startup):
     if not _role_sync_started:
         _role_sync_started = True
         asyncio.create_task(_role_sync_scheduler())
+    global _evsrv_started
+    if not _evsrv_started:
+        _evsrv_started = True
+        asyncio.create_task(_evsrv_loop())
     global _reaction_roles_started
     if not _reaction_roles_started:
         _reaction_roles_started = True

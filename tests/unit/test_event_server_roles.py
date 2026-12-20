@@ -1,0 +1,148 @@
+"""Clan roles in event servers (services/event_server_roles.py): naming, role
+matching and the member diff. The planning is pure; the Discord side is a fake
+HTTP client."""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+from pathlib import Path
+
+_PATH = Path(__file__).resolve().parents[2] / "services" / "event_server_roles.py"
+_spec = importlib.util.spec_from_file_location("services.event_server_roles", _PATH)
+esr = importlib.util.module_from_spec(_spec)
+sys.modules["services.event_server_roles"] = esr
+_spec.loader.exec_module(esr)
+ClanWant = esr.ClanWant
+
+
+def test_names():
+    assert esr.role_names("Renatus") == ("Renatus", "Renatus - Staff")
+    assert esr.team_role_name("Renatus", True) == "Renatus - Roster"
+    assert esr.team_role_name("Renatus", False) == "Renatus"
+    base, staff = esr.role_names("x" * 120)
+    assert len(base) == 100 and len(staff) == 100 and staff.endswith(" - Staff")
+    assert len(esr.team_role_name("x" * 120, True)) == 100
+
+
+def _wants():
+    return {7: ClanWant(7, "Realists", 0x112233, base={"1", "2", "3"}, staff={"3"})}
+
+
+def test_plan_roles_creates_then_keeps():
+    acts = esr.plan_roles(_wants(), [], {}, set())
+    assert [(a.kind, a.key, a.name) for a in acts] == [
+        ("create", "7:base", "Realists"), ("create", "7:staff", "Realists - Staff")]
+    roles = [{"id": "10", "name": "Realists"}, {"id": "11", "name": "Realists - Staff"}]
+    acts = esr.plan_roles(_wants(), roles, {"7:base": "10", "7:staff": "11"}, set())
+    assert {a.kind for a in acts} == {"keep"}
+
+
+def test_plan_roles_never_adopts_a_roster_role_by_name():
+    roles = [{"id": "99", "name": "Realists"}]  # the core bot's roster role, not yet renamed
+    acts = esr.plan_roles(_wants(), roles, {}, reserved={"99"})
+    assert acts[0].kind == "create" and acts[0].key == "7:base"
+
+
+def test_plan_roles_adopts_by_name_and_renames_by_id():
+    roles = [{"id": "10", "name": "Realists"}, {"id": "11", "name": "Old Name - Staff"}]
+    acts = {a.key: a for a in esr.plan_roles(_wants(), roles, {"7:staff": "11"}, set())}
+    assert acts["7:base"].kind == "keep" and acts["7:base"].role_id == "10"
+    assert acts["7:staff"].kind == "rename" and acts["7:staff"].name == "Realists - Staff"
+
+
+def test_plan_roles_skips_integration_roles():
+    roles = [{"id": "10", "name": "Realists", "managed": True}]
+    acts = esr.plan_roles(_wants(), roles, {"7:base": "10"}, set())
+    assert acts[0].kind == "create"
+
+
+def _m(uid, roles=(), bot=False):
+    return {"user": {"id": uid, "bot": bot}, "roles": list(roles)}
+
+
+def test_plan_members_adds_and_strips_only_managed_roles():
+    rm = {"7:base": "10", "7:staff": "11"}
+    members = [_m("1"), _m("3", ["10"]), _m("4", ["10", "11", "500"]), _m("5", ["10"], bot=True)]
+    plan = esr.plan_members(_wants(), rm, members, managed_role_ids={"10", "11"})
+    assert sorted(plan.adds) == [("1", "10"), ("3", "11")]
+    assert sorted(plan.removes) == [("4", "10"), ("4", "11")]  # 500 is not ours
+
+
+def test_plan_members_caps_removals():
+    rm = {"7:base": "10"}
+    members = [_m(str(100 + i), ["10"]) for i in range(5)]
+    plan = esr.plan_members({7: ClanWant(7, "Realists")}, rm, members, {"10"}, max_removals=2)
+    assert len(plan.removes) == 2 and plan.held_back == 3
+
+
+class _Http:
+    def __init__(self, roles):
+        self.roles = roles
+        self.calls = []
+
+    async def get_roles(self, gid):
+        return self.roles
+
+    async def create_guild_role(self, gid, payload, reason=None):
+        rid = str(1000 + len(self.calls))
+        self.calls.append(("create", payload["name"], payload["permissions"]))
+        return {"id": rid}
+
+    async def modify_guild_role(self, gid, rid, payload, reason=None):
+        self.calls.append(("modify", rid, payload))
+
+    async def add_guild_member_role(self, gid, uid, rid, reason=None):
+        self.calls.append(("add", uid, rid))
+
+    async def remove_guild_member_role(self, gid, uid, rid, reason=None):
+        self.calls.append(("remove", uid, rid))
+
+
+class _Redis:
+    def __init__(self):
+        self.h = {}
+
+    def hgetall(self, k):
+        return dict(self.h.get(k, {}))
+
+    def hset(self, k, mapping):
+        self.h.setdefault(k, {}).update(mapping)
+
+
+def test_sync_guild_end_to_end(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    http, redis = _Http([{"id": "99", "name": "Realists"}]), _Redis()
+
+    async def members(_http, _gid):
+        return [_m("1"), _m("3"), _m("8", ["99"])]
+
+    stats = asyncio.run(esr.sync_guild(http, redis, "g", _wants(), {"99": "Realists"}, members))
+    assert stats["created"] == 2 and stats["added"] == 3 and stats["removed"] == 0
+    creates = [c for c in http.calls if c[0] == "create"]
+    assert all(c[2] == "0" for c in creates)  # no permissions on the new roles
+    # The roster role 99 was never taken from anyone, only shown separately.
+    assert not any(c[0] == "remove" for c in http.calls)
+    assert ("modify", "99", {"hoist": True, "name": "Realists - Roster"}) in http.calls
+    assert stats["roster_fixed"] == 1
+    assert set(redis.h[esr.ROLE_MAP_KEY.format("g")]) == {"7:base", "7:staff"}
+
+
+async def _no_sleep(*_a, **_k):
+    return None
+
+
+def test_signature_changes_with_membership():
+    a = {"g": _wants()}
+    b = {"g": _wants()}
+    b["g"][7].base.add("9")
+    assert esr.wants_signature(a) != esr.wants_signature(b)
+
+
+def test_roster_role_fixes():
+    roles = [{"id": "1", "name": "A - Roster", "hoist": False},
+             {"id": "2", "name": "B - Roster", "hoist": True},
+             {"id": "3", "name": "C", "hoist": True},
+             {"id": "4", "name": "D", "hoist": False}]
+    fixes = dict(esr.roster_role_fixes(roles, {"1": "A", "2": "B", "3": "C"}))
+    assert fixes == {"1": {"hoist": True}, "3": {"name": "C - Roster"}}

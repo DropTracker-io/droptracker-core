@@ -134,7 +134,8 @@ async def _delete_discord_objects(bot, guild_id, role_id, channel_id,
             pass
 
 
-async def _ensure_role(bot, guild, row, team, icon_index: int = 0) -> None:
+async def _ensure_role(bot, guild, row, team, icon_index: int = 0,
+                       name: str | None = None) -> None:
     """Create/rename/recolor the team role; writes row.role_id back. The role
     always carries the team's effective color (its accent, else the site's
     palette default for ``icon_index``), so a colorless team's role matches
@@ -147,6 +148,10 @@ async def _ensure_role(bot, guild, row, team, icon_index: int = 0) -> None:
 
     color = _parse_color(effective_team_color(getattr(team, "color", None),
                                               icon_index))
+    # ``name``: an event server's roster role carries a suffix
+    # (services/event_server_roles.team_role_name) so it never shares a name
+    # with the clan's base role there.
+    name = (name or team.name)[:100]
     role = None
     if row.role_id:
         try:
@@ -155,7 +160,7 @@ async def _ensure_role(bot, guild, row, team, icon_index: int = 0) -> None:
             role = None
     if role is None:
         role = await guild.create_role(
-            name=team.name[:100],
+            name=name,
             color=color,
             mentionable=True,
             reason=PROVISION_REASON,
@@ -163,8 +168,8 @@ async def _ensure_role(bot, guild, row, team, icon_index: int = 0) -> None:
         row.role_id = str(role.id)
         return
     edits = {}
-    if role.name != team.name[:100]:
-        edits["name"] = team.name[:100]
+    if role.name != name:
+        edits["name"] = name
     if _role_color_value(role) != color:
         edits["color"] = color
     if edits:
@@ -181,6 +186,23 @@ async def _ensure_role(bot, guild, row, team, icon_index: int = 0) -> None:
                                              reason=PROVISION_REASON)
         except Exception as exc:
             raise RoleEditFailed(str(exc)) from exc
+
+
+_EVENT_SERVER_CACHE: dict = {"at": 0.0, "ids": frozenset()}
+
+
+def _is_event_server(session, guild_id) -> bool:
+    """Whether ``guild_id`` is a registered event server (cached a minute)."""
+    now = time.time()
+    if now - _EVENT_SERVER_CACHE["at"] > 60:
+        try:
+            from services.event_server_roles import event_server_guild_ids
+
+            _EVENT_SERVER_CACHE["ids"] = frozenset(event_server_guild_ids(session))
+            _EVENT_SERVER_CACHE["at"] = now
+        except Exception:
+            pass  # keep the last answer
+    return str(guild_id) in _EVENT_SERVER_CACHE["ids"]
 
 
 class RoleEditFailed(Exception):
@@ -1050,7 +1072,11 @@ async def _reconcile_pass(bot, session_factory, redis_client) -> None:
                     role_error = None
                     if flags["role"]:
                         try:
-                            await _ensure_role(bot, guild, row, team, icon_index)
+                            from services.event_server_roles import team_role_name
+
+                            await _ensure_role(
+                                bot, guild, row, team, icon_index,
+                                name=team_role_name(team.name, _is_event_server(session, row.guild_id)))
                         except RoleEditFailed as exc:
                             # Finish the channel steps first (a recolor must
                             # not hold the channel name hostage), then fail
