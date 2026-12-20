@@ -1098,6 +1098,7 @@ async def update_task(event_id: int, task_id: int):
                 if not isinstance(cfg, dict):
                     return raw
                 cfg.pop("progress_notify", None)
+                cfg.pop("position", None)  # Loot Sweep display order
                 return json.dumps(cfg, sort_keys=True) if cfg else None
 
             scoring_affecting = any(
@@ -1221,6 +1222,46 @@ async def update_task(event_id: int, task_id: int):
 # Marker merged into auto-created tasks' config JSON so a later board replace
 # can tell designer-created tasks (safe to garbage-collect once orphaned)
 # from hand-added ones.
+@event_admin_bp.put("/events/<int:event_id>/loot-sweep/order")
+async def reorder_loot_sweep_sets(event_id: int):
+    """Set the order a Loot Sweep event's sets read in, on the board and in the
+    manager. Body ``{"task_ids": [...]}``: listed sets first, any left out keep
+    their relative order after them. Display only, so it is allowed on a live
+    event; an ended event is a frozen record."""
+    from web_api import loot_sweep_order
+
+    user_id = current_user_id()
+    body = await json_body()
+    raw_ids = body.get("task_ids")
+    if (not isinstance(raw_ids, list) or len(raw_ids) > 1000
+            or not all(isinstance(i, int) and not isinstance(i, bool) for i in raw_ids)):
+        abort_problem(422, "Invalid task_ids", "'task_ids' must be a list of task ids.")
+
+    def _apply():
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            _assert_event_admin(s, user_id, ev)
+            _assert_event_not_past(ev)
+            tasks = (s.query(EventTask)
+                     .filter(EventTask.event_id == event_id, EventTask.type == "loot_sweep")
+                     .all())
+            known = {t.id for t in tasks}
+            stray = [i for i in raw_ids if i not in known]
+            if stray:
+                abort_problem(422, "Unknown sets",
+                              f"Not Loot Sweep sets in this event: {stray[:10]}.")
+            new_order = loot_sweep_order.reorder(tasks, raw_ids)
+            for i, task in enumerate(new_order):
+                if loot_sweep_order.position_of(task.config) != i:
+                    task.config = loot_sweep_order.with_position(task.config, i)
+            s.commit()
+            return [t.id for t in new_order]
+
+    order = await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return private_no_store(jsonify({"task_ids": order}))
+
+
 _BINGO_AUTO_KEY = "bingo_auto"
 
 # Keys services/boardgame_engine._materialize_instance stamps on a team's
@@ -1248,6 +1289,9 @@ def _keep_system_markers(old_raw, new_raw):
         keys.append(_BINGO_AUTO_KEY)
     if old_cfg.get("board_instance"):
         keys.extend(k for k in _BOARD_INSTANCE_KEYS if k in old_cfg)
+    # A Loot Sweep set's place on the board (web_api.loot_sweep_order).
+    if "position" in old_cfg:
+        keys.append("position")
     if not keys:
         return new_raw
     try:

@@ -2865,10 +2865,12 @@ async def get_loot_sweep_board(event_id: int):
             # Board/task visibility (web112a): the sets ARE the tasks.
             if not _tasks_visible(s, viewer_id, ev):
                 _deny_hidden_tasks()
-            tasks = (
+            from web_api.loot_sweep_order import ordered as _sweep_ordered
+
+            # The organiser's set order (web_api.loot_sweep_order), else id.
+            tasks = _sweep_ordered(
                 s.query(EventTask)
                 .filter(EventTask.event_id == event_id, EventTask.type == "loot_sweep")
-                .order_by(EventTask.id.asc())
                 .all()
             )
             teams = (
@@ -3026,9 +3028,12 @@ async def get_loot_sweep_summary(event_id: int):
             # (services/event_board_image._collect_render_inputs).
             if not render_bypass and not _tasks_visible(s, viewer_id, ev):
                 _deny_hidden_tasks()
-            tasks = (s.query(EventTask)
-                     .filter(EventTask.event_id == event_id, EventTask.type == "loot_sweep")
-                     .order_by(EventTask.id.asc()).all())
+            from web_api.loot_sweep_order import ordered as _sweep_ordered
+
+            tasks = _sweep_ordered(
+                s.query(EventTask)
+                .filter(EventTask.event_id == event_id, EventTask.type == "loot_sweep")
+                .all())
             teams = (s.query(EventTeam)
                      .filter(EventTeam.event_id == event_id)
                      .order_by(EventTeam.score.desc(), EventTeam.id.asc()).all())
@@ -6416,8 +6421,12 @@ def save_task_to_library(s, ev: Event, task: EventTask, visibility: str) -> str:
     if config:
         try:
             parsed = json.loads(config)
-            if isinstance(parsed, dict) and parsed.pop("bingo_auto", None) is not None:
-                config = json.dumps(parsed) if parsed else None
+            # Task-instance bookkeeping, not part of the reusable preset:
+            # the bingo designer's marker and a Loot Sweep set's position.
+            if isinstance(parsed, dict):
+                stripped = [parsed.pop(k, None) for k in ("bingo_auto", "position")]
+                if any(v is not None for v in stripped):
+                    config = json.dumps(parsed) if parsed else None
         except (TypeError, ValueError):
             pass
     target = task.target[:120] if task.target else None

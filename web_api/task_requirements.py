@@ -377,8 +377,146 @@ def requirement_spec(task: dict) -> dict:
         out["summary"] = f"Reach {_fmt_num(tv)} {_METRIC_SUMMARY[ttype]}"
         return out
 
+    if ttype == "loot_sweep":
+        return _loot_sweep_spec(task, config, out)
+
     out["summary"] = task.get("label") or ""
     out["notes"].append("Completed by an organiser, not automatically.")
+    return out
+
+
+# Mirrors services.loot_sweep's defaults (that module can't be imported here:
+# the unit-test conftest stubs ``services``).
+_SWEEP_DECAY_PERCENT = 20
+_SWEEP_TIERS = 5
+
+
+def _as_int(value, default: int, lo: int | None = None) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(n, lo) if lo is not None else n
+
+
+def _pts(value) -> str:
+    return _fmt_num(value) if value is not None else "0"
+
+
+def _times(n: int) -> str:
+    return "once" if n == 1 else ("twice" if n == 2 else f"up to {n} times")
+
+
+def _loot_sweep_spec(task: dict, config: dict, out: dict) -> dict:
+    """A Loot Sweep set: every listed drop scores, less on each repeat, and
+    collecting a group's required items pays its bonus. One requirement group
+    per sweep group (its scoring extras in a group of their own), so the
+    organiser can proof-read points and bonuses without opening the editor."""
+    decay = _as_int(config.get("decay_percent"), _SWEEP_DECAY_PERCENT, 0)
+    geometric = config.get("decay_mode") == "geometric"
+    set_bonus = _as_int(config.get("set_bonus_points"), 0, 0)
+    set_bonus_max = _as_int(config.get("set_bonus_max"), _SWEEP_TIERS, 1)
+    groups_raw = config.get("groups")
+    if not groups_raw and config.get("items"):
+        # v1 back-compat: one flat group carrying the set bonus.
+        groups_raw = [{"label": config.get("label") or "", "npcs": config.get("npcs") or [],
+                       "bonus_points": set_bonus, "bonus_max": set_bonus_max,
+                       "items": config.get("items")}]
+        set_bonus = 0
+    groups = [g for g in (groups_raw or []) if isinstance(g, dict) and g.get("items")]
+
+    npcs: list = []
+    total_items = 0
+    caps: set = set()
+    batched = pets = per_drop = False
+    multi = len(groups) > 1
+    for g in groups:
+        g_npcs = [str(n).strip() for n in (g.get("npcs") or []) if str(n).strip()]
+        for n in g_npcs:
+            if n not in npcs:
+                npcs.append(n)
+        gating, extras = [], []
+        for it in g.get("items") or []:
+            if isinstance(it, str):
+                it = {"item_name": it}
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("item_name") or it.get("name") or "").strip()
+            if not name:
+                continue
+            apt = _as_int(it.get("awards_per_tier"), 1, 1)
+            batched = batched or apt > 1
+            caps.add(_as_int(it.get("max_awards"), _SWEEP_TIERS * apt, 1)
+                     if it.get("max_awards") is not None else _SWEEP_TIERS * apt)
+            pets = pets or it.get("source") == "pet"
+            per_drop = per_drop or it.get("per_drop") is True
+            entry = {"name": name, "required": _as_int(it.get("required"), 1, 1),
+                     "points": it.get("points") if it.get("points") is not None else 1}
+            (extras if it.get("counts_for_group") is False else gating).append(entry)
+        total_items += len(gating) + len(extras)
+        # A one-group set is named by the task; a meta-set's groups by their
+        # own label (Ahrim, Dharok, ...), else their bosses.
+        name = str(g.get("label") or "").strip() or ("" if multi else (task.get("label") or ""))
+        head = name or ", ".join(g_npcs[:3]) or "This set"
+        bonus = _as_int(g.get("bonus_points"), 0, 0)
+        bonus_max = _as_int(g.get("bonus_max"), _SWEEP_TIERS, 1)
+        if gating:
+            label = head
+            if bonus:
+                what = "it" if len(gating) == 1 else f"all {len(gating)}"
+                label += f": collect {what} for +{_pts(bonus)}, {_times(bonus_max)}"
+            out["groups"].append(_group("all_of", gating, len(gating), label=label))
+        if extras:
+            out["groups"].append(_group(
+                "any_of", extras, 0,
+                label=f"{head}: extras (score, not needed for the bonus)"))
+
+    out["npcs"] = npcs
+    out["summary"] = (
+        f"Score points for each of these {total_items} drops"
+        + (f" across {len(groups)} groups" if multi else "")
+        + (" from " + ", ".join(npcs[:4]) + (" and more" if len(npcs) > 4 else "")
+           if npcs else ""))
+
+    if decay:
+        if geometric:
+            out["notes"].append(
+                f"Each item scores its full points the first time, then {decay}% "
+                f"less than the time before on each repeat.")
+        else:
+            steps = [max(100 - i * decay, 0) for i in range(_SWEEP_TIERS)]
+            out["notes"].append(
+                "Each item scores its full points the first time, then less on "
+                "repeats: " + ", ".join(f"{p}%" for p in steps) + ".")
+    else:
+        out["notes"].append("Every repeat of an item scores its full points.")
+    if len(caps) == 1:
+        out["notes"].append(f"An item stops scoring after {next(iter(caps))} receipts.")
+    elif caps:
+        out["notes"].append(
+            f"An item stops scoring after its cap, between {min(caps)} and "
+            f"{max(caps)} receipts depending on the item.")
+    if batched:
+        out["notes"].append(
+            "Some items score full points for several receipts before the "
+            "first step down.")
+    if npcs:
+        out["notes"].append(
+            "Only drops from each group's own boss count"
+            + (": " + ", ".join(npcs) + "." if len(npcs) <= 6 else "."))
+    if any(_as_int(g.get("bonus_points"), 0, 0) for g in groups):
+        out["notes"].append(
+            "A group's bonus pays each time all its required items have been "
+            "collected once more, and steps down on repeats like an item.")
+    if set_bonus and multi:
+        out["notes"].append(
+            f"Clearing every group pays a further +{_pts(set_bonus)}, "
+            f"{_times(set_bonus_max)}.")
+    if pets:
+        out["notes"].append("Pets are credited from the pet drop itself.")
+    if per_drop:
+        out["notes"].append(
+            "Some items count once per drop, however big the stack.")
     return out
 
 
