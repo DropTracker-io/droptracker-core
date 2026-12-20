@@ -31,8 +31,12 @@ from quart import Blueprint, jsonify
 
 from web_api.common import abort_problem, db_session, with_cache_headers
 from web_api.deps import (
+    assert_group_admin,
+    current_user_id,
     is_superadmin,
+    json_body,
     load_user,
+    manageable_guild_ids,
     optional_user_id,
     render_token_authorized,
 )
@@ -157,9 +161,31 @@ def _generate_group(group_id: int, year: int):
         return payload
 
 
+def _with_design(payload: dict | None, group_id: int, year: int) -> dict | None:
+    """The stored story plus the clan's design and soundtrack, which the
+    website applies when it draws the story (services/wrapped_design.py)."""
+    if payload is None:
+        return None
+    from services import wrapped_design, wrapped_music
+
+    with db_session() as s:
+        design = wrapped_design.load(s, group_id, year)
+    slug = wrapped_design.music_slug(design)
+    track = next((t for t in wrapped_music.catalogue() if t["slug"] == slug), None) if slug else None
+    return {**payload, "design": design, "music": track}
+
+
+def _read_group_designed(group_id: int, year: int):
+    return _with_design(_read_group(group_id, year), group_id, year)
+
+
+def _generate_group_designed(group_id: int, year: int):
+    return _with_design(_generate_group(group_id, year), group_id, year)
+
+
 @wrapped_bp.get("/wrapped/<int:year>/groups/<int:group_id>")
 async def get_group_wrapped(year: int, group_id: int):
-    return await _serve(year, group_id, "group", _read_group, _generate_group)
+    return await _serve(year, group_id, "group", _read_group_designed, _generate_group_designed)
 
 
 async def _serve(year: int, subject_id: int, kind: str, read, generate):
@@ -439,5 +465,142 @@ async def request_group_wrapped_media(year: int, group_id: int, kind: str):
                                 requested_by=uid,
                                 force=state.get(kind, {}).get("status") not in ("queued", "rendering"))
     resp = jsonify({"media": await asyncio.to_thread(_media_state, year, subject, read)})
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+# --------------------------------------------------------------------------- #
+# The clan's designer: pages, words, swaps and soundtrack
+# --------------------------------------------------------------------------- #
+
+def _assert_admin(user_id: int, group_id: int) -> None:
+    with db_session() as s:
+        user = load_user(s, user_id)
+        assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+
+
+async def _designer_gate(year: int, group_id: int) -> int:
+    """Signed in, admin of the clan, and the year is open to them (staff
+    only until launch)."""
+    user_id = current_user_id()
+    if not _valid_year(year) or not await asyncio.to_thread(_can_view, year):
+        abort_problem(404, "No Wrapped for that clan")
+    await asyncio.to_thread(_assert_admin, user_id, group_id)
+    return user_id
+
+
+def _designer_state(group_id: int, year: int) -> dict | None:
+    from services import wrapped_design, wrapped_music
+
+    payload = _read_group(group_id, year)
+    if payload is None:
+        payload = _generate_group(group_id, year)
+    if payload is None:
+        return None
+    with db_session() as s:
+        design = wrapped_design.load(s, group_id, year)
+    return {
+        "story": _public(payload),
+        "design": design,
+        "default_order": wrapped_design.page_ids(payload.get("slides") or []),
+        "available": wrapped_design.page_ids(payload.get("available") or payload.get("slides") or []),
+        "tracks": wrapped_music.catalogue(),
+        "default_track": wrapped_music.DEFAULT_TRACK,
+        "media": _media_state(year, f"g{group_id}", lambda: payload),
+    }
+
+
+@wrapped_bp.get("/wrapped/<int:year>/groups/<int:group_id>/design")
+async def get_group_wrapped_design(year: int, group_id: int):
+    await _designer_gate(year, group_id)
+    state = await asyncio.to_thread(_designer_state, group_id, year)
+    if state is None:
+        return abort_problem(404, "This clan has no Wrapped for that year")
+    resp = jsonify(state)
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+def _save_design(user_id: int, group_id: int, year: int, design: dict) -> dict:
+    from db import AuditLog
+    from services import wrapped_design
+
+    payload = _read_group(group_id, year)
+    if payload is None:
+        abort_problem(409, "This clan has no Wrapped for that year")
+    available = wrapped_design.page_ids(payload.get("available") or payload.get("slides") or [])
+    with db_session() as s:
+        before = wrapped_design.load(s, group_id, year)
+        saved = wrapped_design.save(s, group_id, year, design, user_id, available)
+        s.add(AuditLog(
+            actor_user_id=user_id, group_id=group_id, action="wrapped_design.update",
+            target=f"wrapped_design.{year}",
+            before=json.dumps(before, separators=(",", ":")) if before else None,
+            after=json.dumps(saved, separators=(",", ":")),
+        ))
+        s.commit()
+    return saved
+
+
+@wrapped_bp.put("/wrapped/<int:year>/groups/<int:group_id>/design")
+async def put_group_wrapped_design(year: int, group_id: int):
+    """Save the design. ``render: true`` also queues a fresh video (and GIF)
+    at the front of the line, since the old one no longer matches."""
+    from services import wrapped_media as wm
+
+    user_id = await _designer_gate(year, group_id)
+    body = await json_body()
+    design = body.get("design")
+    if not isinstance(design, dict):
+        return abort_problem(422, "design must be an object")
+    saved = await asyncio.to_thread(_save_design, user_id, group_id, year, design)
+    subject = f"g{group_id}"
+    if body.get("render"):
+        conn = _redis()
+        if conn is None:
+            return abort_problem(503, "Saved, but the video could not be queued. Try again shortly")
+        day_key = f"wrapped:media:greq:{group_id}:{date.today().isoformat()}"
+        used = conn.incr(day_key)
+        if used == 1:
+            conn.expire(day_key, 2 * 86400)
+        if used > _GROUP_RENDERS_PER_DAY and not await asyncio.to_thread(_viewer_staff, user_id):
+            return abort_problem(429, "Saved. That's plenty of videos for today, try again tomorrow")
+        for kind in wm.KINDS:
+            await asyncio.to_thread(wm.enqueue, conn, year, subject, kind, priority="hi",
+                                    requested_by=user_id, force=True)
+        await asyncio.to_thread(_unlink_media, group_id, year)
+    state = await asyncio.to_thread(_media_state, year, subject, lambda: _read_group(group_id, year))
+    resp = jsonify({"design": saved, "media": state})
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+# A clan's saved-and-rendered designs per day. Each is a real render.
+_GROUP_RENDERS_PER_DAY = 6
+
+
+def _unlink_media(group_id: int, year: int) -> None:
+    """The stored files were made for the old design: stop linking them so
+    the page offers the new ones as they finish."""
+    from services.wrapped_group import load_group_wrapped, save_group_wrapped
+
+    with db_session() as s:
+        payload = load_group_wrapped(s, group_id, year)
+        if payload and payload.get("media"):
+            payload.pop("media", None)
+            save_group_wrapped(s, group_id, year, payload)
+            s.commit()
+
+
+@wrapped_bp.get("/wrapped/<int:year>/open")
+async def get_wrapped_open(year: int):
+    """Whether this viewer may see the year's stories (and a clan admin its
+    designer): true for everyone once launched, before that for staff only.
+    The website uses it to show or hide the Wrapped tab."""
+    if not _valid_year(year):
+        return jsonify({"open": False, "public": False})
+    public = await asyncio.to_thread(wrapped_public, year)
+    can = public or await asyncio.to_thread(_can_view, year)
+    resp = jsonify({"open": bool(can), "public": bool(public)})
     resp.headers["Cache-Control"] = "private, no-store"
     return resp

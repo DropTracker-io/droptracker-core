@@ -342,3 +342,26 @@ class TestBackfillPlan:
         from datetime import date
         assert bf.closed_months(2026, date(2026, 12, 17))[-1] == "2026-11"
         assert bf.closed_months(2026, date(2027, 1, 2))[-1] == "2026-12"
+
+
+# --------------------------------------------------------------------------- #
+# Spares and available pages (the clan designer's raw material)
+# --------------------------------------------------------------------------- #
+
+def test_spares_follow_the_shown_entries_without_repeating_items_or_players():
+    scored = [{"player_id": p, "item_id": i, "account_type": None, "score": 10 - n}
+              for n, (p, i) in enumerate([(1, 100), (2, 101), (1, 102), (3, 100), (4, 103), (5, 104)])]
+    out = group.with_spares(scored, 2)
+    shown, spares = out[:2], out[2:]
+    assert [(m["player_id"], m["item_id"]) for m in shown] == [(1, 100), (2, 101)]
+    assert all(m["player_id"] not in (1, 2) and m["item_id"] not in (100, 101) for m in spares)
+    assert [(m["player_id"], m["item_id"]) for m in spares] == [(4, 103), (5, 104)]
+
+
+def test_available_pages_include_every_page_with_data_and_more_events():
+    facts = {"events": [{"participants": 10}] * 6}
+    avail = group.available_slides(facts)
+    events = [s for s in avail if s["kind"] == "event"]
+    assert len(events) == 6
+    built = [s for s in group.build_slides(facts) if s["kind"] == "event"]
+    assert len(built) <= group.EVENT_SLIDES_MAX

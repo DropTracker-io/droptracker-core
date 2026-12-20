@@ -340,10 +340,12 @@ def ffmpeg_command(cap: Capture, spec: Spec, out_path: str, *, music: str | None
                 "-loop", "0", out_path]
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(spec.fps), "-i", pattern]
     if music:
-        # Loop a short track; fade in, and out over the last two seconds.
+        # Loop a short track at a matched loudness (tracks differ by ~10 dB);
+        # fade in, and out over the last two seconds.
         fade_at = max(0.0, seconds - 2.0)
         cmd += ["-stream_loop", "-1", "-i", music,
-                "-af", f"afade=t=in:d=1,afade=t=out:st={fade_at:.2f}:d=2",
+                "-af", f"loudnorm=I=-18:TP=-1.5:LRA=11,afade=t=in:d=1,afade=t=out:st={fade_at:.2f}:d=2",
+                "-ar", "44100",
                 "-c:a", "aac", "-b:a", "160k", "-shortest"]
     if encoder == "h264_nvenc":
         cmd += ["-c:v", "h264_nvenc", "-preset", "p6", "-cq", "21"]

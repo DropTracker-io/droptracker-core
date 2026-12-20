@@ -14,7 +14,9 @@ needed.
     python wrapped_render_worker.py --kinds video,gif --gpu ^
         --encoder h264_nvenc --music-dir "C:\\osrs-music"
 
-Music: the server suggests one OSRS track per story (by persona). The worker
+Music: a clan's job carries the track its leaders picked as ``track_url``
+(downloaded once into ``<music-dir>/_downloaded``; no URL = silence). For a
+player's story the server suggests one OSRS track (by persona); the worker
 plays ``<music-dir>/<track>.(ogg|mp3|m4a|flac|wav)`` when it has it, otherwise
 "Scape Main", otherwise the first track in the folder, otherwise silence. The
 tracks are not in the repo.
@@ -37,6 +39,7 @@ import tempfile
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +70,27 @@ def find_track(music_dir: str | None, track: str | None) -> str | None:
         if name and name.lower() in by_stem:
             return os.path.join(music_dir, by_stem[name.lower()])
     return os.path.join(music_dir, files[0]) if files else None
+
+
+def fetch_track(job: dict, music_dir: str | None) -> str | None:
+    """A clan job names its track by URL (or none, meaning silence): download
+    it once into a cache next to the music folder. A player job has no URL
+    and uses the music folder as before."""
+    if "track_url" not in job:
+        return find_track(music_dir, job.get("track"))
+    url = job.get("track_url")
+    if not url:
+        return None
+    cache = os.path.join(music_dir or tempfile.gettempdir(), "_downloaded")
+    os.makedirs(cache, exist_ok=True)
+    name = os.path.basename(urllib.parse.urlparse(url).path) or "track.m4a"
+    path = os.path.join(cache, name)
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        req = urllib.request.Request(url, headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=120) as r, open(path + ".part", "wb") as fh:
+            shutil.copyfileobj(r, fh)
+        os.replace(path + ".part", path)
+    return path
 
 
 class Api:
@@ -109,7 +133,7 @@ def run_job(job: dict, args, capture) -> dict:
     ext = "gif" if kind == "gif" else "mp4"
     workdir = tempfile.mkdtemp(prefix="wrapped-out-")
     out = os.path.join(workdir, f"{job['player_id']}-{job['year']}.{ext}")
-    music = find_track(args.music_dir, job.get("track")) if kind == "video" else None
+    music = fetch_track(job, args.music_dir) if kind == "video" else None
     started = time.monotonic()
 
     def progress(n, total):

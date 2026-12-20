@@ -68,6 +68,29 @@ def _story_persona(subject, year: int) -> str | None:
         s.close()
 
 
+def _story_track(subject, year: int) -> tuple:
+    """``(track name, download url)`` for a job. A clan plays the track its
+    designer picked (or none); a player's story plays its persona's track,
+    which the worker looks up in its own music folder."""
+    from services import wrapped_media as wm
+    from services.wrapped_media import group_id_of
+
+    gid = group_id_of(subject)
+    if gid is None:
+        return wm.pick_track(_story_persona(subject, year)), None
+    from services import wrapped_design, wrapped_music
+
+    s = get_db_session()
+    try:
+        slug = wrapped_design.music_slug(wrapped_design.load(s, gid, year))
+    finally:
+        s.close()
+    if slug is None:
+        return None, None
+    name = next(n for sl, n, _m in wrapped_music.TRACKS if sl == slug)
+    return name, wrapped_music.track_url(slug)
+
+
 @wrapped_render_bp.post("/wrapped/render/claim")
 async def claim_job():
     if not _authorized():
@@ -90,14 +113,15 @@ async def claim_job():
     year, pid, kind = job["year"], job["player_id"], job["kind"]
     key = wm.object_key(year, pid, kind)
     content_type = wm.CONTENT_TYPES[kind]
-    persona = await asyncio.to_thread(_story_persona, pid, year)
+    track, track_url = await asyncio.to_thread(_story_track, pid, year)
     job.update({
         "capture_url": wm.capture_url(_site(), token, pid, year),
         "object_key": key,
         "content_type": content_type,
         "upload_url": await asyncio.to_thread(
             generate_presigned_upload_url, key, content_type, _UPLOAD_LINK_SECONDS),
-        "track": wm.pick_track(persona),
+        "track": track,
+        "track_url": track_url,
     })
     logger.info(f"wrapped render: {worker} claimed {job['job_id']}")
     return jsonify(job)

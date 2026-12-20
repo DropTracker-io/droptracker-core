@@ -20,7 +20,7 @@ utils/wiseoldman.py, and on top of it:
 
 * ``--sleep`` seconds between calls (default 30),
 * ``--max-calls`` per run (default 40),
-* ``--daily-cap`` across runs per UTC day (Redis counter, default 300),
+* ``--daily-cap`` across runs per UTC day (Redis counter, default 450),
 * clans in WOM's 404 backoff are skipped,
 * a month already fetched by this script is not fetched again for 60 days,
   even when WOM had little for it (players WOM never snapshotted in a month
@@ -44,7 +44,7 @@ Usage
     python -m scripts.backfill_wom_year --group 7 --apply
 
     # the long-running pass over every active WOM-linked clan
-    python -m scripts.backfill_wom_year --all-active --apply --daily-cap 300
+    python -m scripts.backfill_wom_year --all-active --apply --daily-cap 450
 """
 from __future__ import annotations
 
@@ -66,6 +66,7 @@ DONE_TTL = 60 * 86400       # this script's own "already fetched" marker
 DONE_PREFIX = "wom:backfill:done:"
 DAILY_PREFIX = "wom:backfill:calls:"
 SCOPE_HISCORES = "wom_hiscores"     # recap_snapshots: {player_id: entry}
+MIN_ACTIVE = 3              # --all-active skips clans with fewer active members
 
 
 def closed_months(year: int, today: date | None = None) -> list[str]:
@@ -103,7 +104,8 @@ def _coverage(session, roster: list[int], months: list[str]) -> dict[str, int]:
 
 def _candidates(session, year: int, explicit: list[int]) -> list[tuple[int, int]]:
     """``[(group_id, wom_id)]``: the named clans, or every WOM-linked clan with
-    a monthly recap card this year, busiest first."""
+    a monthly recap card lately, busiest first (drops over the last three
+    closed months)."""
     if explicit:
         rows = session.execute(
             text("SELECT group_id, wom_id FROM `groups` WHERE group_id IN :g "
@@ -111,12 +113,23 @@ def _candidates(session, year: int, explicit: list[int]) -> list[tuple[int, int]
             .bindparams(bindparam("g", expanding=True)), {"g": explicit}).fetchall()
         order = {g: i for i, g in enumerate(explicit)}
         return sorted(((int(g), int(w)) for g, w in rows), key=lambda r: order[r[0]])
-    rows = session.execute(text(
-        "SELECT g.group_id, g.wom_id, COUNT(*) AS n FROM recap_snapshots r "
-        "JOIN `groups` g ON g.group_id = r.subject_id "
-        "WHERE r.scope = 'group' AND r.period LIKE :y AND g.wom_id IS NOT NULL AND g.wom_id > 0 "
-        "GROUP BY g.group_id, g.wom_id ORDER BY n DESC, g.group_id"), {"y": f"{year}-%"}).fetchall()
-    return [(int(g), int(w)) for g, w, _n in rows]
+    # Busiest first: drops tracked over the clan's last three monthly recaps,
+    # so the clans that use DropTracker most are filled before the rest.
+    # Clans with almost nobody active are left out.
+    last = closed_months(year)[-3:]
+    if not last:
+        return []
+    rows = session.execute(
+        text("SELECT g.group_id, g.wom_id, "
+             "  SUM(CAST(JSON_VALUE(r.payload, '$.totals.drops') AS UNSIGNED)) AS drops, "
+             "  MAX(CAST(JSON_VALUE(r.payload, '$.totals.members_active') AS UNSIGNED)) AS active "
+             "FROM recap_snapshots r JOIN `groups` g ON g.group_id = r.subject_id "
+             "WHERE r.scope = 'group' AND r.period IN :ps AND g.wom_id IS NOT NULL AND g.wom_id > 0 "
+             "GROUP BY g.group_id, g.wom_id HAVING active >= :min_active "
+             "ORDER BY drops DESC, g.group_id")
+        .bindparams(bindparam("ps", expanding=True)),
+        {"ps": last, "min_active": MIN_ACTIVE}).fetchall()
+    return [(int(g), int(w)) for g, w, _d, _a in rows]
 
 
 class Budget:
@@ -241,7 +254,7 @@ def main(argv=None) -> int:
                     help="every WOM-linked clan with a monthly card this year")
     ap.add_argument("--sleep", type=float, default=30.0, help="seconds between WOM calls")
     ap.add_argument("--max-calls", type=int, default=40, help="WOM calls this run")
-    ap.add_argument("--daily-cap", type=int, default=300, help="WOM calls per UTC day, all runs")
+    ap.add_argument("--daily-cap", type=int, default=450, help="WOM calls per UTC day, all runs")
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args(argv)
     if not args.group and not args.all_active:

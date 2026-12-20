@@ -74,9 +74,11 @@ IRON_LABELS = {
     "unranked_group_ironman": "Group ironman",
 }
 
-TOP_MEMBERS = 5
-TOP_BIGGEST = 5
-CLOG_FIRSTS_SHOWN = 6
+# Lists hold spares past what a page shows: a clan's designer can remove an
+# entry and the next one takes its place (services/wrapped_design.py).
+TOP_MEMBERS = 10
+TOP_BIGGEST = 12
+CLOG_FIRSTS_SHOWN = 12
 AWARD_KEYS = ("clog_slots", "pets", "pbs", "cas", "slayer_tasks", "quests", "deaths", "pvp_kills")
 
 
@@ -208,7 +210,7 @@ def _moments(session, roster: list[int], year: int, through: Optional[date],
             "score": score,
         }))
     scored.sort(key=lambda s: -s[0])
-    return pick_moments([m for _s, m in scored])
+    return with_spares([m for _s, m in scored], MOMENTS_KEPT)
 
 
 def pick_moments(scored: list[dict], kept_n: int = MOMENTS_KEPT) -> list[dict]:
@@ -229,6 +231,18 @@ def pick_moments(scored: list[dict], kept_n: int = MOMENTS_KEPT) -> list[dict]:
         if len(kept) >= kept_n:
             break
     return kept
+
+
+def with_spares(scored: list[dict], kept_n: int) -> list[dict]:
+    """The usual pick, then a second pick from what's left as spares, so a
+    clan that removes an entry gets the next one in line. Spares never repeat
+    an item or a player already shown."""
+    shown = pick_moments(scored, kept_n)
+    used_items = {m["item_id"] for m in shown}
+    used_players = {m["player_id"] for m in shown}
+    rest = [m for m in scored if m not in shown
+            and m["item_id"] not in used_items and m["player_id"] not in used_players]
+    return shown + pick_moments(rest, kept_n)
 
 
 # --------------------------------------------------------------------------- #
@@ -307,7 +321,7 @@ def _grind(session, roster: list[int], year: int, through: Optional[date],
                       "account_label": IRON_LABELS.get(account_types.get(pid)) if iron else None,
                       "score": grind_score(ratio, iron)})
     cands.sort(key=lambda c: -c["score"])
-    kept = pick_moments(cands, GRIND_KEPT)
+    kept = with_spares(cands, GRIND_KEPT)
     item_names = pw._item_names(session, {c["item_id"] for c in kept})
     npc_names = pw._npc_names(session, {c["npc_id"] for c in kept})
     for c in kept:
@@ -365,7 +379,7 @@ def _deaths(session, roster: list[int], year: int, through: Optional[date],
 # --------------------------------------------------------------------------- #
 # Pets: every distinct pet, with how many the clan got
 # --------------------------------------------------------------------------- #
-PET_KINDS_SHOWN = 16
+PET_KINDS_SHOWN = 60       # the page shows 16; the rest are swaps
 
 
 def _pets(session, roster: list[int], year: int, through: Optional[date],
@@ -636,19 +650,34 @@ SLIDE_ORDER = (
     ("summary", None),
 )
 EVENT_SLIDES_MAX = 3
+EVENT_SLIDES_AVAILABLE = 8     # a clan's designer may add more event pages
 
 
-def build_slides(facts: dict) -> list[dict]:
+def _present(facts: dict, events_max: int) -> list[tuple]:
     present = []
     for kind, weight in SLIDE_ORDER:
         if kind == "event":
-            for i, ev in enumerate((facts.get("events") or [])[:EVENT_SLIDES_MAX]):
+            for i, ev in enumerate((facts.get("events") or [])[:events_max]):
                 # Each event slide scores lower than the last; the busiest leads.
                 present.append(("event", weight, weight - i * 4 + min(8, ev.get("participants", 0) / 5), i))
             continue
         score = _slide_score(kind, weight, facts)
         if score is not None:
             present.append((kind, weight, score, None))
+    return present
+
+
+def available_slides(facts: dict) -> list[dict]:
+    """Every page this clan has data for, in default order: what the
+    designer offers (build_slides picks the default story from these)."""
+    out = []
+    for kind, _w, _score, index in _present(facts, EVENT_SLIDES_AVAILABLE):
+        out.append({"kind": kind, **({"index": index} if index is not None else {})})
+    return out
+
+
+def build_slides(facts: dict) -> list[dict]:
+    present = _present(facts, EVENT_SLIDES_MAX)
     mandatory = [p for p in present if p[1] is None]
     optional = sorted((p for p in present if p[1] is not None), key=lambda p: -p[2])
     keep = {id(p) for p in mandatory} | {id(p) for p in optional[: max(0, MAX_SLIDES - len(mandatory))]}
@@ -832,6 +861,7 @@ def compute_group_wrapped(session, group_id: int, year: int, *,
         "subject": {"id": group_id, "name": facts["clan"]["name"]},
         "facts": facts,
         "slides": build_slides(facts),
+        "available": available_slides(facts),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
     }
 

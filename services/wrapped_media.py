@@ -32,7 +32,7 @@ Asking twice for the same thing is a no-op, which is all the dedupe needed.
 
 A claimed job holds a lease. A renderer that dies leaves it to expire, and the
 next claim puts it back on its queue, up to MAX_ATTEMPTS. A finished file goes
-to B2 under ``wrapped/`` (no prune job touches that prefix) and its URL is
+to B2 under ``dt_img/wrapped/`` (no prune job touches that prefix) and its URL is
 written into the stored story (``payload["media"][kind]``), so the site, the
 DM and the archive read it from one place. Recomputing a story drops its
 media, which is right: the video showed the old numbers.
@@ -298,14 +298,19 @@ def capture_url(site: str, token: str, subject, year: int,
     return f"{site.rstrip('/')}{path}?exp={exp}&sig={sig}"
 
 
+# The storage key may only write under dt_img/ (B2 answers "not entitled"
+# anywhere else). No prune job or lifecycle rule touches dt_img/wrapped/.
+STORAGE_PREFIX = "dt_img/wrapped"
+
+
 def object_key(year: int, subject, kind: str) -> str:
     """Unguessable, so a file is only found through the story that links it."""
-    return (f"wrapped/{int(year)}/{subject_key(subject)}/"
+    return (f"{STORAGE_PREFIX}/{int(year)}/{subject_key(subject)}/"
             f"{kind}-{secrets.token_hex(8)}.{EXTENSIONS[kind]}")
 
 
 def owns_object_key(key: str, year: int, subject, kind: str) -> bool:
-    prefix = f"wrapped/{int(year)}/{subject_key(subject)}/{kind}-"
+    prefix = f"{STORAGE_PREFIX}/{int(year)}/{subject_key(subject)}/{kind}-"
     return key.startswith(prefix) and key.endswith("." + EXTENSIONS[kind]) and ".." not in key
 
 

@@ -183,11 +183,11 @@ def test_capture_url_expires_and_carries_no_token():
 
 def test_object_keys_belong_to_their_job():
     key = wm.object_key(2026, 6959, "video")
-    assert key.startswith("wrapped/2026/6959/video-") and key.endswith(".mp4")
+    assert key.startswith("dt_img/wrapped/2026/6959/video-") and key.endswith(".mp4")
     assert wm.owns_object_key(key, 2026, 6959, "video")
     assert not wm.owns_object_key(key, 2026, 6960, "video")
     assert not wm.owns_object_key(key, 2026, 6959, "gif")
-    assert not wm.owns_object_key("wrapped/2026/6959/video-../../x.mp4", 2026, 6959, "video")
+    assert not wm.owns_object_key("dt_img/wrapped/2026/6959/video-../../x.mp4", 2026, 6959, "video")
     assert wm.object_key(2026, 6959, "video") != key  # unguessable
 
 
@@ -247,7 +247,9 @@ def test_ffmpeg_commands():
     cap = wc.Capture("/f", frames=300, ext="jpg")
     video = wc.ffmpeg_command(cap, wc.SPECS["video"], "/o.mp4", music="/m.ogg")
     assert video[video.index("-stream_loop") + 1] == "-1"
-    assert "afade=t=in:d=1,afade=t=out:st=8.00:d=2" in video  # 10 s, fade the last 2
+    af = video[video.index("-af") + 1]
+    assert af.startswith("loudnorm=")                          # tracks play at one level
+    assert af.endswith("afade=t=in:d=1,afade=t=out:st=8.00:d=2")  # 10 s, fade the last 2
     assert video[video.index("-t") + 1] == "10.000"
     assert "libx264" in video and "+faststart" in video
     silent = wc.ffmpeg_command(cap, wc.SPECS["video"], "/o.mp4", encoder="h264_nvenc")
@@ -329,7 +331,7 @@ def test_clan_capture_url_and_object_key():
     url = wm.capture_url("https://x.io", "tok", "g7", 2026, now=1_000)
     assert url.startswith("https://x.io/wrapped-image/groups/7/2026?exp=")
     key = wm.object_key(2026, "g7", "video")
-    assert key.startswith("wrapped/2026/g7/video-")
+    assert key.startswith("dt_img/wrapped/2026/g7/video-")
     assert wm.owns_object_key(key, 2026, "g7", "video")
     assert not wm.owns_object_key(key, 2026, 7, "video")
 
@@ -339,3 +341,24 @@ def test_clan_jobs_queue_and_claim(r):
     job = wm.claim(r, ["gif"], "w1")
     assert job["subject"] == "g7" and job["player_id"] == "g7"
     assert wm.status(r, 2026, "g7")["gif"]["status"] == "rendering"
+
+
+def test_worker_clan_track_is_downloaded_once_and_none_is_silence(tmp_path, monkeypatch):
+    calls = []
+
+    class Resp:
+        def __init__(self): self._done = False
+        def read(self, n=-1):
+            if self._done:
+                return b""
+            self._done = True
+            return b"audio"
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr(worker.urllib.request, "urlopen", lambda req, timeout=0: calls.append(req) or Resp())
+    job = {"track": "Harmony", "track_url": "https://cdn/dt_img/wrapped/music/harmony.m4a"}
+    p1 = worker.fetch_track(job, str(tmp_path))
+    p2 = worker.fetch_track(job, str(tmp_path))
+    assert p1 == p2 and p1.endswith("harmony.m4a") and len(calls) == 1
+    assert worker.fetch_track({"track": None, "track_url": None}, str(tmp_path)) is None

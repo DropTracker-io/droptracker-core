@@ -155,3 +155,66 @@ def test_clan_and_player_markers_never_collide(monkeypatch):
     assert "wrapped:nocard:2026:7" not in store.keys
     asyncio.run(run("player"))
     assert "wrapped:nocard:2026:7" in store.keys
+
+
+# --------------------------------------------------------------------------- #
+# The clan designer
+# --------------------------------------------------------------------------- #
+
+def _plug(monkeypatch, name):
+    import importlib.util
+    import os
+    import sys
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                        "services", f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"services.{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, f"services.{name}", mod)
+    monkeypatch.setattr(sys.modules["services"], name, mod, raising=False)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_designer_is_hidden_before_launch_even_from_clan_admins(monkeypatch):
+    import asyncio
+
+    from web_api.common import ProblemException
+
+    admin_checked = []
+    monkeypatch.setattr(route, "current_user_id", lambda: 5)
+    monkeypatch.setattr(route, "_can_view", lambda year: False)
+    monkeypatch.setattr(route, "_assert_admin", lambda uid, gid: admin_checked.append(gid))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(route._designer_gate(2026, 7))
+    assert _status(exc.value) == 404 and admin_checked == []
+
+    monkeypatch.setattr(route, "_can_view", lambda year: True)
+    assert asyncio.run(route._designer_gate(2026, 7)) == 5
+    assert admin_checked == [7]
+
+
+def test_served_clan_story_carries_its_design_and_track(monkeypatch):
+    from contextlib import contextmanager
+
+    music = _plug(monkeypatch, "wrapped_music")
+    design = _plug(monkeypatch, "wrapped_design")
+
+    @contextmanager
+    def fake_session():
+        yield object()
+
+    monkeypatch.setattr(route, "db_session", fake_session)
+    monkeypatch.setattr(music, "track_url", lambda slug: f"https://cdn/{slug}.m4a" if slug else None)
+
+    monkeypatch.setattr(design, "load", lambda s, gid, year: {"music": "harmony", "order": ["pets"]})
+    out = route._with_design({"slides": []}, 7, 2026)
+    assert out["design"]["order"] == ["pets"]
+    assert out["music"]["slug"] == "harmony" and out["music"]["url"] == "https://cdn/harmony.m4a"
+
+    monkeypatch.setattr(design, "load", lambda s, gid, year: {"music": "none"})
+    assert route._with_design({"slides": []}, 7, 2026)["music"] is None
+
+    monkeypatch.setattr(design, "load", lambda s, gid, year: None)
+    assert route._with_design({"slides": []}, 7, 2026)["music"]["slug"] == music.DEFAULT_TRACK
+    assert route._with_design(None, 7, 2026) is None
