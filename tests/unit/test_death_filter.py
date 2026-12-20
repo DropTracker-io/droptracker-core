@@ -20,6 +20,7 @@ import pytest
 from db.death_filter import (
     ACTIVITY_CONFIG_KEYS,
     ACTIVITY_LABELS,
+    MIN_VALUE_CONFIG_KEY,
     SAFE_DEATH_CONFIG_KEY,
     death_skip_reason,
     is_safe_death,
@@ -263,3 +264,52 @@ class TestCreateNotificationHonoursSafeDeaths:
             )
         assert result is None
         db.add.assert_not_called()
+
+
+class TestMinimumValueLost:
+    """death_minimum_value (suggestion #289): free deaths stay out of the feed."""
+
+    WILDY = {"is_safe_death": "false", "region_id": 12345, "region_name": "Wilderness", "value_lost": "0"}
+    DRAGON = {"is_safe_death": "false", "region_id": VORKATH, "region_name": "Ungael", "value_lost": "3026815"}
+
+    def test_unset_posts_every_death(self, group_config):
+        assert death_skip_reason(None, 463, "death", self.WILDY) is None
+
+    def test_a_cheap_death_is_withheld_with_a_readable_reason(self, group_config):
+        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "100000"
+        assert death_skip_reason(None, 463, "death", self.WILDY) == (
+            "lost 0 GP, below the 100,000 minimum")
+
+    def test_a_death_at_or_above_it_is_posted(self, group_config):
+        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "100000"
+        assert death_skip_reason(None, 463, "death", self.DRAGON) is None
+        assert death_skip_reason(None, 463, "death", {**self.WILDY, "value_lost": "100000"}) is None
+
+    def test_an_unknown_value_is_posted(self, group_config):
+        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "100000"
+        for missing in (None, "N/A", ""):
+            assert death_skip_reason(None, 463, "death", {**self.WILDY, "value_lost": missing}) is None
+
+    def test_zero_and_junk_settings_mean_no_minimum(self, group_config):
+        for raw in ("0", "", "abc", "-5"):
+            group_config[(463, MIN_VALUE_CONFIG_KEY)] = raw
+            assert death_skip_reason(None, 463, "death", self.WILDY) is None
+
+    def test_safe_deaths_switched_on_still_respect_it(self, group_config):
+        group_config[(463, SAFE_DEATH_CONFIG_KEY)] = "true"
+        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "1000"
+        safe = {"is_safe_death": "true", "region_id": CASTLE_WARS, "value_lost": "0"}
+        assert death_skip_reason(None, 463, "death", safe) == "lost 0 GP, below the 1,000 minimum"
+
+    def test_activity_switches_decide_alone(self, group_config):
+        group_config[(463, ACTIVITY_CONFIG_KEYS["lms"])] = "true"
+        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "1000"
+        lms = {"is_safe_death": "true", "region_id": LMS_DESERTED_ISLAND, "value_lost": "0"}
+        assert death_skip_reason(None, 463, "death", lms) is None
+
+    def test_seasonal_reads_its_own_minimum(self, group_config):
+        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "100000"
+        seasonal = {**self.WILDY, "world_type": "seasonal"}
+        assert death_skip_reason(None, 463, "death", seasonal) is None
+        group_config[(463, f"seasonal_{MIN_VALUE_CONFIG_KEY}")] = "5"
+        assert death_skip_reason(None, 463, "death", seasonal) is not None

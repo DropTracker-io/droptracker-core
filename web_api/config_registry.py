@@ -242,6 +242,14 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "default": True,
     },
     {
+        "key": "show_account_type_icons",
+        "label": "Account type icon before names",
+        "category": "style",
+        "type": "boolean",
+        "help": "Show the member's game mode (ironman, hardcore, ultimate, group ironman) as an icon before their name in notifications. Only where Discord can draw it: the title, description, fields and message text, not an embed's author or footer line. Members on a normal account get no icon. To place the icon yourself instead, put {account_icon} in a custom design.",
+        "default": False,
+    },
+    {
         "key": "notifications_plain_text",
         "label": "Send every notification as plain text",
         "category": "style",
@@ -518,6 +526,16 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "type": "channel",
         "help": "Channel for player-death notifications. Falls back to the drops channel when unset.",
         "default": None,
+    },
+    {
+        "key": "death_minimum_value",
+        "label": "Minimum value lost",
+        "category": "deaths",
+        "type": "int",
+        "help": "Only post deaths that cost at least this much GP, so free deaths (dying on purpose at the Chaos altar, say) stay out of the channel. 0 posts them all. Deaths in LMS and at the PK tutor follow their own switches instead.",
+        "default": 0,
+        "min": 0,
+        "seasonal": True,
     },
     {
         "key": "death_message_variants",

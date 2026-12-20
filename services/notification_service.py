@@ -377,6 +377,46 @@ class NotificationService:
     def _plugin_version_placeholder_map(self, data: dict) -> dict:
         return {"{plugin_version}": str(data.get("plugin_version") or "")}
 
+    @staticmethod
+    def _with_account_icon(values: dict, name):
+        """``name`` led by the account icon when ``_apply_account_icon`` put
+        it on ``{player_name}`` (the group's setting is on). For the message
+        text, which swaps the linked name for the plain/mention form."""
+        badge = values.get("{account_icon}") or ""
+        player = values.get("{player_name}") or ""
+        if badge and name and str(player).startswith(f"{badge} "):
+            return f"{badge} {name}"
+        return name
+
+    def _apply_account_icon(self, db_session, notification, data: dict, values: dict) -> None:
+        """``{account_icon}``: the member's game-mode badge (ironman helmets),
+        or "" for a normal account or one we know nothing about. With the
+        group's ``show_account_type_icons`` on, ``{player_name}`` leads with
+        it too, so the default designs show it without an edit (suggestion
+        #289). Same source as the clan chat bridge: the synced game mode,
+        then the Wise Old Man cache. Never fails a send."""
+        badge = ""
+        group_id = getattr(notification, "group_id", None)
+        try:
+            from services.clan_chat_bridge import account_badge
+            from utils.clan_ranks import account_type_for_group_member
+
+            account_type = account_type_for_group_member(
+                db_session, group_id, data.get("player_name") or "")
+            badge = account_badge(account_type)
+        except Exception as e:
+            print(f"Couldn't resolve an account type icon: {e}")
+        values["{account_icon}"] = badge
+        if not badge or not values.get("{player_name}"):
+            return
+        try:
+            from utils import group_config as gc
+
+            if gc.is_truthy(gc.get(db_session, group_id, "show_account_type_icons")):
+                values["{player_name}"] = f"{badge} {values['{player_name}']}"
+        except Exception as e:
+            print(f"Couldn't read show_account_type_icons: {e}")
+
     def _death_message_config(self, db_session, group_id: int) -> tuple[list[str], bool]:
         """Group's death message variants + whether they replace the embed
         description (False = they become the message content line)."""
@@ -472,7 +512,7 @@ class NotificationService:
         replacements = {**values, **line_values}
         content_replacements = {
             **replacements,
-            "{player_name}": formatted_name,
+            "{player_name}": self._with_account_icon(values, formatted_name),
             "{video_link}": video_url or "",
         }
         embed_line, content_line, as_embed = self._custom_lines(
@@ -2384,6 +2424,7 @@ class NotificationService:
                 "{video_link}": "",
             }
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             if await self._try_send_component_layout(
                 db_session, notification, channel, group_id, "level_up", replacements
@@ -2496,6 +2537,7 @@ class NotificationService:
                 "{video_link}": "",
             }
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             # XP and total-level milestones share the level-up template, so
             # they share its layout too: a group that switched level-ups over
@@ -2610,6 +2652,7 @@ class NotificationService:
                 "{video_link}": "",
             }
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             if await self._try_send_component_layout(
                 db_session, notification, channel, group_id, "kc_milestone", replacements
@@ -2815,6 +2858,7 @@ class NotificationService:
                 "{image_url}": video_url or image_url or "",
             }
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             if await self._try_send_component_layout(
                 db_session, notification, channel, group_id, "quest", replacements
@@ -2949,6 +2993,7 @@ class NotificationService:
                 "{killer_combat_level}": str(data.get("killer_combat_level") or ""),
             }
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             # The message line, picked before the layout and the embed are built
             # so either can place it with {death_message}: the member's own death
@@ -2960,7 +3005,7 @@ class NotificationService:
             # tokens become their plain values there.
             content_replacements = {
                 **replacements,
-                "{player_name}": formatted_name,
+                "{player_name}": self._with_account_icon(replacements, formatted_name),
                 "{video_link}": video_url or "",
             }
             line_template, line_source, as_embed_description = self._death_line(
@@ -3121,6 +3166,7 @@ class NotificationService:
                 "{image_url}": video_url or image_url or "",
             }
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             if await self._try_send_component_layout(
                 db_session, notification, channel, group_id, "diary", replacements
@@ -3238,6 +3284,7 @@ class NotificationService:
             }
             replacements.update(self._slayer_placeholder_map(data))
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             if await self._try_send_component_layout(
                 db_session, notification, channel, group_id, "slayer", replacements
@@ -3353,6 +3400,7 @@ class NotificationService:
             }
             replacements.update(self._pvp_placeholder_map(data, loc))
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
 
             # One literal call per type, each paired with its finish:
             # test_notification_component_send reads both off the source.
@@ -4808,6 +4856,7 @@ class NotificationService:
             }
             values.update(self._group_points_placeholder_map(data))
             values.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, values)
 
             # The member's own drop message, else one of the group's, as
             # {drop_message} and (unless the embed carries it) the message text.
@@ -5366,6 +5415,7 @@ class NotificationService:
             }
             replacements.update(self._group_points_placeholder_map(data))
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
             video_url = self._maybe_get_video_url(db_session, data)
             replacements["{video_url}"] = video_url or ""
             replacements["{video_link}"] = f"[Video]({video_url})" if video_url else ""
@@ -5553,6 +5603,7 @@ class NotificationService:
         }
         value_dict.update(self._group_points_placeholder_map(data))
         value_dict.update(self._plugin_version_placeholder_map(data))
+        self._apply_account_icon(db_session, notification, data, value_dict)
         video_url = self._maybe_get_video_url(db_session, data)
         value_dict["{video_url}"] = video_url or ""
         value_dict["{video_link}"] = f"[Video]({video_url})" if video_url else ""
@@ -5736,6 +5787,7 @@ class NotificationService:
             }
             value_dict.update(self._group_points_placeholder_map(data))
             value_dict.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, value_dict)
             video_url = self._maybe_get_video_url(db_session, data)
             value_dict["{video_url}"] = video_url or ""
             value_dict["{video_link}"] = f"[Video]({video_url})" if video_url else ""
@@ -5888,6 +5940,7 @@ class NotificationService:
             }
             replacements.update(self._group_points_placeholder_map(data))
             replacements.update(self._plugin_version_placeholder_map(data))
+            self._apply_account_icon(db_session, notification, data, replacements)
             video_url = self._maybe_get_video_url(db_session, data)
             replacements["{video_url}"] = video_url or ""
             replacements["{video_link}"] = f"[Video]({video_url})" if video_url else ""

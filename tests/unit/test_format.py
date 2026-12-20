@@ -852,3 +852,43 @@ class TestMissingValuesAreSkipped:
 
     def test_text_substitution_never_prints_none(self):
         assert replace_placeholders_in_text("KC {kill_count}", {"{kill_count}": None}) == "KC "
+
+
+class TestCodeFormattedValuesInsideTemplateCode:
+    """{item_value} carries its own backticks ("`53.25K` (250 x `213`)").
+    Inside a template's own code they go in bare (suggestion #289)."""
+
+    STACK = "`53.25K` (250 x `213`)"
+
+    def test_fenced_block(self):
+        # Rinev's "Loot value" field.
+        out = replace_placeholders_in_text("```{item_value}```", {"{item_value}": self.STACK})
+        assert out == "```53.25K (250 x 213)```"
+
+    def test_fenced_block_with_other_text(self):
+        out = replace_placeholders_in_text(
+            "```\nValue: {item_value}\n```", {"{item_value}": self.STACK})
+        assert out == "```\nValue: 53.25K (250 x 213)\n```"
+
+    def test_inline_span_with_other_text(self):
+        out = replace_placeholders_in_text("`{item_value} gp`", {"{item_value}": self.STACK})
+        assert out == "`53.25K (250 x 213) gp`"
+
+    def test_bare_wrap_keeps_the_values_own_formatting(self):
+        # The stock design: "G/E Value: `{item_value}`".
+        out = replace_placeholders_in_text("G/E Value: `{item_value}`", {"{item_value}": self.STACK})
+        assert out == f"G/E Value: {self.STACK}"
+
+    def test_outside_code_is_unchanged(self):
+        out = replace_placeholders_in_text("Value: {item_value}", {"{item_value}": self.STACK})
+        assert out == f"Value: {self.STACK}"
+
+    def test_mixed_in_one_text(self):
+        out = replace_placeholders_in_text(
+            "```{item_value}``` and `{item_value}`", {"{item_value}": "`1.2M`"})
+        assert out == "```1.2M``` and `1.2M`"
+
+    def test_plain_values_in_code_are_untouched(self):
+        out = replace_placeholders_in_text(
+            "```{kill_count}``` `{item_name}`", {"{kill_count}": "1455", "{item_name}": "Chaos rune"})
+        assert out == "```1455``` `Chaos rune`"

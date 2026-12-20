@@ -672,19 +672,38 @@ def _replace_placeholders(embed: interactions.Embed, value_dict: dict, global_se
             embed.image = None
     return embed
 
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"(?<!`)`[^`\n]+`(?!`)")
+
+
+def _replace_inside_code(text, placeholder, value, inline=False):
+    """``placeholder`` -> ``value`` only where it sits inside code: fenced
+    blocks, or with ``inline`` single-backtick spans."""
+    pattern = _INLINE_CODE_RE if inline else _FENCED_CODE_RE
+    return pattern.sub(lambda m: m.group(0).replace(placeholder, value), text)
+
+
 def replace_placeholders_in_text(text, value_dict):
     for placeholder, value in value_dict.items():
         try:
             # Missing data renders as nothing, never as the word "None".
             value = "" if is_missing_value(placeholder, value) else str(value)
-            if "`" in value:
+            if "`" in value and placeholder in text:
                 # The value is already inline code: the drop sender's
                 # {item_value} is "`1.2M`", or "`3.6M` (3 x `1.2M`)" for a
-                # stack. A template that wraps it again, like the stock drop
-                # embed's "G/E Value: `{item_value}`", nests the backticks and
-                # Discord shows the stack with stray ones. The value's own
-                # formatting wins, so the template's pair goes.
+                # stack. Inside a template's own code (a "```{item_value}```"
+                # block, or "`{item_value} gp`") its backticks would close the
+                # template's and spill the rest out, so there it goes in bare
+                # (suggestion #289). This runs first: "```{x}```" also
+                # contains "`{x}`".
+                bare = value.replace("`", "")
+                text = _replace_inside_code(text, placeholder, bare)
+                # A template that just wraps it again, like the stock drop
+                # embed's "G/E Value: `{item_value}`", would nest the
+                # backticks. The value's own formatting wins, so the
+                # template's pair goes.
                 text = text.replace(f"`{placeholder}`", value)
+                text = _replace_inside_code(text, placeholder, bare, inline=True)
             text = text.replace(placeholder, value)
         except Exception as e:
             text = text

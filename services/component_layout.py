@@ -430,7 +430,7 @@ NOTIFICATION_TYPES = (
 # points awarded — which is what makes a line vanish; the editor blanks those
 # in its "missing values" preview so an author can see the sparse message
 # before their members do.
-_COMMON_TOKENS = ("player_name", "player_name_plain", "plugin_version")
+_COMMON_TOKENS = ("player_name", "player_name_plain", "account_icon", "plugin_version")
 
 _MEDIA_TOKENS = ("image_url", "video_url", "video_link")
 
@@ -448,6 +448,11 @@ TOKEN_DOCS: Dict[str, Dict[str, Any]] = {
         "sample": "[RuneLite Ron](https://www.droptracker.io/players/1)",
     },
     "player_name_plain": {"help": "The player's name with no link", "sample": "RuneLite Ron"},
+    "account_icon": {
+        "help": "The player's game-mode icon (ironman helmets). Empty for a normal account",
+        "sample": "",
+        "optional": True,
+    },
     "plugin_version": {
         "help": "Plugin version that sent this (empty for manual submissions)",
         "sample": "5.5.0",
