@@ -206,7 +206,14 @@ async def dispatch_submission(submission_type, data, session, *, world_type=MAIN
     transaction boundary.
     """
     from data import submissions
+    from utils.account_hash import UNUSABLE_HASH_MESSAGE, is_unusable_account_hash
     from utils.catalog_audit import catalog_origin, submission_context
+
+    if isinstance(data, dict) and is_unusable_account_hash(data.get("acc_hash")):
+        # Private-server clients (hash 0) and logged-out clients (-1): no real
+        # account to file this under. See utils/account_hash.py.
+        from data.submissions.common import SubmissionResponse
+        return SubmissionResponse(False, UNUSABLE_HASH_MESSAGE)
 
     norm_type = normalize_submission_type(submission_type)
     world = normalize_world_type(world_type)

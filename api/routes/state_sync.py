@@ -240,6 +240,11 @@ def _name_lookup(db_session, item_ids):
 
 def _resolve_player_id(db_session, player_name, acc_hash):
     """Hash-first identity, matching /notifications and /load_config."""
+    from utils.account_hash import is_unusable_account_hash
+
+    if is_unusable_account_hash(acc_hash):
+        # Private-server / logged-out clients: no real account to sync into.
+        return None
     player = db_session.query(Player).filter(Player.account_hash == acc_hash).first()
     if not player:
         player = (

@@ -63,6 +63,7 @@ from sqlalchemy.engine import Row
 from services import redis_updates
 from services.points import award_points_to_player
 
+from utils.account_hash import is_unusable_account_hash
 from utils.account_types import VALID_ACCOUNT_TYPES
 from utils.ge_value import get_true_item_value
 import osrs_api
@@ -935,7 +936,8 @@ def ensure_hardcore_player(session, player_name, account_hash):
     """
     player_name = str(player_name or "").strip()
     account_hash = str(account_hash or "").strip()
-    if not player_name or not account_hash or _is_temp_account_hash(account_hash):
+    if (not player_name or not account_hash or _is_temp_account_hash(account_hash)
+            or is_unusable_account_hash(account_hash)):
         return None
     player = session.query(Player).filter(Player.account_hash == account_hash).first()
     if player is not None:
@@ -971,6 +973,10 @@ async def ensure_player_and_auth(session, player_name, account_hash, auth_key, w
     player_name = str(player_name).strip() if player_name is not None else ""
     account_hash = str(account_hash) if account_hash is not None else ""
     if not player_name:
+        return None, False, False
+    if is_unusable_account_hash(account_hash):
+        # Never create or match a player by a hash that names no real account:
+        # every private-server character shares hash 0 (utils/account_hash.py).
         return None, False, False
 
     await asyncio.sleep(0)
