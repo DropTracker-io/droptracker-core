@@ -760,14 +760,15 @@ def _write_board(s, ev, user_id: int, tiles_in: list, body: dict,
             abort_problem(422, "Invalid tile",
                           f"task_id {tid} does not belong to this event.")
 
-    # Record designer-created pinned tasks on the OLD board for GC.
+    # Record designer-created pinned tasks on the OLD board for GC. One the
+    # managers parked in the holding area (web188a) is kept on purpose.
     old_tiles = (s.query(EventBoardTile)
                  .filter(EventBoardTile.event_id == ev.id).all())
     old_pin_ids = set()
     for t in old_tiles:
         if t.task_id:
             task = s.query(EventTask).filter(EventTask.id == t.task_id).first()
-            if task is not None:
+            if task is not None and not getattr(task, "set_aside", False):
                 try:
                     if json.loads(task.config or "{}").get(_BOARD_PIN_KEY):
                         old_pin_ids.add(task.id)
@@ -1250,9 +1251,11 @@ async def generate_board(event_id: int):
     """Roll a whole procedural board (art + sequential tile track) in one shot.
 
     Body (all optional): { seed?, regions?, tiles?, style?, title?, subtitle?,
-    watermark? }. The boardgen engine draws a winding start->finish path; each
-    path tile becomes a track tile (idx in order, x/y fractional, difficulty
-    cycling air->water->earth->fire, ends start/finish). The rendered SVG is
+    watermark?, difficulty_order? }. The boardgen engine draws a winding
+    start->finish path; each path tile becomes a track tile (idx in order, x/y
+    fractional, difficulty cycling air->water->earth->fire, or with
+    difficulty_order="rising" easy at the start up to elite at the finish;
+    ends start/finish). The rendered SVG is
     published to B2 and set as the tile background. Draft-only, event admin —
     same gate as the designer autosave. Everything stays editable afterward."""
     user_id = current_user_id()
@@ -1273,6 +1276,7 @@ async def generate_board(event_id: int):
             title=body.get("title"),
             subtitle=body.get("subtitle"),
             watermark=body.get("watermark"),
+            difficulty_order=body.get("difficulty_order"),
         )
     except ValueError as e:
         abort_problem(422, "Invalid generation params", str(e))

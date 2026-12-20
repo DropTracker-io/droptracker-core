@@ -110,6 +110,27 @@ ENTITLEMENT_FIELDS: List[Dict[str, Any]] = [
         "default": False,
     },
     {
+        # Event sites (web186a): a standalone site for one event on
+        # {sub}.SITES_DOMAIN, built in the page builder's "event" scope
+        # (web_api/routes/event_sites.py). Free on every tier for now; the
+        # number of live ones is the limit below.
+        "key": "event_site",
+        "label": "Event sites",
+        "category": "features",
+        "help": "Give an event its own website on an osrs.site address: board, teams, standings and live drops, designed in the page builder.",
+        "default": True,
+    },
+    {
+        # Live = claimed and not yet released. Paid tiers get 5 (set on their
+        # tier rows by migration web186a; editable on /admin/tiers).
+        "key": "event_sites_max_live",
+        "label": "Live event sites",
+        "category": "features",
+        "help": "How many events may have their own site at the same time. A site stops counting once it is released, 30 days after its event ends.",
+        "kind": "int",
+        "default": 1,
+    },
+    {
         # services/bot_profile.py: the core bot's per-server nickname, avatar,
         # banner and bio. Losing it reverts the bot to its default look.
         "key": "custom_bot_profile",

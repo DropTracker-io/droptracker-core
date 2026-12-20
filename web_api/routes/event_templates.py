@@ -50,6 +50,10 @@ Semantics:
 """
 from __future__ import annotations
 
+from web_api.event_task_tabs import TabError as _TabError
+from web_api.event_task_tabs import clean_tabs as _clean_tabs
+from web_api.event_task_tabs import stored_tabs as _stored_tabs
+
 import asyncio
 import copy
 import json
@@ -148,6 +152,8 @@ def snapshot_event(s, ev: Event) -> dict:
             # Board-game tier (web44a): a board's tiles roll from these pools,
             # so a template that dropped it re-ran with every pool empty.
             "difficulty": getattr(t, "difficulty", None) or None,
+            # web187a: the tab it shows under (keys travel with task_tabs).
+            "tab": getattr(t, "tab", None) or None,
         })
 
     teams = (
@@ -234,6 +240,11 @@ def snapshot_event(s, ev: Event) -> dict:
             # new run's dates, which is the whole point of "run our weekend
             # event again next month".
             "schedule": _parse_json_col(getattr(ev, "schedule_config", None)),
+            # web187a: task tabs (names + on/off); each task carries its key.
+            "task_tabs": {
+                "enabled": bool(getattr(ev, "task_tabs_enabled", False)),
+                "tabs": _stored_tabs(getattr(ev, "task_tabs", None)),
+            },
             # Clan-point payout (web114a) — see above; None when unset.
             "clan_points": clan_points,
         },
@@ -357,6 +368,17 @@ def instantiate_template(
         value = spec.get(json_key)
         if isinstance(value, dict):
             setattr(ev, json_key, json.dumps(value))
+    # web187a: task tabs, revalidated (an old or hand-edited template with a
+    # bad list simply has none).
+    tab_spec = spec.get("task_tabs") if isinstance(spec.get("task_tabs"), dict) else {}
+    try:
+        tabs = _clean_tabs(tab_spec.get("tabs"))
+    except _TabError:
+        tabs = []
+    if tabs:
+        ev.task_tabs = json.dumps(tabs)
+        ev.task_tabs_enabled = bool(tab_spec.get("enabled"))
+    tab_keys = {t["key"] for t in tabs}
     s.add(ev)
     s.flush()
 
@@ -421,6 +443,7 @@ def instantiate_template(
             config=normalized["config"],
             difficulty=(t.get("difficulty")
                         if t.get("difficulty") in ("air", "water", "earth", "fire") else None),
+            tab=t.get("tab") if t.get("tab") in tab_keys else None,
         )
         s.add(task)
         s.flush()

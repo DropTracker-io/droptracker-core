@@ -122,7 +122,7 @@ def wired(monkeypatch):
         monkeypatch.setattr(cfg, "db_session", lambda: _CM(s))
         monkeypatch.setattr(cfg, "load_user", lambda s, uid: SimpleNamespace(user_id=uid))
         monkeypatch.setattr(cfg, "manageable_guild_ids", lambda uid: set())
-        monkeypatch.setattr(cfg, "assert_group_admin", lambda *a, **k: None)
+        monkeypatch.setattr(cfg, "assert_group_permission", lambda *a, **k: None)
         monkeypatch.setattr(cfg, "GroupConfiguration", _FakeConfigRow)
         monkeypatch.setattr(cfg, "AuditLog", lambda **kw: SimpleNamespace(kind="audit", **kw))
         monkeypatch.setattr(cfg.group_config, "invalidate", lambda gid, *a: state["invalidated"].append(gid))

@@ -1000,8 +1000,44 @@ def first_values_in_window(db_session, player_id: int, start: datetime, end: dat
                 skills[skill] = xp
         for metric, score in _activities_of(row).items():
             activities.setdefault(metric, score)
+    _raise_to_earlier_hiscores(db_session, player_id, firsts[0].taken_at, activities)
     return {"skills": skills, "activities": activities,
             "taken_at": firsts[0].taken_at, "source": firsts[0].source}
+
+
+def _raise_to_earlier_hiscores(db_session, player_id: int, when: datetime,
+                               activities: Dict[str, int]) -> None:
+    """Lift opening kill counts that are provably too low, in place.
+
+    The client's stored kill count for a boss the player has not killed in a
+    while can sit far below the real one (a plugin row said Zulrah 44 while
+    the hiscores said 77, 2026-12-18). Taken as a window's opening value, the
+    next hiscores reading then counts the whole difference as kills made in
+    the window. A hiscores reading taken at or before ``when`` is a floor on
+    the real count at every reading after it, because counts only go up, so
+    an opening below it is raised to it. This only ever lowers a gain. Metrics
+    with no opening value are not added: a reading from before the window
+    must never become a baseline (see `first_values_in_window`).
+    """
+    if not activities:
+        return
+    try:
+        from db.models import PlayerStatSnapshot
+
+        floor_row = (
+            _usable(db_session, player_id)
+            .filter(PlayerStatSnapshot.source == SOURCE_HISCORES,
+                    PlayerStatSnapshot.taken_at <= when)
+            .order_by(PlayerStatSnapshot.taken_at.desc())
+            .first()
+        )
+    except Exception:
+        return
+    if floor_row is None:
+        return
+    for metric, floor in decode_activities(floor_row.activities).items():
+        if metric in activities and counts_only_up(metric) and floor > activities[metric]:
+            activities[metric] = floor
 
 
 def carry_forward(db_session, player_id: int, now: datetime, *, pinned: bool = True) -> bool:

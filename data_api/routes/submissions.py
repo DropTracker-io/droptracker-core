@@ -487,6 +487,7 @@ async def create_submission():
     endpoint = "submissions.create"
 
     def done(status: int, body: dict, headers: dict | None = None, cost: int = 0):
+        usage.mark_served()
         usage.record(key["key_id"], endpoint, status,
                      (time.perf_counter() - started) * 1000, cost,
                      limited=status == 429)

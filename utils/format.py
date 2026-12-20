@@ -58,6 +58,18 @@ def format_number(number):
         return f"{number:,}"
 
 
+
+def format_exact_value(number) -> str:
+    """A GP amount in full with thousands separators: 20091 -> "20,091".
+
+    What the embed editor documents and previews for {total_value}; the short
+    form ("20.09K") is format_number, behind {item_value}.
+    """
+    try:
+        return f"{int(float(number or 0)):,}"
+    except (TypeError, ValueError):
+        return "0"
+
 def get_current_partition() -> int:
     """
         Returns the naming scheme for a partition of drops
@@ -342,6 +354,51 @@ def fill_url_template(template, value_dict, schemes=("http", "https")) -> str:
     return url
 
 
+# Discord cannot show a video as an embed image; the senders that map
+# {image_url} to the clip's URL keep posting the clip as a file instead.
+_VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
+
+
+def fill_image_url(template, value_dict) -> str:
+    """The embed's large image: ``fill_url_template`` minus video URLs."""
+    from urllib.parse import urlparse
+
+    url = fill_url_template(template, value_dict, schemes=("http", "https", "attachment"))
+    if url and urlparse(url).path.lower().endswith(_VIDEO_EXTENSIONS):
+        return ""
+    return url
+
+
+def embed_image_to_attachment(embed, filenames) -> bool:
+    """Show an uploaded file inside ``embed`` instead of above it.
+
+    A template whose large image is ``{image_url}`` comes out of
+    ``replace_placeholders`` with the screenshot's public URL, while the
+    sender also uploads that screenshot as a file, which Discord draws above
+    the embed. When one of ``filenames`` is the file that URL names, the
+    image is pointed at the upload (``attachment://name``) and Discord shows
+    it once, inside the embed (suggestion #289). Any other image (a banner,
+    say) is left alone. Returns whether it changed the embed.
+    """
+    from urllib.parse import unquote, urlparse
+
+    image = getattr(embed, "image", None) if embed is not None else None
+    url = str(getattr(image, "url", None) or "")
+    if not url or url.startswith("attachment://"):
+        return False
+    try:
+        name = os.path.basename(unquote(urlparse(url).path))
+    except ValueError:
+        return False
+    if not name:
+        return False
+    for filename in filenames or ():
+        if filename and str(filename) == name:
+            image.url = f"attachment://{name}"
+            return True
+    return False
+
+
 _TITLE_WHITESPACE = re.compile(r"\s+")
 
 
@@ -602,27 +659,121 @@ def _replace_placeholders(embed: interactions.Embed, value_dict: dict, global_se
             else:
                 embed.thumbnail = None
 
-    # Replace placeholders in the embed's image URL
+    # The large image, as the group's template sets it ("Large image URL").
+    # Usually {image_url}: the senders then point it at the uploaded
+    # screenshot (embed_image_to_attachment) so it shows inside the embed.
+    # A token with no value, or a video, leaves no image rather than a
+    # broken one.
     if embed.image and embed.image.url:
-        embed.image = None
-
-        # embed.image.url = replace_placeholders_in_text(embed.image.url, value_dict)
-    #print("Placeholder replacement complete.")
+        image_url = fill_image_url(embed.image.url, value_dict)
+        if image_url:
+            embed.image.url = image_url
+        else:
+            embed.image = None
     return embed
+
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"(?<!`)`[^`\n]+`(?!`)")
+
+
+def _replace_inside_code(text, placeholder, value, inline=False):
+    """``placeholder`` -> ``value`` only where it sits inside code: fenced
+    blocks, or with ``inline`` single-backtick spans."""
+    pattern = _INLINE_CODE_RE if inline else _FENCED_CODE_RE
+    return pattern.sub(lambda m: m.group(0).replace(placeholder, value), text)
+
+
+# Discord markdown that a line starts with: quote, small text, header, list.
+# ">>> " is left out on purpose: it already quotes everything after it.
+_LINE_MARKER_RE = re.compile(r"^\s*(?:>|-#|#{1,3}|[-*]|\d+\.)\s+$")
+# Markdown that wraps text, longest first so "**" is not read as "*".
+_LINE_WRAPPERS = ("***", "**", "__", "~~", "||", "*", "_", "`")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(<?https?://[^)\s>]*>?\)")
+_CUSTOM_EMOJI_RE = re.compile(r"<a?:\w+:\d+>\s?")
+
+
+def plain_markdown(text):
+    """``text`` as it should read inside code: links become their label,
+    custom emoji and backticks go (code shows them raw)."""
+    text = _CUSTOM_EMOJI_RE.sub("", str(text or ""))
+    text = _MD_LINK_RE.sub(lambda m: m.group(1), text)
+    return text.replace("`", "")
+
+
+def _spread_multiline(text, placeholder, value):
+    """Put a multi-line value in with the template's markdown on every line.
+
+    Discord formatting does not carry over a line break: "> {item_list}"
+    quotes the first item only, and "**{item_list}**" or "`{item_list}`"
+    breaks at the first newline. So the markdown the template put around the
+    placeholder is repeated per line: a line marker ("> ", "-# ", "- ") starts
+    every line, a wrapper ("**", "__", "||", "`") wraps every line. Inside code
+    (a fenced block, or the "`" wrapper) the lines go in as plain text, since
+    code shows links and emoji raw.
+    """
+    def fence(match):
+        block = match.group(0)
+        if placeholder not in block:
+            return block
+        plain = plain_markdown(value)
+        inner = block[3:-3]
+        if inner.startswith(placeholder):
+            # "```{item_list}```": the first line right after the fence would
+            # be read as the code language and vanish.
+            inner = "\n" + inner
+        if inner.endswith(placeholder):
+            inner = inner + "\n"
+        return "```" + inner.replace(placeholder, plain) + "```"
+
+    text = _FENCED_CODE_RE.sub(fence, text)
+    if placeholder not in text:
+        return text
+    items = value.split("\n")
+    out = []
+    for line in text.split("\n"):
+        done = ""
+        while placeholder in line:
+            idx = line.index(placeholder)
+            before, line = line[:idx], line[idx + len(placeholder):]
+            wrapper = next((w for w in _LINE_WRAPPERS
+                            if before.endswith(w) and line.startswith(w)), "")
+            pieces = list(items)
+            if wrapper:
+                before, line = before[:-len(wrapper)], line[len(wrapper):]
+                pieces = [plain_markdown(p) if wrapper == "`" else p for p in pieces]
+                pieces = [f"{wrapper}{p}{wrapper}" if p.strip() else p for p in pieces]
+            prefix = done + before
+            marker = prefix if _LINE_MARKER_RE.match(prefix) else ""
+            done = prefix + ("\n" + marker).join(pieces)
+        out.append(done + line)
+    return "\n".join(out)
+
 
 def replace_placeholders_in_text(text, value_dict):
     for placeholder, value in value_dict.items():
         try:
             # Missing data renders as nothing, never as the word "None".
             value = "" if is_missing_value(placeholder, value) else str(value)
-            if "`" in value:
+            if "\n" in value and placeholder in text:
+                # A list ({item_list}, {task_list}): the template's markdown
+                # around it applies to every line, not just the first.
+                text = _spread_multiline(text, placeholder, value)
+            if "`" in value and placeholder in text:
                 # The value is already inline code: the drop sender's
                 # {item_value} is "`1.2M`", or "`3.6M` (3 x `1.2M`)" for a
-                # stack. A template that wraps it again, like the stock drop
-                # embed's "G/E Value: `{item_value}`", nests the backticks and
-                # Discord shows the stack with stray ones. The value's own
-                # formatting wins, so the template's pair goes.
+                # stack. Inside a template's own code (a "```{item_value}```"
+                # block, or "`{item_value} gp`") its backticks would close the
+                # template's and spill the rest out, so there it goes in bare
+                # (suggestion #289). This runs first: "```{x}```" also
+                # contains "`{x}`".
+                bare = value.replace("`", "")
+                text = _replace_inside_code(text, placeholder, bare)
+                # A template that just wraps it again, like the stock drop
+                # embed's "G/E Value: `{item_value}`", would nest the
+                # backticks. The value's own formatting wins, so the
+                # template's pair goes.
                 text = text.replace(f"`{placeholder}`", value)
+                text = _replace_inside_code(text, placeholder, bare, inline=True)
             text = text.replace(placeholder, value)
         except Exception as e:
             text = text

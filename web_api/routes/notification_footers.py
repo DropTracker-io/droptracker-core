@@ -25,7 +25,7 @@ from db.models import GroupNotificationFooter
 from services import notification_text
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     assert_group_entitlement,
     current_user_id,
     json_body,
@@ -123,7 +123,7 @@ async def get_notification_footers(group_id: int):
     def _run():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             return _payload(s, group_id, user, _load_rows(s, group_id))
 
     return private_no_store(jsonify(await asyncio.to_thread(_run)))
@@ -141,8 +141,7 @@ async def put_notification_footers(group_id: int):
             user = load_user(s, user_id)
             assert_group_entitlement(
                 s, user_id, group_id, _ENTITLEMENT,
-                manage_guild_ids=manageable_guild_ids(user_id), user=user,
-            )
+                manage_guild_ids=manageable_guild_ids(user_id), user=user, permission="settings.edit")
             rows = _load_rows(s, group_id)
             before = _document(rows)
             by_type = {r.notification_type or "": r for r in rows}
@@ -184,7 +183,7 @@ async def delete_notification_footers(group_id: int):
     def _run():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             rows = _load_rows(s, group_id)
             if rows:
                 before = _document(rows)

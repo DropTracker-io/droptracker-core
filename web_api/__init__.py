@@ -35,6 +35,7 @@ from web_api.routes.docs import docs_bp
 from web_api.routes.embeds import embeds_bp
 from web_api.routes.sites import sites_bp
 from web_api.routes.page_layouts import page_layouts_bp
+from web_api.routes.event_sites import event_sites_bp
 from web_api.routes.group_setup import group_setup_bp
 from web_api.routes.bot_profile import bot_profile_bp
 from web_api.routes.rank_roles import rank_roles_bp
@@ -51,9 +52,11 @@ from web_api.routes.group_bank import group_bank_bp
 from web_api.routes.event_points import event_points_bp
 from web_api.routes.event_templates import event_templates_bp
 from web_api.routes.event_task_generator import event_task_generator_bp
+from web_api.routes.event_task_io import event_task_io_bp
 from web_api.routes.events import events_bp
 from web_api.routes.file_transfers import file_transfers_bp
 from web_api.routes.group_admin import group_admin_bp
+from web_api.routes.group_roles import group_roles_bp
 from web_api.routes.group_blacklist import group_blacklist_bp
 from web_api.routes.group_always_list import group_always_list_bp
 from web_api.routes.member_messages import member_messages_bp
@@ -76,6 +79,7 @@ from web_api.routes.popup_notices import popup_notices_bp
 from web_api.routes.feedback import feedback_bp
 from web_api.routes.player_claims import player_claims_bp
 from web_api.routes.points import points_bp
+from web_api.routes.guildtracker import guildtracker_bp
 from web_api.routes.profiles import profiles_bp
 from web_api.routes.player_state import player_state_bp
 from web_api.routes.player_overview import player_overview_bp
@@ -99,6 +103,9 @@ from web_api.routes.suggestions import suggestions_bp
 from web_api.routes.tester_builds import tester_builds_bp
 from web_api.routes.plugin_registration import plugin_registration_bp
 from web_api.routes.admin_widget import admin_widget_bp
+from web_api.routes.feature_flags import feature_flags_bp
+from web_api.routes.lootboard_seasons import lootboard_seasons_bp
+from web_api.routes.product_analytics import product_analytics_bp
 from web_api.routes.tickets import tickets_bp
 
 API_PREFIX = "/api/v1"
@@ -120,6 +127,13 @@ def _load_openapi() -> dict:
 
 
 def create_app() -> Quart:
+    # Report which repo files this process loads (scripts/release.py).
+    try:
+        from utils import loaded_modules
+
+        loaded_modules.start()
+    except Exception:
+        pass
     app = Quart(__name__)
 
     # Quart defaults MAX_CONTENT_LENGTH to 16 MiB, which silently 413s the
@@ -231,6 +245,7 @@ def create_app() -> Quart:
     app.register_blueprint(embeds_bp, url_prefix=API_PREFIX)
     app.register_blueprint(sites_bp, url_prefix=API_PREFIX)
     app.register_blueprint(page_layouts_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(event_sites_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_setup_bp, url_prefix=API_PREFIX)
     app.register_blueprint(bot_profile_bp, url_prefix=API_PREFIX)
     app.register_blueprint(rank_roles_bp, url_prefix=API_PREFIX)
@@ -247,9 +262,11 @@ def create_app() -> Quart:
     app.register_blueprint(event_points_bp, url_prefix=API_PREFIX)
     app.register_blueprint(event_templates_bp, url_prefix=API_PREFIX)
     app.register_blueprint(event_task_generator_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(event_task_io_bp, url_prefix=API_PREFIX)
     app.register_blueprint(events_bp, url_prefix=API_PREFIX)
     app.register_blueprint(file_transfers_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_admin_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(group_roles_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_blacklist_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_always_list_bp, url_prefix=API_PREFIX)
     app.register_blueprint(member_messages_bp, url_prefix=API_PREFIX)
@@ -270,6 +287,7 @@ def create_app() -> Quart:
     app.register_blueprint(platform_bp, url_prefix=API_PREFIX)
     app.register_blueprint(player_claims_bp, url_prefix=API_PREFIX)
     app.register_blueprint(points_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(guildtracker_bp, url_prefix=API_PREFIX)
     app.register_blueprint(profiles_bp, url_prefix=API_PREFIX)
     app.register_blueprint(clan_log_bp, url_prefix=API_PREFIX)
     app.register_blueprint(player_state_bp, url_prefix=API_PREFIX)
@@ -295,6 +313,9 @@ def create_app() -> Quart:
     app.register_blueprint(tester_builds_bp, url_prefix=API_PREFIX)
     app.register_blueprint(plugin_registration_bp, url_prefix=API_PREFIX)
     app.register_blueprint(admin_widget_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(feature_flags_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(lootboard_seasons_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(product_analytics_bp, url_prefix=API_PREFIX)
 
     return app
 

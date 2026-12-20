@@ -148,6 +148,9 @@ def key_descriptor(row, tier_row) -> dict:
         "submit_preapproved": (scope == "group"
                                and bool(getattr(row, "can_submit", False))
                                and bool(getattr(row, "submit_preapproved", False))),
+        # Clan points writes (ticket #591): group keys only, same reasoning.
+        "can_adjust_points": (scope == "group"
+                              and bool(getattr(row, "can_adjust_points", False))),
     }
 
 
@@ -180,6 +183,7 @@ def create_key(
     expires_at: Optional[datetime] = None,
     can_submit: bool = False,
     submit_preapproved: bool = False,
+    can_adjust_points: bool = False,
 ) -> Tuple[object, str]:
     """Insert a key and return ``(row, plaintext_token)``. Caller commits.
 
@@ -207,6 +211,8 @@ def create_key(
         raise ValueError("only a group key can submit")
     if submit_preapproved and not can_submit:
         raise ValueError("submit_preapproved needs can_submit")
+    if can_adjust_points and scope != "group":
+        raise ValueError("only a group key can adjust points")
 
     from db.models import ApiKey
 
@@ -222,6 +228,7 @@ def create_key(
         expires_at=expires_at,
         can_submit=bool(can_submit),
         submit_preapproved=bool(submit_preapproved),
+        can_adjust_points=bool(can_adjust_points),
     )
     session.add(row)
     session.flush()  # assigns row.id

@@ -100,11 +100,15 @@ def plan(sections: list[str]) -> list[dict]:
              path=f"/v2/groups/{g}/players?include=identity,loot,meta&limit=2"),
         dict(id="group_events", scope="group", group=EVENTS_GROUP_ID,
              path=f"/v2/groups/{EVENTS_GROUP_ID}/events?past_limit=1", keys=24),
+        dict(id="group_points", scope="group", group=EVENTS_GROUP_ID,
+             path=f"/v2/groups/{EVENTS_GROUP_ID}/points?period=all&limit=3"),
         dict(id="groups", scope="global", path="/v2/groups?limit=2&include=meta"),
         dict(id="players", scope="global", path="/v2/players?include=identity,loot&limit=2"),
         dict(id="npcs", scope="group", path="/v2/npcs?q=doom"),
         dict(id="npc", scope="group", path="/v2/npcs/2042"),
         dict(id="collection_log", scope="group", path="/v2/collection-log", keys=6, items=2),
+        dict(id="combat_achievements", scope="group", path="/v2/combat-achievements",
+             keys=8, items=2),
         dict(id="error_scope", scope="group", path="/v2/groups/7/players"),
         dict(id="error_section", scope="group", path=f"/v2/players/{p}?include=loot,banana"),
     ]
@@ -175,6 +179,9 @@ async def capture() -> dict:
     serving.check_and_charge = lambda *_a, **_k: LimitDecision(True, dict(headers))
     serving.Concurrency = _Slot
     serving.usage.record = lambda *_a, **_k: None
+    # The app-wide failure log (data_api.__init__) would otherwise record the
+    # deliberate error examples below into the live dashboard.
+    serving.usage.record_failure = lambda *_a, **_k: None
     serving.usage.touch_last_used = lambda *_a, **_k: False
 
     app = data_api.create_app()

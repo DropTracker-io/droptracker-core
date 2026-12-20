@@ -157,6 +157,9 @@ def _drive(payload, item):
         p("create_notification", new=notify)
         p("is_user_dm_enabled", new=MagicMock(return_value=False))
         p("get_config_prefix", new=MagicMock(return_value=""))
+        # "Smol" is not a pet name, so the processor waits for the collection
+        # log row that would name the real pet. Nothing will arrive here.
+        p("_CLOG_RACE_WAIT_SECONDS", new=0)
         stack.enter_context(
             patch("data.submissions.common.check_group_point_system_active", return_value=False))
         stack.enter_context(patch("utils.group_config.get_effective", return_value="1"))

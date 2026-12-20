@@ -1,0 +1,33 @@
+# Releases pushed, tested code without anyone running `scripts.release apply`.
+# Triggered by droptracker-auto-release.timer; do not enable the service itself.
+#
+# Each pass: if any unit is running older code than is on disk, and that code
+# is committed, pushed, settled for 15 min and passing its unit tests at that
+# commit, restart the stale units in order (scripts/release.py) and DM the
+# owner what went live. Otherwise record why it held in
+# logs/auto_release_state.json. See scripts/auto_release.py.
+#
+# Runs as debian, not `user` like health-watch: restarting units needs sudo,
+# which only debian has without a password.
+#
+# Pause:      touch /store/droptracker/disc/logs/auto_release.paused
+# Dry run:    cd /store/droptracker/disc && venv/bin/python -m scripts.auto_release --dry-run
+# Watch it:   journalctl -u droptracker-auto-release.service -f
+
+[Unit]
+Description=DropTracker automatic release of pushed, tested code
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=debian
+WorkingDirectory=/store/droptracker/disc
+Environment=HOME=/home/debian
+# node for the website tests; the same toolchain droptracker-node deploys with.
+Environment=PATH=/home/debian/.nvm/versions/node/v22.23.4/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+ExecStart=/store/droptracker/disc/venv/bin/python -m scripts.auto_release
+# A pass can run the backend suite (~7 min), a site deploy (~6 min) and the
+# post-restart check; most passes find nothing and take a second.
+TimeoutStartSec=60min
+Nice=10

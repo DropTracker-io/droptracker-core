@@ -191,15 +191,28 @@ def completed_page(session, player_id, item_id=None, item_name=None, source=None
         new_id = None
     new_name = str(item_name or "").strip().lower()
 
-    def is_new(index, slot_id, names):
-        if new_id is not None and new_id in (slot_id, other.get(slot_id)):
-            return True
-        return bool(new_name) and index < len(names) and names[index] == new_name
+    def new_slots(items, names):
+        """Indices of the slot(s) this unlock fills on one page. The id wins;
+        the name only stands in when exactly one slot on the page has it.
+        My Notes is 26 slots all named "Ancient page" (and Chompy hats,
+        Castle Wars armour, ... repeat too): matching each of them by name
+        made any one page "complete" the whole page (130 false posts in a
+        week, found with suggestion #285)."""
+        if new_id is not None:
+            hits = {i for i, slot in enumerate(items) if new_id in (slot, other.get(slot))}
+            if hits:
+                return hits
+        if new_name:
+            hits = {i for i, name in enumerate(names[: len(items)]) if name == new_name}
+            if len(hits) == 1:
+                return hits
+        return set()
 
-    candidates = [
-        (title, items, names) for title, items, names in pages
-        if any(is_new(i, slot, names) for i, slot in enumerate(items))
-    ]
+    candidates = []
+    for title, items, names in pages:
+        fresh = new_slots(items, names)
+        if fresh:
+            candidates.append((title, items, fresh))
     if not candidates:
         return None
 
@@ -215,9 +228,9 @@ def completed_page(session, player_id, item_id=None, item_name=None, source=None
     held = {int(r[0]) for r in rows if r[0] is not None}
 
     complete = [
-        title for title, items, names in candidates
+        title for title, items, fresh in candidates
         if all(
-            slot in held or other.get(slot) in held or is_new(i, slot, names)
+            slot in held or other.get(slot) in held or i in fresh
             for i, slot in enumerate(items)
         )
     ]

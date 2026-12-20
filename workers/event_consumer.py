@@ -38,6 +38,8 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import redis as _redis
+
+from utils import deadman
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -622,8 +624,10 @@ async def run_consumer() -> None:
                 # last_sweep either way so the next attempt waits a full tick.
                 try:
                     summary = await asyncio.to_thread(_run_lifecycle_sweep, r)
-                except Exception:
+                    deadman.beat("event_lifecycle", r=r)
+                except Exception as exc:
                     summary = {}
+                    deadman.beat("event_lifecycle", error=exc, r=r)
                     log.error("Lifecycle sweep failed:\n%s", traceback.format_exc())
                 last_sweep = time.time()
                 if summary.get("roster_synced"):
@@ -748,7 +752,7 @@ async def run_consumer() -> None:
             # rotation inside it awaits one rate-limiter slot per player
             # (up to ~a minute per cycle), and queue draining must not stall
             # behind it. Skip a cycle rather than overlap two passes.
-            if (time.time() - last_reconcile) >= wom.WOM_RECONCILE_SECONDS:
+            if (time.time() - last_reconcile) >= wom.reconcile_interval():
                 last_reconcile = time.time()
                 if reconcile_task is None or reconcile_task.done():
                     reconcile_task = asyncio.create_task(_run_reconcile(state))

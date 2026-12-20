@@ -36,7 +36,7 @@ from utils import group_config
 from utils.format import find_player_by_rsn, pick_player_by_rsn, rsn_contains
 from utils.i18n import ctx_locale, group_locale, ldesc, tr
 
-from .utils import is_admin, is_user_authorized
+from .utils import has_group_permission
 
 # entry_type sentinel that marks a PlayerPoints row as an admin manual adjustment
 ADMIN_MANUAL_ENTRY_TYPE = 99
@@ -180,7 +180,8 @@ class GroupAdminCommands(Extension):
         actor = session.query(User).filter(
             User.discord_id == str(ctx.author.id)
         ).first()
-        if not await is_admin(ctx) and not (actor and is_user_authorized(actor.user_id, group)):
+        # suggestion #275: the points.manage permission, not the flat admin list.
+        if not await has_group_permission(ctx, group, "points.manage"):
             return await ctx.send(
                 tr("You are not authorized to manage points for this group.", loc),
                 ephemeral=True,
@@ -320,7 +321,8 @@ class GroupAdminCommands(Extension):
         actor = session.query(User).filter(
             User.discord_id == str(ctx.author.id)
         ).first()
-        if not await is_admin(ctx) and not (actor and is_user_authorized(actor.user_id, group)):
+        # suggestion #275: the points.manage permission, not the flat admin list.
+        if not await has_group_permission(ctx, group, "points.manage"):
             return await ctx.send(
                 tr("You are not authorized to manage points for this group.", loc),
                 ephemeral=True,
@@ -440,7 +442,8 @@ class GroupAdminCommands(Extension):
         actor = session.query(User).filter(
             User.discord_id == str(ctx.author.id)
         ).first()
-        if not await is_admin(ctx) and not (actor and is_user_authorized(actor.user_id, group)):
+        # suggestion #275: the points.manage permission, not the flat admin list.
+        if not await has_group_permission(ctx, group, "points.manage"):
             return await ctx.send(
                 tr("You are not authorized to view the audit log for this group.", loc),
                 ephemeral=True,

@@ -22,7 +22,7 @@ sudo systemctl restart <unit>
 | `droptracker-hof` | `bots/hall_of_fame.py` | — |
 | `droptracker-heartbeat` | `bots/heartbeat.py` | — |
 | `droptracker-lootboards` | `lootboard/_board_generator.py` | — |
-| `droptracker-player-updates` | `data/player_total_updater.py` | — |
+| `droptracker-player-updates` | `data/player_total_updater.py` (also the GuildTracker link loop, dev-tracker #47: needs `GUILDTRACKER_API_KEY`, idles without it; `python -m scripts.guildtracker_status`) | — |
 | `droptracker-video-worker` | `services/video_worker.py` | — |
 | `droptracker-events` | `workers/event_consumer.py` | — |
 | `droptracker-webhook-consumer` | `workers/webhook_consumer.py` | — |

@@ -50,7 +50,8 @@ def normalize_team_size(raw) -> str | None:
     return s
 
 
-def pb_board_rank(session, npc_id: int, team_size, player_id: int, among=None) -> tuple[int, int] | None:
+def pb_board_rank(session, npc_id: int, team_size, player_id: int, among=None,
+                  include_player: bool = False) -> tuple[int, int] | None:
     """(rank, board_size) of ``player_id`` on the (npc, team-size) board, or
     None when the player isn't on the board (hidden, or their time was dropped
     by the outlier guard). One query per call — callers only invoke this on
@@ -60,6 +61,12 @@ def pb_board_rank(session, npc_id: int, team_size, player_id: int, among=None) -
     ordered by (time, date) with sequential ranks (ties get distinct ranks,
     like the site's row numbering). ``among`` (player ids) ranks within those
     players only, e.g. one clan's members.
+
+    ``include_player`` ranks ``player_id`` even when they are hidden, against
+    the visible board, for deciding whether to announce their PB (suggestion
+    #285). Without it a hidden player has no rank, and the post filter's
+    fail-open turned that into "in the top N" for every PB they set. Public
+    surfaces (the site, the ticker) leave it off.
     """
     board_token = normalize_team_size(team_size)
     if board_token is None:
@@ -72,9 +79,11 @@ def pb_board_rank(session, npc_id: int, team_size, player_id: int, among=None) -
             "JOIN players p ON p.player_id = pb.player_id "
             "LEFT JOIN users u ON u.user_id = p.user_id "
             "WHERE pb.npc_id = :npc AND pb.personal_best > 0 "
-            "  AND COALESCE(p.hidden, 0) = 0 AND COALESCE(u.hidden, 0) = 0"
+            "  AND ((COALESCE(p.hidden, 0) = 0 AND COALESCE(u.hidden, 0) = 0)"
+            "       OR pb.player_id = :subject)"
         ),
-        {"npc": int(npc_id)},
+        # -1 matches no player, so the subject is exempt only when asked.
+        {"npc": int(npc_id), "subject": int(player_id) if include_player else -1},
     ).fetchall()
 
     # Per-player best on this board: (time_ms, date_ts, precise).
@@ -113,9 +122,11 @@ def pb_board_rank(session, npc_id: int, team_size, player_id: int, among=None) -
 def clan_rank(session, group_id: int, npc_id: int, team_size, player_id: int) -> int | None:
     """The player's rank on this board among the group's current members (plus
     the player, who may not be linked to the group yet), or None when the
-    player is not on the board."""
+    player has no time on the board. A hidden player is ranked too: this is
+    only used to decide what the group announces."""
     from db.point_standings import member_player_ids
 
     members = member_player_ids(session, group_id) | {int(player_id)}
-    ranked = pb_board_rank(session, npc_id, team_size, player_id, among=members)
+    ranked = pb_board_rank(session, npc_id, team_size, player_id, among=members,
+                           include_player=True)
     return ranked[0] if ranked else None

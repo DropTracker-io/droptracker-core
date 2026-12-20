@@ -38,7 +38,7 @@ from db import AuditLog
 from db.models import GroupComponentLayout, GroupConfiguration
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
     json_body,
     load_user,
@@ -162,7 +162,7 @@ def _validate_body(body, hl) -> dict:
 
 def _admin(s, user_id: int, group_id: int):
     user = load_user(s, user_id)
-    assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+    assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
     return user
 
 

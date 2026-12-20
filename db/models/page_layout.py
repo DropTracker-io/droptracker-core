@@ -17,7 +17,8 @@ from sqlalchemy.dialects.mysql import LONGTEXT
 from .base import Base
 
 # scope -> what subject_id refers to
-LAYOUT_SCOPES = ("group", "player", "member_default")
+# "event" (web186a) -> web_events.id: an event site on {sub}.SITES_DOMAIN.
+LAYOUT_SCOPES = ("group", "player", "member_default", "event")
 
 
 class PageLayout(Base):

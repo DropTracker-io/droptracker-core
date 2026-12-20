@@ -200,3 +200,62 @@ def test_upstream_tool_failure_is_an_error_not_a_crash(mod, clone, monkeypatch):
     runs = _Runs([("sync_metrics.py", 1, "could not locate `declare const Boss`")])
     monkeypatch.setattr(mod, "run", runs)
     assert mod.sync_upstream(apply=True).startswith("ERROR: tools/sync_metrics.py exited 1")
+
+
+# --- GitHub unreachable (2026-12-18: front-ends refused port 443 for one run,
+# the unit failed and paged). Network errors retry, then only fail the unit
+# once the streak reaches UPSTREAM_ALERT_AFTER.
+
+REFUSED = ("fatal: unable to access 'https://github.com/DropTracker-io/wom.py/': Failed to "
+           "connect to github.com port 443 after 17 ms: Couldn't connect to server")
+
+
+def _proc(rc, out="", err=""):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+
+
+def test_remote_head_retries_network_errors(mod, monkeypatch):
+    calls = iter([_proc(128, err=REFUSED), _proc(0, out=f"{SHA_A}\trefs/heads/droptracker\n")])
+    monkeypatch.setattr(mod, "run", lambda *a, **k: next(calls))
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    assert mod.remote_head() == (SHA_A, None)
+
+
+def test_remote_head_does_not_retry_real_errors(mod, monkeypatch):
+    seen = []
+    monkeypatch.setattr(mod, "run", lambda *a, **k: seen.append(1) or _proc(
+        128, err="fatal: repository 'https://github.com/DropTracker-io/wom.py/' not found"))
+    assert mod.remote_head() == (None, False)
+    assert len(seen) == 1
+
+
+def _main_until_remote(mod, monkeypatch, tmp_path, remote):
+    monkeypatch.setattr(mod, "REMOTE_FAIL_STATE", str(tmp_path / "remote-fails"))
+    monkeypatch.setattr(mod, "sync_upstream", lambda apply: None)
+    monkeypatch.setattr(mod, "sync_efficiency_rates", lambda apply: None)
+    monkeypatch.setattr(mod, "sync_achievement_definitions", lambda apply: None)
+    monkeypatch.setattr(mod, "report_status", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "remote_head", lambda: remote)
+    monkeypatch.setattr(sys, "argv", ["sync_wom_fork", "--apply"])
+
+
+def test_unreachable_github_passes_until_the_streak_threshold(mod, monkeypatch, tmp_path):
+    _main_until_remote(mod, monkeypatch, tmp_path, (None, True))
+    codes = [mod.main() for _ in range(mod.UPSTREAM_ALERT_AFTER)]
+    assert codes == [0] * (mod.UPSTREAM_ALERT_AFTER - 1) + [1]
+
+
+def test_real_ls_remote_error_fails_at_once(mod, monkeypatch, tmp_path):
+    _main_until_remote(mod, monkeypatch, tmp_path, (None, False))
+    assert mod.main() == 1
+
+
+def test_success_resets_the_streak(mod, monkeypatch, tmp_path):
+    _main_until_remote(mod, monkeypatch, tmp_path, (SHA_A, None))
+    mod._counter(mod.REMOTE_FAIL_STATE, 2)
+    monkeypatch.setattr(mod, "installed_sha", lambda: SHA_A)
+    monkeypatch.setattr(mod, "pinned_sha", lambda: SHA_A)
+    assert mod.main() == 0
+    assert mod._counter(mod.REMOTE_FAIL_STATE) == 0

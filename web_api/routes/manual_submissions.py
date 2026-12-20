@@ -33,7 +33,7 @@ from db import (
     Player,
 )
 from web_api.common import abort_problem, db_session, money, private_no_store
-from web_api.deps import assert_group_admin, current_user_id, manageable_guild_ids
+from web_api.deps import assert_group_permission, current_user_id, manageable_guild_ids
 
 manual_submissions_bp = Blueprint("v1_manual_submissions", __name__)
 
@@ -94,7 +94,7 @@ async def list_manual_submissions(group_id: int):
 
     def _load():
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manage_ids)
+            assert_group_permission(s, user_id, group_id, "submissions.view", manage_ids)
             pending = _query(s, group_id, ("pending",))
             recent = _query(s, group_id, ("approved", "rejected"), limit=_RECENT_LIMIT)
             # Held manual clog/pb/ca/pet announcements (services/manual_hold_review):
@@ -128,7 +128,7 @@ def _review(group_id: int, drop_id: int, action: str):
     user_id = current_user_id()
     manage_ids = manageable_guild_ids(user_id)
     with db_session() as s:
-        assert_group_admin(s, user_id, group_id, manage_ids)
+        assert_group_permission(s, user_id, group_id, "submissions.review", manage_ids)
         try:
             result = handlers[action](s, drop_id, group_id, reviewer_user_id=user_id)
         except ModerationError as e:
@@ -185,7 +185,7 @@ def _review_hold(group_id: int, notification_id: int, action: str):
     user_id = current_user_id()
     manage_ids = manageable_guild_ids(user_id)
     with db_session() as s:
-        assert_group_admin(s, user_id, group_id, manage_ids)
+        assert_group_permission(s, user_id, group_id, "submissions.review", manage_ids)
         try:
             result = handlers[action](s, notification_id, group_id, reviewer_user_id=user_id)
         except mhr.HoldReviewError as e:

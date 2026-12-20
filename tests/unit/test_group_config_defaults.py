@@ -63,6 +63,7 @@ def test_registry_booleans_defaulting_on_are_known():
         "clan_chat_relay_muted", "event_wom_reconciliation",
         "bank_show_on_profile", "bank_show_donors",
         "hof_show_directory",  # GroupHOFConfig.show_directory defaults on
+        "voice_count_deafened",  # services/voice_points.rules_from_config: absent = on
     }
     on = {f["key"] for f in GROUP_CONFIG_FIELDS
           if f["type"] == "boolean" and f.get("default") is True}

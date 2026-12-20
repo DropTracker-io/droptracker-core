@@ -20,6 +20,7 @@ Admin (session + group admin; mutations also need the `custom_points` entitlemen
   PATCH  /api/v1/groups/{id}/points/seasons/{seasonId}
   DELETE /api/v1/groups/{id}/points/seasons/{seasonId}
   POST   /api/v1/groups/{id}/points/adjust        { player_id, amount, reason }
+  POST   /api/v1/internal/points/adjust          data API write (ticket #591), X-DT-Manual-Key
   GET    /api/v1/groups/{id}/points/history?player_id=&page=&limit=
   POST   /api/v1/groups/{id}/points/reset         { confirm: "RESET" }
 
@@ -67,7 +68,7 @@ from web_api.common import (
     with_cache_headers,
 )
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     assert_group_entitlement,
     current_user_id,
     is_group_admin_role,
@@ -156,17 +157,18 @@ def _assert_group_exists(s, group_id: int) -> Group:
 
 
 def _admin_ctx(s, user_id: int, group_id: int, *, entitlement: bool = False):
-    """Standard admin gate; optionally also requires the points entitlement."""
+    """Points gate (``points.manage``, suggestion #275); optionally also
+    requires the points entitlement."""
     _assert_group_exists(s, group_id)
     user = load_user(s, user_id)
     guild_ids = manageable_guild_ids(user_id)
     if entitlement:
         assert_group_entitlement(
             s, user_id, group_id, ENTITLEMENT_KEY,
-            manage_guild_ids=guild_ids, user=user,
+            manage_guild_ids=guild_ids, user=user, permission="points.manage",
         )
     else:
-        assert_group_admin(s, user_id, group_id, guild_ids, user=user)
+        assert_group_permission(s, user_id, group_id, "points.manage", guild_ids, user=user)
     return user
 
 
@@ -1253,6 +1255,82 @@ def _player_in_group(s, player_id: int, group_id: int) -> bool:
     )
 
 
+def _validate_adjustment(body: dict) -> tuple[int, str, int]:
+    """``(amount, reason, player_id)`` from an adjust body, or a 400."""
+    amount = _int_in_range(body, "amount", -MAX_ADJUST, MAX_ADJUST)
+    if amount == 0:
+        abort_problem(400, "Invalid amount", "Amount must not be zero.")
+    reason = str(body.get("reason") or "").strip()
+    if not (3 <= len(reason) <= 120):
+        abort_problem(400, "Invalid reason", "Reason must be 3–120 characters.")
+    try:
+        player_id = int(body.get("player_id"))
+    except Exception:
+        abort_problem(400, "Invalid player", "player_id must be an integer.")
+    return amount, reason, player_id
+
+
+def _apply_adjustment(s, *, group: Group, player_id: int, amount: int, reason: str,
+                      actor: User | None, actor_desc: str, reason_tag: str,
+                      extra_details: dict | None = None) -> dict:
+    """Write one manual ledger row plus its audit row, and commit.
+
+    Shared by the website's adjust form and the data API's points endpoint
+    (ticket #591), so both land as the same ``entry_type`` with the same
+    audit trail; only the reason tag (``[Admin]`` / ``[API]``) and the actor
+    differ.
+    """
+    group_id = int(group.group_id)
+    player = s.query(Player).filter(Player.player_id == player_id).first()
+    if player is None:
+        abort_problem(404, "Player not found", f"No player {player_id}.")
+    if not _player_in_group(s, player_id, group_id):
+        abort_problem(400, "Not a member", f"{player.player_name} is not a member of this group.")
+
+    entry = PlayerPoints(
+        player_id=player_id,
+        group_id=group_id,
+        amount=amount,
+        reason=f"[{reason_tag}] {reason}"[:125],
+        entry_type=ADMIN_MANUAL_ENTRY_TYPE,
+    )
+    s.add(entry)
+    s.flush()
+    _audit(
+        s,
+        action="add" if amount > 0 else "remove",
+        actor=actor,
+        group=group,
+        message=(
+            f"{'ADD' if amount > 0 else 'REMOVE'}: {actor_desc} adjusted "
+            f"{player.player_name}'s points by {amount:+d} in {group.group_name} "
+            f"(reason: {reason})"
+        ),
+        details={
+            "player_id": player_id,
+            "player_name": player.player_name,
+            "amount": amount,
+            "reason": reason,
+            "entry_id": entry.id,
+            **(extra_details or {}),
+        },
+    )
+    s.commit()
+
+    total = (
+        s.query(func.coalesce(func.sum(PlayerPoints.amount), 0))
+        .filter(PlayerPoints.group_id == group_id, PlayerPoints.player_id == player_id)
+        .scalar()
+    )
+    return {
+        "entry_id": entry.id,
+        "player_id": player_id,
+        "player_name": player.player_name,
+        "amount": amount,
+        "new_total": int(total or 0),
+    }
+
+
 @points_bp.post("/groups/<int:group_id>/points/adjust")
 async def adjust_points(group_id: int):
     user_id = current_user_id()
@@ -1262,63 +1340,58 @@ async def adjust_points(group_id: int):
         with db_session() as s:
             user = _admin_ctx(s, user_id, group_id, entitlement=True)
             group = _assert_group_exists(s, group_id)
-            amount = _int_in_range(body, "amount", -MAX_ADJUST, MAX_ADJUST)
-            if amount == 0:
-                abort_problem(400, "Invalid amount", "Amount must not be zero.")
-            reason = str(body.get("reason") or "").strip()
-            if not (3 <= len(reason) <= 120):
-                abort_problem(400, "Invalid reason", "Reason must be 3–120 characters.")
-            try:
-                player_id = int(body.get("player_id"))
-            except Exception:
-                abort_problem(400, "Invalid player", "player_id must be an integer.")
-            player = s.query(Player).filter(Player.player_id == player_id).first()
-            if player is None:
-                abort_problem(404, "Player not found", f"No player {player_id}.")
-            if not _player_in_group(s, player_id, group_id):
-                abort_problem(400, "Not a member", f"{player.player_name} is not a member of this group.")
+            amount, reason, player_id = _validate_adjustment(body)
+            return _apply_adjustment(
+                s, group=group, player_id=player_id, amount=amount, reason=reason,
+                actor=user, actor_desc=f"web user {user_id}", reason_tag="Admin",
+            )
 
-            entry = PlayerPoints(
-                player_id=player_id,
-                group_id=group_id,
-                amount=amount,
-                reason=f"[Admin] {reason}"[:125],
-                entry_type=ADMIN_MANUAL_ENTRY_TYPE,
-            )
-            s.add(entry)
-            s.flush()
-            _audit(
-                s,
-                action="add" if amount > 0 else "remove",
-                actor=user,
-                group=group,
-                message=(
-                    f"{'ADD' if amount > 0 else 'REMOVE'}: web user {user_id} adjusted "
-                    f"{player.player_name}'s points by {amount:+d} in {group.group_name} "
-                    f"(reason: {reason})"
-                ),
-                details={
-                    "player_id": player_id,
-                    "player_name": player.player_name,
-                    "amount": amount,
-                    "reason": reason,
-                    "entry_id": entry.id,
-                },
-            )
-            s.commit()
+    return private_no_store(jsonify(await asyncio.to_thread(_apply)))
 
-            total = (
-                s.query(func.coalesce(func.sum(PlayerPoints.amount), 0))
-                .filter(PlayerPoints.group_id == group_id, PlayerPoints.player_id == player_id)
-                .scalar()
+
+#: Shared secret the data API sends on its server-to-server write. Same secret
+#: and header as the intake's ``/manual-submit`` (``api/routes/webhook.py``).
+INTERNAL_KEY_HEADER = "X-DT-Manual-Key"
+
+
+def _internal_key_ok() -> bool:
+    import hmac
+    import os
+
+    expected = (os.getenv("MANUAL_SUBMIT_KEY") or "").strip()
+    provided = (request.headers.get(INTERNAL_KEY_HEADER) or "").strip()
+    return bool(expected) and hmac.compare_digest(provided.encode(), expected.encode())
+
+
+@points_bp.post("/internal/points/adjust")
+async def internal_adjust_points():
+    """The write behind the data API's ``POST /v2/groups/{id}/points/adjustments``
+    (ticket #591).
+
+    The data API's DB user is SELECT-only, so it authorizes the key (a group
+    key with ``can_adjust_points``, scoped to this group), resolves the player
+    and forwards here. This route trusts that decision and only re-checks what
+    the write itself needs: the group exists and the player is a member.
+    Body: ``{group_id, player_id, amount, reason, api_key_id}``.
+    """
+    if not _internal_key_ok():
+        abort_problem(401, "Unauthorized", "Missing or wrong internal key.")
+    body = await json_body()
+
+    def _apply():
+        try:
+            group_id = int(body.get("group_id"))
+            api_key_id = int(body.get("api_key_id"))
+        except Exception:
+            abort_problem(400, "Bad Request", "group_id and api_key_id are required.")
+        with db_session() as s:
+            group = _assert_group_exists(s, group_id)
+            amount, reason, player_id = _validate_adjustment(body)
+            return _apply_adjustment(
+                s, group=group, player_id=player_id, amount=amount, reason=reason,
+                actor=None, actor_desc=f"data API key {api_key_id}", reason_tag="API",
+                extra_details={"api_key_id": api_key_id},
             )
-            return {
-                "entry_id": entry.id,
-                "player_id": player_id,
-                "player_name": player.player_name,
-                "amount": amount,
-                "new_total": int(total or 0),
-            }
 
     return private_no_store(jsonify(await asyncio.to_thread(_apply)))
 

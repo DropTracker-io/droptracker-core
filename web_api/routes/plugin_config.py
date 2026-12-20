@@ -18,7 +18,7 @@ from db.models import PlayerPluginConfig
 from utils.plugin_config_view import flat as _flat, loads as _loads, snapshot_fields
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     assert_support_staff,
     current_user_id,
     load_user,
@@ -70,7 +70,7 @@ async def group_member_plugin_config(group_id: int, player_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "members.view", manageable_guild_ids(user_id), user=user)
             player = _player_or_404(s, player_id)
             member = (
                 s.query(Player.player_id)

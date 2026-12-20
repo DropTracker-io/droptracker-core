@@ -103,8 +103,10 @@ DEFAULT_SECTIONS: Dict[str, Dict[str, Any]] = {
     "quest_ids": {
         "payload": [],
         "description": (
-            "Quest ids to poll for state. Empty means the plugin falls back to "
-            "RuneLite's Quest enum, which lags new quest releases."
+            "Quest ids to poll for state. Leave empty: the served list is then "
+            "derived from data/quests.json (refreshed daily). A non-empty "
+            "stored list overrides it. An empty served list means the plugin "
+            "falls back to RuneLite's Quest enum, which lags new releases."
         ),
     },
     "sync": {
@@ -248,8 +250,39 @@ def _decode(row) -> Any:
         return None
 
 
+def derived_quest_ids() -> list:
+    """Every quest id in ``data/quests.json`` the game still uses, sorted.
+
+    The list the plugin polls for quest state. ``data/quests.json`` follows
+    RuneLite's master branch daily (``droptracker-quest-reference.timer``),
+    which is ahead of the released client's ``Quest`` enum the plugin otherwise
+    falls back to, so a new quest is polled days sooner and with no manifest
+    build (ticket #574). Retired ids are left out: polling them would write
+    rows the quest list then has to ignore. ``[]`` if the file is unreadable,
+    which the plugin treats as "use the enum".
+    """
+    try:
+        from utils.quests import quest_names, retired_quest_ids
+
+        retired = retired_quest_ids()
+        return sorted(i for i in quest_names() if i not in retired)
+    except Exception:
+        return []
+
+
+#: Sections computed from a reference file instead of stored. A stored row
+#: with a non-empty payload still wins (a deliberate override); an empty or
+#: missing one is filled from here, so the section follows the file without a
+#: manifest build. The version hash is over the result, so clients refetch
+#: when the file changes.
+DERIVED_SECTIONS = {
+    "quest_ids": derived_quest_ids,
+}
+
+
 def assemble_sections(rows) -> Dict[str, Any]:
-    """Section name -> payload, defaults filling anything absent or unreadable."""
+    """Section name -> payload, defaults filling anything absent or unreadable,
+    and derived sections filling anything left empty."""
     sections: Dict[str, Any] = {
         key: spec["payload"] for key, spec in DEFAULT_SECTIONS.items()
     }
@@ -258,6 +291,9 @@ def assemble_sections(rows) -> Dict[str, Any]:
         if decoded is None:
             continue
         sections[row.key] = decoded
+    for key, derive in DERIVED_SECTIONS.items():
+        if not sections.get(key):
+            sections[key] = derive()
     return sections
 
 

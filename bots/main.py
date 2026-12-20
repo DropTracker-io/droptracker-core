@@ -44,6 +44,7 @@ from quart_jwt_extended import (
 )
 from osrsreboxed import monsters_api, items_api
 import hypercorn.asyncio
+from utils import deadman
 from interactions import Intents, Message, user_context_menu, ContextMenuContext, Member, listen, Status, Task, IntervalTrigger, \
     ActivityType, ChannelType, slash_command, Embed, slash_option, OptionType, check, is_owner, \
     slash_default_member_permission, Permissions, SlashContext, ButtonStyle, Button, SlashCommand, ComponentContext, \
@@ -326,6 +327,8 @@ async def on_startup(event: Startup):
     bot.load_extension("services.user_context")
     bot.load_extension("services.group_poll")
     bot.load_extension("services.activity_launch")
+    # "Get my clan role" button in staff-run event servers (web184a).
+    bot.load_extension("services.event_server_discord")
     # Submit button + Discord review buttons (suggestion #198).
     bot.load_extension("services.submit_panel_discord")
     bot.load_extension("services.review_buttons_discord")
@@ -441,6 +444,7 @@ async def on_clan_bridge_message(event: MessageCreate):
 
 
 @Task.create(IntervalTrigger(seconds=3))
+@deadman.task("clan_chat_mirror")
 async def clan_chat_mirror_drain():
     """Game→Discord direction: drain staged clan chat lines and post them,
     batched per bridge channel (services/clan_chat_bridge.drain_and_send)."""
@@ -513,6 +517,7 @@ async def update_group_members_task_channel():
 
 
 @Task.create(IntervalTrigger(minutes=60))
+@deadman.task("group_sync")
 async def start_group_sync():
     """One scheduled membership-sync round.
 
@@ -545,6 +550,7 @@ async def update_group_members_task_channel_loop():
     await update_group_members_task_channel()
 
 @Task.create(IntervalTrigger(minutes=2))
+@deadman.task("event_boards")
 async def event_board_updates():
     """Live event standings boards (services/event_board.py): the interval
     catch-all that keeps every active event's leaderboard-channel message
@@ -655,6 +661,7 @@ _clan_log_running = False
 
 
 @Task.create(IntervalTrigger(minutes=20))
+@deadman.task("clan_log_refresh")
 async def clan_log_refresh():
     """Clan Log: advance each enabled clan's ledger, then repost what changed.
 
@@ -700,6 +707,7 @@ _points_board_running = False
 
 
 @Task.create(IntervalTrigger(minutes=5))
+@deadman.task("points_boards")
 async def points_board_updates():
     """Clan points boards on Discord (suggestion #256,
     services/points_board_discord): each group's standing top-N message, edited
@@ -729,6 +737,7 @@ _bank_board_running = False
 
 
 @Task.create(IntervalTrigger(minutes=1))
+@deadman.task("bank_boards")
 async def bank_board_updates():
     """Clan bank boards on Discord (suggestion #230, services/group_bank_discord):
     edits each group's standing bank message after its ledger changes. Bank
@@ -754,6 +763,7 @@ async def bank_board_updates():
 
 
 @Task.create(IntervalTrigger(minutes=1))
+@deadman.task("status_channel")
 async def status_channel_updates():
     """#status channel upkeep (services/status_channel.py): edits the service
     health card every minute and the known-issues card when the admin CP bumps
@@ -766,6 +776,7 @@ async def status_channel_updates():
 
 
 @Task.create(IntervalTrigger(minutes=2))
+@deadman.task("event_signup_retire")
 async def event_signup_prompt_retire():
     """Sign-up prompts (services/event_signup_prompt.py): once an event's
     sign-up window shuts, edit its posted "Sign up" message into the closed
@@ -893,6 +904,7 @@ _pvp_lootboard_posting = False
 
 
 @Task.create(IntervalTrigger(seconds=30))
+@deadman.task("pvp_lootboard_posts")
 async def pvp_lootboard_updates():
     """Post PvP lootboards whose image is newer than the last one posted
     (services/pvp_lootboard_poster.py). Never raises."""
@@ -913,6 +925,7 @@ async def pvp_lootboard_updates():
 
 
 @Task.create(IntervalTrigger(seconds=15))
+@deadman.task("lootboard_posts")
 async def lootboard_updates():
     global _lootboard_posting
     if _lootboard_posting:
@@ -1188,6 +1201,7 @@ async def create_tasks():
 
 
 @Task.create(IntervalTrigger(minutes=60))
+@deadman.task("badge_cycle")
 async def badge_cycle():
     """Evaluate automatic badges (services/badges.py). The engine keeps a
     Redis day marker, so all but the first run after daily rollover skip the
@@ -1206,6 +1220,7 @@ async def badge_cycle():
 
 
 @Task.create(IntervalTrigger(seconds=10))
+@deadman.task("outbox_drain")
 async def drain_discord_outbox():
     """Drain the Web API's Discord outbox (announcement syndication + admin
     message sender). Additive; failures are isolated per row."""
@@ -1218,6 +1233,7 @@ async def drain_discord_outbox():
 
 
 @Task.create(IntervalTrigger(seconds=60))
+@deadman.task("activity_launch_cards")
 async def activity_launch_cards():
     """Keep each group's standing "Open DropTracker" card in sync with its
     activity_launch_channel config: post it, move it when the channel changes,
@@ -1272,6 +1288,7 @@ async def _drain_orphan_scheduled_events(limit: int = 50) -> None:
 
 
 @Task.create(IntervalTrigger(seconds=30))
+@deadman.task("event_team_discord")
 async def reconcile_event_team_discord():
     """Per-team Discord roles/channels (web53a): drain the hard-delete orphan
     queue, then make Discord match the ``web_event_team_discord`` desired
@@ -1289,6 +1306,7 @@ async def reconcile_event_team_discord():
 
 
 @Task.create(IntervalTrigger(seconds=60))
+@deadman.task("event_team_boards")
 async def event_team_board_posts():
     """Team-channel primary board posts (web54a): keep each team channel's
     pinned, team-filtered board image current. Change-driven — the engine
@@ -1304,6 +1322,7 @@ async def event_team_board_posts():
 
 
 @Task.create(IntervalTrigger(seconds=30))
+@deadman.task("event_scheduled_events")
 async def reconcile_event_scheduled_events():
     """Mirror web_event_guilds desired state onto real Discord scheduled
     events (services/event_scheduled_events.py). The Web API only writes
@@ -1750,6 +1769,7 @@ async def bot_profile_requests():
 
 
 @Task.create(IntervalTrigger(seconds=60))
+@deadman.task("rank_role_sync")
 async def rank_role_sync():
     """Clan rank roles (services/rank_roles.py): website saves and claims
     within a minute, every enabled group every 30 minutes. Runs in the
@@ -1763,6 +1783,7 @@ async def rank_role_sync():
 
 
 @Task.create(IntervalTrigger(minutes=5))
+@deadman.task("bot_profile_sweep")
 async def bot_profile_sweep():
     """Every profile row: catches subscriptions that simply expired, retries
     after backoffs, and puts our nickname back over a hand edit."""
@@ -1794,6 +1815,7 @@ async def drain_channel_cache_requests():
         print(f"Couldn't drain channel cache requests: {e}")
 
 @Task.create(IntervalTrigger(seconds=30))
+@deadman.task("notification_force")
 async def notification_force():
     try:
         await notification_service.force_process_notifications()

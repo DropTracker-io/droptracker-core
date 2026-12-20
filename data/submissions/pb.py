@@ -241,7 +241,7 @@ def pb_post_filter(session, group_ids, *, npc_id, npc_name, team_size, player_id
         return cache[key]
 
     def _global():
-        ranked = pb_board_rank(session, npc_id, team_size, player_id)
+        ranked = pb_board_rank(session, npc_id, team_size, player_id, include_player=True)
         return ranked[0] if ranked else None
 
     withheld = {}

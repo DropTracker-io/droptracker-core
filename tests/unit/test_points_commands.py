@@ -233,6 +233,15 @@ class TestPlayerCard:
         breakdown = dict((name, value) for name, value, _ in spec["fields"])["Accounts"]
         assert breakdown.splitlines() == ["`Alt` — 80 pts", "`Main` — 50 pts"]
 
+    def test_voice_time_line_only_when_given(self):
+        spec = cards.player_card(accounts=self.ACCOUNTS, is_self=True, group_id=190,
+                                 group_name="Clan", card=self._card(combine=False),
+                                 voice_month_seconds=3 * 3600 + 25 * 60)
+        assert "Voice time this month: 3h 25m" in spec["description"]
+        spec = cards.player_card(accounts=self.ACCOUNTS, is_self=True, group_id=190,
+                                 group_name="Clan", card=self._card(combine=False))
+        assert "Voice time" not in spec["description"]
+
     def test_account_outside_the_clan_is_called_out(self):
         spec = cards.player_card(accounts=self.ACCOUNTS, is_self=True, group_id=190,
                                  group_name="Clan", card=self._card(combine=True, member_ids=(1,)))

@@ -304,6 +304,12 @@ def _standing_sentence(label: str, standing, board_size: int, loc: str = "en") -
               rank=standing.rank, size=f"{board_size:,}", points=f"{standing.points:,}")
 
 
+def _voice_duration(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    hours, minutes = seconds // 3600, (seconds % 3600) // 60
+    return f"{hours}h {minutes}m" if hours else f"{minutes}m"
+
+
 def player_card(
     *,
     accounts: Sequence[dict],
@@ -314,6 +320,7 @@ def player_card(
     other_groups: Sequence[tuple] = (),
     points_active: bool = True,
     loc: str = "en",
+    voice_month_seconds: Optional[int] = None,
 ) -> dict:
     """The /my-points and /lookup card as a render spec.
 
@@ -387,6 +394,10 @@ def player_card(
                     all_time_label, find_standing(all_time, player_id=pid), len(all_time), loc))
                 lines.append(prefix + _standing_sentence(
                     month_label, find_standing(month, player_id=pid), len(month), loc))
+
+        if voice_month_seconds is not None and in_clan:
+            lines.append(tr("Voice time this month: {duration}", loc,
+                            duration=_voice_duration(voice_month_seconds)))
 
         if outside and in_clan:
             fields.append((

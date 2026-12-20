@@ -58,7 +58,17 @@ UNLINKED = [
     ("recap_snapshots", "subject_id", "AND scope IN ('clan_log', 'group')"),
     ("recap_deliveries", "subject_id", "AND scope IN ('clan_log', 'group')"),
     ("api_key_reveals", "audience_group_id", ""),
+    # Product analytics (web180a): no FK on purpose, so it is listed here.
+    ("analytics_events", "group_id", ""),
 ]
+
+
+def _existing(s, tables):
+    """UNLINKED rows whose table exists (a newer table may not be migrated yet)."""
+    have = {r[0] for r in s.execute(text(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()"
+    )).all()}
+    return [row for row in tables if row[0] in have]
 
 
 def _fk_tables(s) -> list[tuple[str, str]]:
@@ -143,7 +153,7 @@ def purge_db(gid: int, expect_name: str | None, apply: bool) -> bool:
         print("\nrows by table:")
         fk_children = _fk_tables(s)
         grandchildren = _grandchild_fks(s, fk_children)
-        plan = [(t, c, "") for t, c in fk_children] + UNLINKED
+        plan = [(t, c, "") for t, c in fk_children] + _existing(s, UNLINKED)
         for gc, gc_col, child, ref_col, child_col in grandchildren:
             n = s.execute(text(
                 f"SELECT COUNT(*) FROM `{gc}` WHERE "

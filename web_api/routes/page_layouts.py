@@ -43,7 +43,7 @@ from db.models import PageLayout
 from utils.redis import redis_client
 from web_api.common import abort_problem, db_session, private_no_store, with_cache_headers
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
     is_superadmin,
     json_body,
@@ -108,8 +108,12 @@ def _audit(s, user_id: int, group_id: Optional[int], action: str, target: str) -
 def _assert_can_edit(s, user_id: int, scope: str, subject_id: int) -> Optional[int]:
     """Abort unless the caller may edit this layout. Returns the group id the
     layout belongs to (for the audit log), or None for a player layout."""
+    if scope == "event":
+        from web_api import event_sites as es
+
+        return es.assert_site_admin(s, user_id, es.load_event(s, subject_id))
     if scope in ("group", "member_default"):
-        assert_group_admin(s, user_id, subject_id, manageable_guild_ids(user_id))
+        assert_group_permission(s, user_id, subject_id, "branding.edit", manageable_guild_ids(user_id))
         return subject_id
     from db.models import Player
 
@@ -125,6 +129,17 @@ def _assert_can_edit(s, user_id: int, scope: str, subject_id: int) -> Optional[i
 
 
 def _can_publish(s, user_id: int, scope: str, subject_id: int) -> bool:
+    if scope == "event":
+        # An event layout is only ever served at its address, so publishing
+        # needs a live, unsuspended one, even for superadmins.
+        from web_api import event_sites as es
+
+        site = es.load_site(s, subject_id)
+        if site is None or site.released_at is not None or site.suspended_at is not None:
+            return False
+        if is_superadmin(load_user(s, user_id)):
+            return True
+        return es.has_entitlement(s, site.group_id)
     if is_superadmin(load_user(s, user_id)):
         return True
     if scope in ("group", "member_default"):
@@ -135,6 +150,9 @@ def _can_publish(s, user_id: int, scope: str, subject_id: int) -> bool:
 
 
 def _upsell(scope: str) -> str:
+    if scope == "event":
+        return ("Claim an address for this event first (or check it isn't released or "
+                "suspended). Your draft is saved.")
     if scope == "player":
         return "Publishing a custom profile is a Supporter perk. Your draft is saved."
     return "Publishing a custom page needs a Supporter plan for this group. Your draft is saved."
@@ -163,6 +181,18 @@ def _sync_roster_flag(s, group_id: int, layout: Optional[dict]) -> None:
                                      config_value=value, updated_at=datetime.utcnow()))
     elif row.config_value != value:
         row.config_value = value
+
+
+def _set_event_site_published(s, event_id: int, published: bool) -> None:
+    """The event's address serves exactly while its layout is published."""
+    from web_api import event_sites as es
+
+    site = es.load_site(s, event_id)
+    if site is None or site.released_at is not None:
+        return
+    site.published = published
+    if published:
+        site.published_at = datetime.utcnow()
 
 
 # --- shared builder handlers --------------------------------------------------
@@ -244,6 +274,8 @@ async def _publish(scope: str, subject_id: int):
             _audit(s, user_id, group_id, "page_layout.publish", f"{scope}:{subject_id}")
             if scope == "group":
                 _sync_roster_flag(s, subject_id, _parse(row.published_json))
+            elif scope == "event":
+                _set_event_site_published(s, subject_id, True)
             s.commit()
             return _builder_state(s, user_id, scope, subject_id)
 
@@ -265,6 +297,9 @@ async def _unpublish(scope: str, subject_id: int):
                 _audit(s, user_id, group_id, "page_layout.unpublish", f"{scope}:{subject_id}")
                 if scope == "group":
                     _sync_roster_flag(s, subject_id, None)
+                s.commit()
+            if scope == "event":
+                _set_event_site_published(s, subject_id, False)
                 s.commit()
             return _builder_state(s, user_id, scope, subject_id)
 
@@ -374,13 +409,15 @@ async def player_page_layout(player_id: int):
 
 
 # --- builder routes -------------------------------------------------------------
-# Three scopes x five verbs, registered explicitly so each shows up by name in
+# Four scopes x five verbs, registered explicitly so each shows up by name in
 # the route table and the OpenAPI file.
 
 _SCOPE_PATHS = (
     ("group", "/groups/<int:subject_id>/page-layout"),
     ("member_default", "/groups/<int:subject_id>/member-layout"),
     ("player", "/players/<int:subject_id>/page-layout"),
+    # Event sites (web186a); the address itself is routes/event_sites.py.
+    ("event", "/events/<int:subject_id>/page-layout"),
 )
 
 

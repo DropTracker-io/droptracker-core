@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from quart import Blueprint, jsonify
 
 from web_api.common import db_session, private_no_store
-from web_api.deps import assert_group_admin, current_user_id, manageable_guild_ids
+from web_api.deps import assert_group_permission, current_user_id, manageable_guild_ids
 
 group_setup_bp = Blueprint("v1_group_setup", __name__)
 
@@ -217,7 +217,7 @@ async def setup_status(group_id: int):
         from db import Group
 
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             group = s.query(Group).filter(Group.group_id == group_id).first()
             if group is None:
                 from web_api.common import abort_problem
@@ -253,7 +253,7 @@ async def group_features(group_id: int):
         from db.group_features import feature_status
 
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             _load_group_or_404(s, group_id)
             features = feature_status(s, group_id)
             return {
@@ -340,7 +340,7 @@ async def post_member_guide(group_id: int):
         from utils.member_guide import guide_buttons, guide_embed
 
         with db_session() as s:
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id))
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             group = _load_group_or_404(s, group_id)
             # Only a channel in one of the group's own servers: an admin of
             # this group must not be able to make the bot post elsewhere.

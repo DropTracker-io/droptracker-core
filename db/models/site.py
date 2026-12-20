@@ -9,6 +9,7 @@ never serves after a subscription lapse.
 from datetime import datetime
 
 from sqlalchemy import (
+    Index,
     Boolean,
     Column,
     DateTime,
@@ -27,13 +28,22 @@ from .base import Base
 class GroupSite(Base):
     __tablename__ = "group_sites"
     __table_args__ = (
-        UniqueConstraint("group_id", name="uq_group_sites_group"),
+        # web186a: a group holds one clan address (event_id NULL, enforced in
+        # routes/sites.py claim) plus any number of event addresses, one per
+        # event. The old unique on group_id became a plain index.
+        Index("ix_group_sites_group", "group_id"),
         UniqueConstraint("subdomain", name="uq_group_sites_subdomain"),
+        UniqueConstraint("event_id", name="uq_group_sites_event"),
         {"extend_existing": True},
     )
 
     site_id = Column(Integer, primary_key=True, autoincrement=True)
     group_id = Column(Integer, ForeignKey("groups.group_id"), nullable=False)
+    # Event sites (web186a): set = this address belongs to one event and
+    # renders its "event" page layout (routes/event_sites.py); NULL = the
+    # group's own clan address. group_id is then the event's host group
+    # (template group 1 for global events).
+    event_id = Column(Integer, ForeignKey("web_events.id"), nullable=True)
     # Claimed-unique DNS label. groups.canonical_slug is deliberately NOT
     # reused: it is nullable on name collisions and never validated as a
     # hostname label.
@@ -69,6 +79,13 @@ class GroupSite(Base):
         DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
     )
     published_at = Column(DateTime, nullable=True)
+    # Event-site lifecycle (web186a). expires_at = when the address is
+    # released (30 days after the event ends); archived_at = the event ended
+    # and the site is frozen as a results page; released_at = released, the
+    # name stays held (unclaimable) until the row is deleted 30 days later.
+    expires_at = Column(DateTime, nullable=True)
+    archived_at = Column(DateTime, nullable=True)
+    released_at = Column(DateTime, nullable=True)
 
     pages = relationship(
         "GroupSitePage",

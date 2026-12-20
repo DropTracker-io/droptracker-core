@@ -11,6 +11,7 @@ events where group_id is NULL):
   POST  /api/v1/events/{id}/completions/{completionId}/reject  { note? }  -> { ok }
   POST  /api/v1/events/{id}/award   { task_id, team_id, quantity?, note? } -> { id }
   POST  /api/v1/events/{id}/revoke  { completion_id, note? }               -> { ok }
+  POST  /api/v1/events/{id}/completions/{completionId}/restore            -> { ok, status, restored_with_kill, score_change }
   PATCH /api/v1/events/{id}/tasks/{taskId}  { label?, target?, target_value?,
                                               points?, requires_confirmation? }
 
@@ -488,6 +489,28 @@ async def reject_completion(event_id: int, completion_id: int):
     return private_no_store(jsonify({"ok": True}))
 
 
+@event_admin_bp.post("/events/<int:event_id>/completions/<int:completion_id>/restore")
+async def restore_completion(event_id: int, completion_id: int):
+    """Undo a revoke: the row goes back to the status it had and is applied
+    again like a confirmation (services/event_review.restore)."""
+    user_id = current_user_id()
+
+    def _apply():
+        from services import event_review
+
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            _assert_event_admin(s, user_id, ev)
+            try:
+                return event_review.restore(s, ev, completion_id, user_id)
+            except event_review.ReviewError as e:
+                abort_problem(e.status, e.title, e.detail)
+
+    result = await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return private_no_store(jsonify({"ok": True, **(result or {})}))
+
+
 # --------------------------------------------------------------------------- #
 # Manual award / revoke (event admins — PRD D3/D10; awards stop once the
 # event has ended, revoke stays available for post-event corrections)
@@ -907,8 +930,10 @@ async def revoke_completion(event_id: int):
             summary = _engine().revoke_ledger_row(s, comp)
             # A revoked BotW kill takes its clanmate / learner bonus rows
             # with it (they were written for that kill alone).
-            cascaded = []
+            cascaded, cascaded_status = [], {}
             for sibling in _engine().kill_bonus_siblings(s, comp):
+                # Remembered so a restore can put each row back as it was.
+                cascaded_status[str(sibling.id)] = sibling.status
                 sibling.status = "revoked"
                 sibling.acted_by_user_id = user_id
                 _engine().revoke_ledger_row(s, sibling)
@@ -917,6 +942,7 @@ async def revoke_completion(event_id: int):
             after["recomputed"] = summary
             if cascaded:
                 after["revoked_with_kill"] = cascaded
+                after["revoked_with_kill_status"] = cascaded_status
             s.add(AuditLog(
                 actor_user_id=user_id,
                 group_id=ev.group_id,
@@ -968,6 +994,8 @@ async def update_task(event_id: int, task_id: int):
                 "visibility": task.visibility,
                 "config": task.config or None,
                 "requires_confirmation": bool(task.requires_confirmation),
+                "tab": getattr(task, "tab", None),
+                "set_aside": bool(getattr(task, "set_aside", False)),
             }
             if "label" in body:
                 label = (body.get("label") or "").strip()
@@ -1014,6 +1042,17 @@ async def update_task(event_id: int, task_id: int):
                 task.points = points
             if "requires_confirmation" in body:
                 task.requires_confirmation = bool(body.get("requires_confirmation"))
+            if "set_aside" in body:
+                # web188a: parked in the designers' holding area; a board-game
+                # difficulty tile never draws it (suggestion #284).
+                if not isinstance(body.get("set_aside"), bool):
+                    abort_problem(422, "Invalid set_aside", "'set_aside' must be true or false.")
+                task.set_aside = body["set_aside"]
+            if "tab" in body:
+                # web187a: the event tab this task shows under; null = none.
+                from web_api.routes.events import clean_task_tab_or_422
+
+                task.tab = clean_task_tab_or_422(ev, body.get("tab"))
             if "difficulty" in body:
                 # Board-game tier (web44a). Null clears it. Per the product
                 # brief, editing here also updates the task's library copy
@@ -1038,6 +1077,8 @@ async def update_task(event_id: int, task_id: int):
                 "visibility": task.visibility,
                 "config": task.config or None,
                 "requires_confirmation": bool(task.requires_confirmation),
+                "tab": getattr(task, "tab", None),
+                "set_aside": bool(getattr(task, "set_aside", False)),
             }
 
             # ── Live-edit retroactivity (web68a) ─────────────────────────────
@@ -1163,6 +1204,7 @@ async def update_task(event_id: int, task_id: int):
                 "requires_confirmation": bool(task.requires_confirmation),
                 "visibility": task.visibility or "public",
                 "config": task.config or None,
+                "set_aside": bool(getattr(task, "set_aside", False)),
             }
             if recompute_summary is not None:
                 payload["recompute"] = recompute_summary
@@ -1657,6 +1699,15 @@ async def list_task_library():
         page = max(int(request.args.get("page") or 1), 1)
     except (TypeError, ValueError):
         page = 1
+    # "Our clan's tasks" (suggestion #284): only rows saved by this group,
+    # public or private. Admins of that group (or staff) only.
+    owner_raw = (request.args.get("group_id") or "").strip()
+    owner_gid = None
+    if owner_raw:
+        try:
+            owner_gid = int(owner_raw)
+        except ValueError:
+            abort_problem(422, "Invalid group_id", "group_id must be an integer.")
 
     manage_ids = manageable_guild_ids(user_id)
 
@@ -1675,6 +1726,10 @@ async def list_task_library():
                 # any linked guild qualifies.
                 if not admin_gids and not manage_ids:
                     abort_problem(403, "Forbidden", "Event admins only.")
+            if (owner_gid is not None and not superadmin
+                    and owner_gid not in admin_gids):
+                abort_problem(403, "Forbidden",
+                              "Only that clan's admins can list its saved tasks.")
             q = s.query(EventTaskLibraryItem).filter(
                 EventTaskLibraryItem.active.is_(True))
             if not superadmin:
@@ -1682,6 +1737,8 @@ async def list_task_library():
                 if admin_gids:
                     visible.append(EventTaskLibraryItem.group_id.in_(sorted(admin_gids)))
                 q = q.filter(sa_or(*visible))
+            if owner_gid is not None:
+                q = q.filter(EventTaskLibraryItem.group_id == owner_gid)
             if query:
                 like = f"%{query}%"
                 q = q.filter(EventTaskLibraryItem.name.like(like)

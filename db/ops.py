@@ -398,6 +398,12 @@ class DatabaseOperations:
                         embed.timestamp = current_time.timestamp()
 
                     embed.set_thumbnail(url=stored_embed.thumbnail)
+                    # The template's "Large image URL", usually {image_url}:
+                    # replace_placeholders fills it and the sender points it at
+                    # the uploaded screenshot, so it shows inside the embed.
+                    # Never copied here before, so both did nothing (#289).
+                    if stored_embed.image:
+                        embed.set_image(url=stored_embed.image)
                     embed.set_footer(global_footer)
                     fields = db_session.query(EmbField).filter(EmbField.embed_id == stored_embed.embed_id).all()
                     current_time = datetime.now()

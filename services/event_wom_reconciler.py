@@ -33,7 +33,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 log = logging.getLogger("event_wom_reconciler")
@@ -45,6 +45,10 @@ RELEVANT_TASK_TYPES = ("xp_target", "skill_target", "kc_target", "competition")
 # updated anyway. Key-moment passes and the final reconcile run on their own
 # schedule, so event start/end accuracy does not depend on this cadence.
 WOM_RECONCILE_SECONDS = int(os.getenv("WOM_RECONCILE_SECONDS", "1800"))
+# On our own stat store a pass is local reads, and only participants with a
+# reading newer than the last pass are measured, so it can run often: a kill
+# shows up within a plugin sync (or a hiscores lookup) plus this.
+OURS_RECONCILE_SECONDS = int(os.getenv("OURS_RECONCILE_SECONDS", "120"))
 WOM_EVENT_UPDATE_BUDGET = int(os.getenv("WOM_EVENT_UPDATE_BUDGET", "10"))
 WOM_UPDATE_ALL_LEAD_SECONDS = int(os.getenv("WOM_UPDATE_ALL_LEAD_SECONDS", "1800"))
 
@@ -145,6 +149,9 @@ class ReconcileTarget:
     participants_by_wom: dict = field(default_factory=dict)
     # normalized username fallback for players missing players.wom_id
     participants_by_name: dict = field(default_factory=dict)
+    # player_id -> the same entry. Rows from our own stat store carry the
+    # DropTracker id, so they need neither a WOM id nor a name match.
+    participants_by_id: dict = field(default_factory=dict)
 
 
 def _relevant_metrics(state, event_id) -> tuple[dict, set, set]:
@@ -281,20 +288,25 @@ def _plan_targets_db(state) -> list[ReconcileTarget]:
         session.close()
         reset_db_connections()
 
+    # On our own store a clan needs no Wise Old Man group: the readings are
+    # per player. A clan that switched the reconciliation off still opts out.
+    ours = _on_our_store()
     targets = []
     for event_id, (skills, bosses, effort) in candidates.items():
         event = state.events.get(event_id) or {}
         wom_groups = []
+        opted_in = False
         for group_id in sorted(group_ids_by_event.get(event_id, ())):
-            wom_gid = wom_by_group.get(group_id)
-            if not wom_gid:
-                continue
             enabled = cfg.get((group_id, CONFIG_KEY_ENABLED), "")
             if enabled.lower() in _FALSEY:
                 continue
+            opted_in = True
+            wom_gid = wom_by_group.get(group_id)
+            if not wom_gid:
+                continue
             code = cfg.get((group_id, CONFIG_KEY_VERIFICATION)) or None
             wom_groups.append((group_id, wom_gid, code))
-        if not wom_groups:
+        if not (wom_groups or (ours and opted_in)):
             continue
         target = ReconcileTarget(
             event_id=event_id,
@@ -313,6 +325,7 @@ def _plan_targets_db(state) -> list[ReconcileTarget]:
                 continue
             is_stub = bool(p.account_hash and str(p.account_hash).startswith("wom_temp_"))
             entry = (player_id, p.player_name, joined_at, is_stub)
+            target.participants_by_id[player_id] = entry
             if p.wom_id:
                 target.participants_by_wom[int(p.wom_id)] = entry
             if p.player_name:
@@ -368,6 +381,17 @@ def _events_source() -> str:
     return stats_shadow.source("events")
 
 
+def _on_our_store() -> bool:
+    from utils import stats_shadow
+
+    return _events_source() == stats_shadow.OURS
+
+
+def reconcile_interval() -> int:
+    """Seconds between reconcile passes for the current source."""
+    return OURS_RECONCILE_SECONDS if _on_our_store() else WOM_RECONCILE_SECONDS
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Envelope emission
 # ══════════════════════════════════════════════════════════════════════════════
@@ -412,7 +436,9 @@ def _emit_for_row(redis_conn, target: ReconcileTarget, row: dict,
     from services.event_engine import WOM_QUEUE_KEY as QUEUE_KEY
 
     player_obj = row.get("player") or {}
-    entry = _match_participant(target, player_obj)
+    entry = target.participants_by_id.get(row.get("dt_player_id"))
+    if entry is None:
+        entry = _match_participant(target, player_obj)
     if entry is None:
         stats["players_unmatched"] += 1
         return 0
@@ -557,7 +583,8 @@ async def _reconcile_target(redis_conn, target: ReconcileTarget, *,
     if mode == stats_shadow.OURS:
         # Cut over (owner sign-off, dev tracker t427): the same envelopes,
         # built from our own stat store instead of a WOM fetch.
-        rows = await asyncio.to_thread(_snapshot_rows_db, target, start_at, end_at)
+        seen = None if force else _seen_epochs(redis_conn, target)
+        rows = await asyncio.to_thread(_snapshot_rows_db, target, start_at, end_at, seen)
         pushed = 0
         for row in rows:
             pushed += _emit_for_row(redis_conn, target, row, clamp_epoch=clamp_epoch,
@@ -594,6 +621,12 @@ async def _reconcile_target(redis_conn, target: ReconcileTarget, *,
 def _participants(target: ReconcileTarget) -> list:
     """``[{"player_id", "name", "wom_id"}]`` for a target, each player once."""
     seen, out = set(), []
+    wom_ids = {entry[0]: wom_id for wom_id, entry in target.participants_by_wom.items()}
+    for player_id, entry in target.participants_by_id.items():
+        if player_id not in seen:
+            seen.add(player_id)
+            out.append({"player_id": player_id, "name": entry[1],
+                        "wom_id": wom_ids.get(player_id)})
     for wom_id, entry in target.participants_by_wom.items():
         if entry[0] not in seen:
             seen.add(entry[0])
@@ -609,17 +642,73 @@ def _relevant_slugs(target: ReconcileTarget) -> list:
     return sorted(set(target.skills.values()) | set(target.boss_metrics) | set(target.effort_metrics))
 
 
-def _snapshot_rows_db(target: ReconcileTarget, start_at: datetime, end_at: datetime) -> list:
+def _utc_epoch(when: datetime) -> int:
+    """A naive UTC datetime (the server's clock) as epoch seconds, the same
+    number ``_parse_wom_ts`` gives for its ISO form."""
+    return int(when.replace(tzinfo=timezone.utc).timestamp())
+
+
+def _latest_readings_db(session, player_ids: list, start_at: datetime,
+                        end_at: datetime) -> dict:
+    """``{player_id: epoch}`` of each player's newest usable reading inside the
+    window. One grouped query over the snapshot table's primary key."""
+    from sqlalchemy import func
+
+    from db.models import PlayerStatSnapshot
+
+    if not player_ids:
+        return {}
+    rows = (
+        session.query(PlayerStatSnapshot.player_id, func.max(PlayerStatSnapshot.taken_at))
+        .filter(PlayerStatSnapshot.player_id.in_(player_ids),
+                PlayerStatSnapshot.flagged.is_(False),
+                PlayerStatSnapshot.taken_at >= start_at,
+                PlayerStatSnapshot.taken_at <= end_at)
+        .group_by(PlayerStatSnapshot.player_id)
+        .all()
+    )
+    return {int(pid): _utc_epoch(taken_at) for pid, taken_at in rows if taken_at}
+
+
+def _snapshot_rows_db(target: ReconcileTarget, start_at: datetime, end_at: datetime,
+                      seen: Optional[dict] = None) -> list:
     """Bulk-gained-shaped rows for a target from our own stat store.
-    Blocking; run in a worker thread."""
+    Blocking; run in a worker thread.
+
+    With ``seen`` (``{player_id: epoch}`` of the reading each player was last
+    emitted from), only players with a newer reading in the window are
+    measured. Everyone else would be skipped as stale by ``_emit_for_row``
+    anyway, and measuring is several queries a player, so this is what lets
+    the pass run every couple of minutes."""
     from db.models.base import Session
     from services.player_stats import bulk_gained_rows
 
     session = Session()
     try:
-        return bulk_gained_rows(session, _participants(target), start_at, end_at)
+        players = _participants(target)
+        if seen is not None:
+            latest = _latest_readings_db(session, [p["player_id"] for p in players],
+                                         start_at, end_at)
+            players = [p for p in players
+                       if latest.get(p["player_id"], 0) > int(seen.get(p["player_id"]) or 0)]
+        return bulk_gained_rows(session, players, start_at, end_at)
     finally:
         session.close()
+
+
+def _seen_epochs(redis_conn, target: ReconcileTarget) -> dict:
+    """``{player_id: epoch}`` of the reading each participant was last emitted
+    from (the ``womseen`` stamps ``_emit_for_row`` writes)."""
+    out = {}
+    for player in _participants(target):
+        try:
+            out[player["player_id"]] = int(redis_conn.get(
+                _womseen_key(target.event_id, player["player_id"])) or 0)
+        except (TypeError, ValueError):
+            out[player["player_id"]] = 0
+        except Exception:
+            return {}   # Redis trouble: measure everyone rather than no one
+    return out
 
 
 def _shadow_compare_db(target: ReconcileTarget, wom_rows: list, start_at: datetime,
@@ -688,7 +777,7 @@ async def reconcile_once(state, redis_conn, now: Optional[datetime] = None) -> d
                                        force=False, stats=stats)
         # On our own store there is nothing to refresh at WOM: the hiscores
         # poller keeps participants current.
-        if update_cap > 0 and _events_source() != "ours":
+        if update_cap > 0 and not _on_our_store():
             fresh = await _freshness_for_target(redis_conn, target, rows,
                                                 max_updates=update_cap)
             stats["updates_requested"] += fresh["player_updates"]
@@ -1078,7 +1167,13 @@ async def run_key_moment_updates(state, redis_conn,
 
     Cheap per tick: Redis flag checks against the target list cached by the
     last reconcile cycle. The once-per-event flags make retries idempotent.
+
+    Nothing to do on our own store: these passes ask Wise Old Man to refresh,
+    and the hiscores poller already takes a start and an end reading for every
+    participant (utils/hiscores_schedule.py).
     """
+    if _on_our_store():
+        return
     now = now or datetime.now()
     for target in _cached_targets:
         event = state.events.get(target.event_id)

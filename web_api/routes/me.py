@@ -28,7 +28,6 @@ from web_api.common import (
 from web_api.flair import group_flairs
 from web_api.deps import (
     current_user_id,
-    event_manager_group_ids,
     is_developer,
     is_group_admin_role,
     json_body,
@@ -211,7 +210,34 @@ def _settings_dict(s, user: User) -> dict:
         {"id": p.player_id, "name": p.player_name, "hidden": bool(p.hidden)}
         for p in s.query(Player).filter(Player.user_id == user.user_id).order_by(Player.player_name.asc()).all()
     ]
+    out.update(_main_account_dict(s, user))
     return out
+
+
+def _main_account_dict(s, user) -> dict:
+    """The member's main-account pick (dev-tracker #47 t504) and whether the
+    picker is shown: only while the GuildTracker link is rolled out to them or
+    one of their clans (feature flag ``guildtracker_link``)."""
+    try:
+        from db.main_accounts import get_choice
+        from services import feature_flags
+
+        groups = sorted(user_group_ids(s, user.user_id) or [])
+        available = feature_flags.is_enabled(
+            "guildtracker_link", user_id=user.user_id, group_ids=groups,
+            is_staff=_is_staff_user(user), session=s)
+        return {"main_player_id": get_choice(s, user.user_id), "main_account_available": bool(available)}
+    except Exception:
+        return {"main_player_id": None, "main_account_available": False}
+
+
+def _is_staff_user(user) -> bool:
+    try:
+        from web_api.deps import is_superadmin
+
+        return bool(is_superadmin(user))
+    except Exception:
+        return False
 
 
 @me_bp.get("/me")
@@ -244,15 +270,20 @@ async def get_me():
                 group_names[g.group_id] = g.group_name
             for ga in s.query(GroupAdmin).filter(GroupAdmin.user_id == user_id).all():
                 group_names.setdefault(ga.group_id, None)
-            mgr_ids = event_manager_group_ids(s, user_id)
-            for gid in mgr_ids:
+            # Custom group roles (suggestion #275): anyone holding a role is
+            # listed, with the permissions it gives. One query for all groups.
+            from db import group_roles as _gr
+
+            perms_by_group = _gr.permissions_by_group(s, user_id)
+            mgr_ids = {gid for gid, p in perms_by_group.items() if "events.manage" in p}
+            for gid in perms_by_group:
                 group_names.setdefault(gid, None)
             for gid in list(group_names.keys()):
                 role = resolve_group_role(s, user_id, gid, manage_ids, user=user)
-                # An event manager who isn't otherwise a member still gets the
+                # A role holder who isn't otherwise a member still gets the
                 # group listed; floor the role to "member" so the role enum stays
-                # valid (can_manage_events is the real capability signal).
-                if role is None and gid in mgr_ids:
+                # valid (permissions is the real capability signal).
+                if role is None and perms_by_group.get(gid):
                     role = "member"
                 if role:
                     group_roles[gid] = role
@@ -286,6 +317,13 @@ async def get_me():
                     "name": group_names.get(gid) or f"Group {gid}",
                     "role": role,
                     "can_manage_events": is_group_admin_role(role) or gid in mgr_ids,
+                    # What the site may show this user for the group. Admins
+                    # (owner, MANAGE_GUILD, superadmin) hold the whole catalog;
+                    # owner-only powers are not listed here.
+                    "permissions": sorted(
+                        _gr.ALL_PERMISSIONS if is_group_admin_role(role)
+                        else perms_by_group.get(gid, frozenset())
+                    ),
                 }
                 if is_group_admin_role(role):
                     # Present-and-null means "this group has no owner" (the
@@ -514,6 +552,10 @@ async def patch_me():
                 else:
                     setattr(user, key, value)
             s.commit()
+            if "hidden" in body:
+                from db.main_accounts import user_changed
+
+                user_changed(user.user_id)
             return _settings_dict(s, user)
 
     settings = await asyncio.to_thread(_apply)
@@ -546,6 +588,42 @@ async def patch_my_player(player_id: int):
                 abort_problem(404, "Player not found", "That account is not linked to you.")
             player.hidden = hidden
             s.commit()
+            from db.main_accounts import user_changed
+
+            user_changed(user.user_id)
+            return _settings_dict(s, user)
+
+    settings = await asyncio.to_thread(_apply)
+    if settings is None:
+        abort_problem(401, "Not authenticated", "User not found for this session.")
+    return private_no_store(jsonify(settings))
+
+
+@me_bp.put("/me/main-account")
+async def put_my_main_account():
+    """Pick the account used for the member's Discord nickname and voice time
+    points (dev-tracker #47 t504). ``{"player_id": <id> | null}``; null goes
+    back to the automatic choice. Only their own, visible accounts."""
+    user_id = current_user_id()
+    body = await json_body()
+    raw = body.get("player_id")
+    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+        abort_problem(422, "Invalid value", "'player_id' must be an account id or null.")
+
+    def _apply():
+        from db.main_accounts import set_choice, user_changed
+
+        with db_session() as s:
+            user = load_user(s, user_id)
+            if not user:
+                return None
+            result = set_choice(s, user.user_id, raw)
+            if result == "not_yours":
+                abort_problem(404, "Account not found", "That account is not linked to you.")
+            if result == "hidden":
+                abort_problem(409, "Account hidden", "Hidden accounts can't be your main account.")
+            s.commit()
+            user_changed(user.user_id)
             return _settings_dict(s, user)
 
     settings = await asyncio.to_thread(_apply)

@@ -68,6 +68,11 @@ FORK_PUSH_URL = "git@github.com:DropTracker-io/wom.py.git"
 UPSTREAM_FAIL_STATE = os.path.join(DISC, "var", "wom-sync-upstream-failures")
 #: 3 runs at the 30-minute cadence = ~1.5h of failure before anyone is told.
 UPSTREAM_ALERT_AFTER = 3
+# Same idea for the fork's own ls-remote: GitHub front-ends refusing port 443
+# from this box (2026-12-18 20:03) failed the unit, and paged, on one run.
+REMOTE_FAIL_STATE = os.path.join(DISC, "var", "wom-sync-remote-failures")
+REMOTE_ATTEMPTS = 3
+REMOTE_RETRY_SECONDS = 20
 
 # Services that hold the wom enum in memory. A running process keeps the old
 # module, so installing without restarting changes nothing for them.
@@ -100,13 +105,36 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
-def remote_head() -> str | None:
-    """Current tip of the fork's tracking branch."""
-    r = run(["git", "ls-remote", REPO_URL, f"refs/heads/{BRANCH}"])
-    if r.returncode != 0 or not r.stdout.strip():
-        log(f"ERROR: git ls-remote failed: {r.stderr.strip()[:200]}")
-        return None
-    return r.stdout.split()[0]
+_GIT_NETWORK_ERRORS = (
+    "Could not resolve host", "Couldn't connect to server", "Failed to connect",
+    "Connection timed out", "Connection reset", "Operation timed out",
+    "early EOF", "The requested URL returned error: 5", "gnutls_handshake",
+    "SSL_ERROR", "unexpected disconnect",
+)
+
+
+def _git_network_error(stderr: str) -> bool:
+    """A git failure caused by the network (GitHub unreachable or flaky), as
+    opposed to a missing repo, a moved branch or an auth change."""
+    return any(k in (stderr or "") for k in _GIT_NETWORK_ERRORS)
+
+
+def remote_head(attempts: int = REMOTE_ATTEMPTS, delay: float = REMOTE_RETRY_SECONDS):
+    """Current tip of the fork's tracking branch: ``(sha, None)``, or
+    ``(None, transient)`` where ``transient`` says the failure was the network.
+    Network errors are retried; each attempt re-resolves github.com, which
+    rotates across front-ends."""
+    for attempt in range(1, attempts + 1):
+        r = run(["git", "ls-remote", REPO_URL, f"refs/heads/{BRANCH}"])
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.split()[0], None
+        err = r.stderr.strip()
+        transient = _git_network_error(err)
+        log(f"ERROR: git ls-remote failed (attempt {attempt}/{attempts}): {err[:200]}")
+        if not transient or attempt == attempts:
+            return None, transient
+        time.sleep(delay * attempt)
+    return None, True  # pragma: no cover - loop always returns
 
 
 def installed_sha() -> str | None:
@@ -264,18 +292,23 @@ def _looks_transient(output: str) -> bool:
         "RemoteDisconnected", "HTTP Error 5"))
 
 
-def _upstream_failures(update: int | None = None) -> int:
-    """Read (or, with ``update``, write) the consecutive-failure count."""
+def _counter(path: str, update: int | None = None) -> int:
+    """Read (or, with ``update``, write) a consecutive-failure count."""
     try:
         if update is not None:
-            os.makedirs(os.path.dirname(UPSTREAM_FAIL_STATE), exist_ok=True)
-            with open(UPSTREAM_FAIL_STATE, "w") as f:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
                 f.write(str(update))
             return update
-        with open(UPSTREAM_FAIL_STATE) as f:
+        with open(path) as f:
             return int(f.read().strip() or 0)
     except (OSError, ValueError):
         return 0
+
+
+def _upstream_failures(update: int | None = None) -> int:
+    """Read (or, with ``update``, write) the upstream consecutive-failure count."""
+    return _counter(UPSTREAM_FAIL_STATE, update)
 
 
 def update_pin(sha: str) -> str:
@@ -447,11 +480,21 @@ def main() -> int:
     sync_efficiency_rates(args.apply)
     sync_achievement_definitions(args.apply)
 
-    remote = remote_head()
+    remote, transient = remote_head()
     if not remote:
+        if transient and args.apply:
+            # GitHub unreachable: nothing can change while it is, and the
+            # installed code is unaffected. Fail (and page) only once the
+            # streak says it is not a blip.
+            fails = _counter(REMOTE_FAIL_STATE, _counter(REMOTE_FAIL_STATE) + 1)
+            log(f"remote: GitHub unreachable, consecutive failures = {fails}")
+            if fails < UPSTREAM_ALERT_AFTER:
+                return 0
         if args.apply:
             report_status(False, [], "git ls-remote against the wom.py fork failed")
         return 1
+    if args.apply and _counter(REMOTE_FAIL_STATE):
+        _counter(REMOTE_FAIL_STATE, 0)
     installed = installed_sha()
     pinned = pinned_sha()
     log(f"remote={remote[:7]} installed={(installed or 'none')[:7]} pinned={(pinned or 'none')[:7]}")

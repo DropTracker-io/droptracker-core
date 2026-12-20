@@ -99,7 +99,11 @@ class PlayerCollectionLogItem(Base):
     """
 
     __tablename__ = "player_clog_items"
-    __table_args__ = ({"extend_existing": True},)
+    __table_args__ = (
+        # "Who has the most of this item" (item pages, web189a).
+        Index("ix_player_clog_items_item_qty", "item_id", "quantity"),
+        {"extend_existing": True},
+    )
 
     player_id = Column(Integer, ForeignKey("players.player_id"), primary_key=True)
     item_id = Column(Integer, primary_key=True)

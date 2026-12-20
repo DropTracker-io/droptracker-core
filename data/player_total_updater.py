@@ -29,6 +29,7 @@ from utils.github import GithubPagesUpdater
 from utils.supervised_task import supervise
 
 from utils.redis import redis_client
+from utils import deadman
 
 from db.app_logger import AppLogger
 
@@ -450,7 +451,9 @@ async def npc_totals_loop():
                 if full:
                     last_full_refold = last_refold
                 await _run_periodic_refold(npc_totals, "npc_totals", full=full)
+            deadman.beat("npc_totals")
         except Exception as e:
+            deadman.beat("npc_totals", error=e)
             print(f"Error in npc totals loop: {e}")
             app_logger.log(
                 log_type="error",
@@ -495,7 +498,9 @@ async def item_totals_loop():
                 if full:
                     last_full_refold = last_refold
                 await _run_periodic_refold(item_totals, "item_totals", full=full)
+            deadman.beat("item_totals")
         except Exception as e:
+            deadman.beat("item_totals", error=e)
             print(f"Error in item totals loop: {e}")
             app_logger.log(
                 log_type="error",
@@ -525,7 +530,9 @@ async def rank_milestones_loop():
                     f"{totals['members']} members checked, "
                     f"{totals['seeded']} seeded, {totals['announced']} announced"
                 )
+            deadman.beat("rank_milestones")
         except Exception as e:
+            deadman.beat("rank_milestones", error=e)
             print(f"Error in rank milestones loop: {e}")
             app_logger.log(
                 log_type="error",
@@ -640,7 +647,9 @@ async def stat_derivations_loop():
                 print(f"stat_derivations: {totals} waiting={stats.get('waiting')}")
                 last_report, totals = time.time(), {}
             busy = bool(stats.get("waiting"))
+            deadman.beat("stat_derivations")
         except Exception as e:
+            deadman.beat("stat_derivations", error=e)
             print(f"Error in stat derivations loop: {e}")
             busy = False
         await sleep_with_watchdog_heartbeats(1 if busy else 15)
@@ -768,8 +777,10 @@ async def github_update_loop():
             # raises — the watchdog cadence is preserved).
             from services.automation_updates import report_run
             await report_run("github_pages", ok=True, changes=changes or [])
+            deadman.beat("github_pages")
 
         except Exception as e:
+            deadman.beat("github_pages", error=e)
             print(f"Error in GitHub update loop: {e}")
             try:
                 from services.automation_updates import report_run
@@ -782,6 +793,32 @@ async def github_update_loop():
         # only when the published content actually changed (this loop is the
         # ONLY publisher; heartbeat's competing 15-minute task was removed).
         await sleep_with_watchdog_heartbeats(600)
+
+async def guildtracker_loop():
+    """GuildTracker link (dev-tracker #47): connected clans, the event log
+    (voice points, name problems) and Discord name pushes. Idles without a
+    key; see services/guildtracker_worker.py."""
+    from services import guildtracker_worker as gtw
+
+    state = gtw.WorkerState()
+    last_report = 0.0
+    while not shutdown_event.is_set():
+        busy = False
+        try:
+            out = await asyncio.to_thread(gtw.run_pass_with_new_session, state)
+            if out is not None:
+                deadman.beat("guildtracker_events")
+                busy = bool(out.get("has_more"))
+                ev = out.get("events") or {}
+                if time.time() - last_report >= 600 and (ev.get("events") or out.get("dirty")):
+                    print(f"guildtracker: events={ev.get('events')} errors={ev.get('errors')} "
+                          f"voice={ev.get('voice')} dirty={out.get('dirty')} full={out.get('full')}")
+                    last_report = time.time()
+        except Exception as e:
+            deadman.beat("guildtracker_events", error=e)
+            print(f"Error in guildtracker loop: {type(e).__name__}: {e}")
+        await sleep_with_watchdog_heartbeats(1 if busy else 30)
+
 
 async def _report_loop_crash(name, exc, crashes):
     """A supervised loop raised: say so in the automation channel."""
@@ -810,6 +847,7 @@ async def setup_background_tasks():
     app.hiscores_poller_task = _start("hiscores_poller_loop", hiscores_poller_loop)
     app.plugin_release_task = _start("plugin_release_loop", plugin_release_loop)
     app.stat_derivations_task = _start("stat_derivations_loop", stat_derivations_loop)
+    app.guildtracker_task = _start("guildtracker_loop", guildtracker_loop)
     app_logger.log(log_type="access", data=f"Started background tasks", app_name="player_updates", description="setup_background_tasks")
 
 async def get_all_groups(session_to_use = None):

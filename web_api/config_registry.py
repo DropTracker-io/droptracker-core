@@ -50,6 +50,7 @@ CONFIG_CATEGORIES: List[Dict[str, str]] = [
     {"key": "clan_log", "label": "Clan Log"},
     {"key": "bank", "label": "Clan bank"},
     {"key": "points_board", "label": "Points board"},
+    {"key": "guildtracker", "label": "GuildTracker"},
     {"key": "clan_chat", "label": "Clan chat"},
     {"key": "voice", "label": "Voice channel counters"},
     {"key": "hardcore", "label": "Hardcore Worlds"},
@@ -241,6 +242,14 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "default": True,
     },
     {
+        "key": "show_account_type_icons",
+        "label": "Account type icon before names",
+        "category": "style",
+        "type": "boolean",
+        "help": "Show the member's game mode (ironman, hardcore, ultimate, group ironman) as an icon before their name in notifications. Only where Discord can draw it: the title, description, fields and message text, not an embed's author or footer line. Members on a normal account get no icon. To place the icon yourself instead, put {account_icon} in a custom design.",
+        "default": False,
+    },
+    {
         "key": "notifications_plain_text",
         "label": "Send every notification as plain text",
         "category": "style",
@@ -269,6 +278,29 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
             {"value": "slayer", "label": "Slayer tasks"},
             {"value": "pvp", "label": "PvP"},
         ],
+    },
+    # services/combined_notifications.py
+    {
+        "key": "combine_notification_types",
+        "label": "Combine these into one post",
+        "category": "style",
+        "type": "multiselect",
+        "help": "Post a batch as one message instead of one per item. Drops: every item from one kill that passes your minimum goes in one post. Collection logs and combat achievements: the ones a member gets together go in one post. A combined post waits a few seconds for the rest of the batch. Your design shows the most valuable item (or highest tier task), and the full list is added as a field unless you place it yourself with {item_list} or {task_list}.",
+        "default": "",
+        "options": [
+            {"value": "drop", "label": "Drops"},
+            {"value": "clog", "label": "Collection logs"},
+            {"value": "ca", "label": "Combat achievements"},
+        ],
+    },
+    {
+        "key": "combined_drop_image",
+        "label": "Picture on a combined drop post",
+        "category": "style",
+        "type": "select",
+        "help": "All the kill's items drawn together, or only the most valuable one. The picture goes where the item's icon goes, so a design with its own thumbnail keeps it.",
+        "default": "items",
+        "options": ["items", "top"],
     },
 
     # --- Drop notifications ---
@@ -517,6 +549,16 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "type": "channel",
         "help": "Channel for player-death notifications. Falls back to the drops channel when unset.",
         "default": None,
+    },
+    {
+        "key": "death_minimum_value",
+        "label": "Minimum value lost",
+        "category": "deaths",
+        "type": "int",
+        "help": "Only post deaths that cost at least this much GP, so free deaths (dying on purpose at the Chaos altar, say) stay out of the channel. 0 posts them all. Deaths in LMS and at the PK tutor follow their own switches instead.",
+        "default": 0,
+        "min": 0,
+        "seasonal": True,
     },
     {
         "key": "death_message_variants",
@@ -1508,6 +1550,67 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "managed": True,
     },
 
+    # --- GuildTracker: voice time points (dev-tracker #47 t506) ---
+    # Clan points for time in the clan's Discord voice channels, as recorded by
+    # GuildTracker (services/voice_points.py). Only does anything for a clan
+    # whose points system is on and whose server has connected GuildTracker
+    # with voice time allowed, behind the guildtracker_link flag. Rule changes
+    # apply from when they are saved; the past is never recomputed. AFK
+    # channel time never counts and is deliberately not a setting. The web
+    # settings page shows this section only while the clan has the link.
+    {
+        "key": "voice_points_enabled",
+        "label": "Award points for voice time",
+        "category": "guildtracker",
+        "type": "boolean",
+        "help": "Give clan points for time members spend in your Discord voice channels. Time in the AFK channel never counts.",
+        "default": False,
+    },
+    {
+        "key": "voice_points_per_hour",
+        "label": "Points per hour",
+        "category": "guildtracker",
+        "type": "int",
+        "help": "Whole points for each hour of counted voice time. Shorter visits add up: three 20 minute visits make an hour.",
+        "default": 1,
+        "min": 0,
+        "max": 1000,
+    },
+    {
+        "key": "voice_points_daily_cap",
+        "label": "Daily limit per member",
+        "category": "guildtracker",
+        "type": "int",
+        "help": "The most voice time points one member can earn in a day (UTC). 0 means no limit.",
+        "default": 0,
+        "min": 0,
+        "max": 100000,
+    },
+    {
+        "key": "voice_count_alone",
+        "label": "Count time alone",
+        "category": "guildtracker",
+        "type": "boolean",
+        "help": "Count time a member spends in a voice channel with nobody else there. Bots don't count as company.",
+        "default": False,
+    },
+    {
+        "key": "voice_count_deafened",
+        "label": "Count deafened time",
+        "category": "guildtracker",
+        "type": "boolean",
+        "help": "Count time a member spends deafened.",
+        "default": True,
+    },
+    {
+        "key": "voice_excluded_channels",
+        "label": "Channels that don't count",
+        "category": "guildtracker",
+        "type": "csv",
+        "help": "Voice channels where time never earns points. Paste channel IDs, separated by commas.",
+        "default": "",
+    },
+
     # --- Points board ---
     # The standing top-N clan points message (suggestion #256,
     # services/points_board_discord). Opt-in by picking a channel; needs the
@@ -1702,6 +1805,12 @@ _BY_KEY = {f["key"]: f for f in GROUP_CONFIG_FIELDS}
 #: POST /groups/{id}/boards/{board}/repost (web_api/routes/config.py).
 MANAGED_KEYS = frozenset(f["key"] for f in GROUP_CONFIG_FIELDS if f.get("managed"))
 
+#: Categories only the website edits, and only for clans the feature has been
+#: rolled out to (the site hides the section otherwise). The Discord setup
+#: panel and the in-game plugin settings leave them out entirely.
+WEB_ONLY_CATEGORIES = frozenset({"guildtracker"})
+WEB_ONLY_KEYS = frozenset(f["key"] for f in GROUP_CONFIG_FIELDS if f.get("category") in WEB_ONLY_CATEGORIES)
+
 # Sensitive keys never returned to non-admins (the endpoint is admin-gated, but
 # guard explicitly per §11 / Task 05).
 SENSITIVE_KEYS = {"export_api_key", "wom_verification_code"}
@@ -1713,8 +1822,9 @@ _DISCORD_LINK_KEYS = frozenset({"discord_url"})
 
 #: csv keys that hold Discord IDs: each entry must be a snowflake, duplicates
 #: collapse, and the list is capped (key → max entries).
-_SNOWFLAKE_LIST_KEYS = {"clan_chat_bridge_allowed_bots": 10}
+_SNOWFLAKE_LIST_KEYS = {"clan_chat_bridge_allowed_bots": 10, "voice_excluded_channels": 50}
 _SNOWFLAKE_RE = re.compile(r"^\d{15,21}$")
+_SNOWFLAKE_LIST_HINTS = {"voice_excluded_channels": "Right-click the voice channel and pick Copy Channel ID."}
 
 
 def _coerce_snowflake_list(key: str, value: Any) -> str:
@@ -1727,13 +1837,12 @@ def _coerce_snowflake_list(key: str, value: Any) -> str:
         parts = re.split(r"[\s,]+", str(value or ""))
     ids: List[str] = []
     for part in parts:
-        part = part.strip().strip("<@!&>")
+        part = part.strip().strip("<@!&#>")
         if not part:
             continue
         if not _SNOWFLAKE_RE.match(part):
-            raise ConfigValidationError(
-                key, f"'{part}' is not a Discord ID. Copy the bot's ID (Developer Mode, right-click, Copy User ID)."
-            )
+            hint = _SNOWFLAKE_LIST_HINTS.get(key, "Copy the bot's ID (Developer Mode, right-click, Copy User ID).")
+            raise ConfigValidationError(key, f"'{part}' is not a Discord ID. {hint}")
         if part not in ids:
             ids.append(part)
     limit = _SNOWFLAKE_LIST_KEYS[key]

@@ -114,6 +114,7 @@ async def _guard():
 
 
 def _record(endpoint: str, status: int, started: float) -> None:
+    usage.mark_served()
     try:
         usage.record(g.api_key["key_id"], endpoint, status,
                      (time.time() - started) * 1000, 0)

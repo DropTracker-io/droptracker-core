@@ -3075,6 +3075,14 @@
               "$ref": "#/components/schemas/ItemTopReceiver"
             }
           },
+          "top_receivers_by": {
+            "type": "string",
+            "enum": [
+              "value",
+              "count"
+            ],
+            "description": "How top_receivers is ranked: \"value\" by GP, \"count\" by times obtained (zero-value items such as pets; collection log quantity where larger)."
+          },
           "stats_status": {
             "type": "string",
             "enum": [

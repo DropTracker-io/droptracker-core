@@ -310,15 +310,17 @@ def _is_board_instance(task) -> bool:
 
 
 def _task_pool(session, event_id: int, difficulty: Optional[str]) -> list:
-    """The event's rollable pool tasks for one tier (instances excluded).
-    Empty tier → any-tier fallback so a sparse pool can't strand a team."""
+    """The event's rollable pool tasks for one tier (instances and tasks the
+    managers set aside excluded, web188a). Empty tier → any-tier fallback so a
+    sparse pool can't strand a team."""
     from db.models import EventTask
 
     rows = (session.query(EventTask)
             .filter(EventTask.event_id == event_id,
                     EventTask.type.in_(_ROLLABLE_TYPES))
             .all())
-    pool = [t for t in rows if not _is_board_instance(t)]
+    pool = [t for t in rows
+            if not _is_board_instance(t) and not getattr(t, "set_aside", False)]
     if difficulty:
         tiered = [t for t in pool if (t.difficulty or None) == difficulty]
         if tiered:

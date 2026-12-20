@@ -56,7 +56,7 @@ class TestEffectiveMessageConfig:
         assert config["toggles"]["event_started"] is True  # untouched default
         assert config["task_progress"] == "milestones"
         assert config["leaderboard"] == {"live": True, "top_n": 10, "show_tasks": True,
-                                         "lootboard": True}
+                                         "lootboard": True, "board_image": True}
 
     def test_unknown_keys_ignored(self):
         config = en.effective_message_config(
@@ -73,6 +73,14 @@ class TestEffectiveMessageConfig:
     def test_accepts_dict_input(self):
         config = en.effective_message_config({"leaderboard": {"live": False}})
         assert config["leaderboard"]["live"] is False
+
+    def test_board_image_defaults_on_and_overrides(self):
+        # Ticket #581: organisers can drop the board picture from the live
+        # board and the start/end posts.
+        assert en.effective_message_config(None)["leaderboard"]["board_image"] is True
+        off = en.effective_message_config({"leaderboard": {"board_image": False}})
+        assert off["leaderboard"]["board_image"] is False
+        assert off["leaderboard"]["live"] is True  # siblings untouched
 
     def test_item_details_defaults_on_and_overrides(self):
         assert en.effective_message_config(None)["item_details"] is True

@@ -300,7 +300,144 @@ def run_checks() -> list:
                         f"enqueue and the consumer has not drained them back"))
 
     results.extend(hiscores_checks())
+    results.extend(deadman_checks())
+    results.extend(timer_checks())
+    results.extend(stranded_checks())
+    results.extend(backlog_checks())
     return results
+
+
+ANALYTICS_BACKLOG_MAX = 50_000
+ACTIVITY_LAG_MAX = 20_000
+
+
+def backlog_rows(analytics_queued, activity_groups) -> list:
+    """Analytics queue not draining (the flusher timer is off or failing
+    without saying so), and activity-stream consumer groups falling behind.
+    A consumer far behind is about to lose events to the stream trim."""
+    rows = []
+    if analytics_queued is not None:
+        rows.append(("backlog:analytics", "Product analytics queue",
+                     analytics_queued <= ANALYTICS_BACKLOG_MAX,
+                     f"{analytics_queued} events waiting; is droptracker-analytics-flush.timer "
+                     f"running? (python -m scripts.flush_analytics --status)"))
+    for g in activity_groups or []:
+        lag = g.get("lag")
+        if lag is None:
+            continue
+        rows.append((f"backlog:activity:{g.get('name')}",
+                     f"Activity stream consumer {g.get('name')}",
+                     int(lag) <= ACTIVITY_LAG_MAX,
+                     f"{lag} events behind (python -m services.activity_stream status)"))
+    return rows
+
+
+def backlog_checks() -> list:
+    client = _redis_client()
+    if client is None:
+        return []
+    try:
+        from services import activity_stream, product_analytics
+
+        queued = int(client.llen(product_analytics.QUEUE_KEY))
+        groups = activity_stream.status(client)["groups"]
+        return backlog_rows(queued, groups)
+    except Exception as e:
+        print(f"backlog checks unavailable: {e}", file=sys.stderr)
+        return []
+
+
+def stranded_checks() -> list:
+    """Fixes that are on disk but not live (scripts/release.py), the way bug
+    #282 sat pushed-not-deployed for two days. One page after 12 hours; it
+    clears when the release happens."""
+    try:
+        from scripts import release
+
+        return release.stranded_rows(conn=_redis_client())
+    except Exception as e:
+        print(f"stranded-code checks unavailable: {e}", file=sys.stderr)
+        return []
+
+
+def deadman_checks() -> list:
+    """Pipelines that run inside a healthy process but stopped finishing
+    passes (utils/deadman.py): the unit checks above cannot see these."""
+    client = _redis_client()
+    if client is None:
+        return []
+    try:
+        from utils import deadman
+
+        return deadman.checks(client)
+    except Exception as e:
+        print(f"dead-man checks unavailable: {e}", file=sys.stderr)
+        return []
+
+
+TIMER_GLOB = "/etc/systemd/system/droptracker-*.timer"
+
+
+def parse_systemctl_show(text: str) -> dict:
+    """`systemctl show A B ...` output -> {Id: {Prop: value}}."""
+    units, cur = {}, {}
+    for line in text.splitlines() + [""]:
+        if not line.strip():
+            if cur.get("Id"):
+                units[cur["Id"]] = cur
+            cur = {}
+            continue
+        k, _, v = line.partition("=")
+        cur[k] = v
+    return units
+
+
+def timer_rows(units: dict, timers: list) -> list:
+    """health_watch rows for timer-driven jobs: the timer must be running, and
+    the job's last run must have succeeded. Timers switched off on purpose
+    (disabled) are not watched."""
+    rows = []
+    for timer in timers:
+        t = units.get(timer) or {}
+        if t.get("UnitFileState") != "enabled":
+            continue
+        service = timer[: -len(".timer")] + ".service"
+        svc = units.get(service) or {}
+        label = f"Scheduled job {service}"
+        if t.get("ActiveState") != "active":
+            rows.append((f"timer:{timer}", label, False,
+                         f"{timer} is {t.get('ActiveState') or 'missing'}, so nothing schedules "
+                         f"this job. `sudo systemctl start {timer}`"))
+            continue
+        result = svc.get("Result") or "success"
+        ok = result == "success"
+        detail = ""
+        if not ok:
+            when = svc.get("ExecMainExitTimestamp") or "unknown time"
+            detail = (f"last run failed ({result}, exit {svc.get('ExecMainStatus') or '?'}) "
+                      f"at {when}. `journalctl -u {service} -n 50`")
+        rows.append((f"timer:{timer}", label, ok, detail))
+    return rows
+
+
+def timer_checks() -> list:
+    import glob
+
+    timers = sorted(os.path.basename(p) for p in glob.glob(TIMER_GLOB))
+    if not timers:
+        return []
+    services = [t[: -len(".timer")] + ".service" for t in timers]
+    try:
+        out = subprocess.run(
+            ["systemctl", "show", "-p", "Id", "-p", "UnitFileState", "-p", "ActiveState",
+             "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp",
+             *timers, *services],
+            capture_output=True, text=True, timeout=15,
+        ).stdout
+    except Exception as e:
+        print(f"timer checks unavailable: {e}", file=sys.stderr)
+        return []
+    return timer_rows(parse_systemctl_show(out), timers)
 
 
 def hiscores_checks() -> list:

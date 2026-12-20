@@ -48,7 +48,7 @@ from web_api.config_registry import (
     get_config_field,
 )
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     assert_group_entitlement,
     current_user_id,
     json_body,
@@ -72,6 +72,7 @@ _LONG_VALUE_BASE_KEYS = {
     "pb_message_variants",
     "notify_pet_duplicate_pets",
     "pb_notify_bosses",
+    "voice_excluded_channels",
 }
 
 
@@ -146,7 +147,7 @@ def load_group_config(user_id: int, group_id: int) -> dict:
     both read through one path. Raises ProblemException (403 for non-admins)."""
     with db_session() as s:
         user = load_user(s, user_id)
-        assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+        assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
         rows = (
             s.query(GroupConfiguration)
@@ -202,8 +203,7 @@ def apply_group_config_patch(user_id: int, group_id: int, body: dict) -> None:
                     group_id,
                     "hall_of_fame",
                     manage_guild_ids=manageable_guild_ids(user_id),
-                    user=user,
-                )
+                    user=user, permission="settings.edit")
 
         _check_hof()
 
@@ -254,7 +254,7 @@ def apply_group_config_patch(user_id: int, group_id: int, body: dict) -> None:
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
             renamed = False
             # Prior value of auto_provision_members, captured so the post-write
@@ -454,7 +454,7 @@ def repost_board(user_id: int, group_id: int, board: str) -> dict:
 
     with db_session() as s:
         user = load_user(s, user_id)
-        assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+        assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
         rows = {
             r.config_key: r
             for r in s.query(GroupConfiguration)
@@ -519,7 +519,7 @@ async def get_group_discord_channels(group_id: int):
     def _load_guild_id():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
             group = s.query(Group).filter(Group.group_id == group_id).first()
             if not group:
                 abort_problem(404, "Group not found", f"No group with id {group_id}.")
@@ -597,7 +597,7 @@ async def get_group_pb_bosses(group_id: int):
     def _authorize():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
     await asyncio.to_thread(_authorize)
 
@@ -663,7 +663,7 @@ async def get_group_config_starting_values(group_id: int):
     def _authorize():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
     await asyncio.to_thread(_authorize)
     payload = await asyncio.to_thread(load_starting_values)

@@ -745,6 +745,29 @@ async def _process_webhook_request(req_start):
             metrics.record_request(request_type, success, app="new_api")
 
 
+def stamp_drop_bundle(processed_items):
+    """Tag the drops of one payload (one kill's loot) with a shared bundle id.
+
+    A group that posts drops combined (services/combined_notifications.py)
+    sends one message per bundle. Only a payload with two or more drops gets
+    one; the id is ours, so a client value of the same name is overwritten.
+    """
+    if not processed_items:
+        return processed_items
+    drops = [d for d in processed_items
+             if isinstance(d, dict) and _normalize_submission_type(d.get("type")) == "drop"]
+    for d in processed_items:
+        if isinstance(d, dict):
+            d.pop("_bundle_id", None)
+    if len(drops) > 1:
+        import uuid
+
+        bundle_id = uuid.uuid4().hex
+        for d in drops:
+            d["_bundle_id"] = bundle_id
+    return processed_items
+
+
 async def process_webhook_data(webhook_data):
     from utils.replay_stamp import strip_client_stamp_fields
 
@@ -817,7 +840,7 @@ async def process_webhook_data(webhook_data):
         # routes them to the NPC drop processor (data/submissions/pvp.py).
         from data.submissions.pvp import collapse_pvp_bundle
 
-        return collapse_pvp_bundle(processed_items)
+        return stamp_drop_bundle(collapse_pvp_bundle(processed_items))
     except Exception as e:
         print(f"Error processing webhook data: {e}")
         return None

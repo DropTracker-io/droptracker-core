@@ -17,10 +17,13 @@ Model, owner's decisions 2026-12-06:
 * Owner-only powers (billing, deleting the group, data removal, handing the
   group over) are not in the catalog, so no role can ever carry them.
 
-Phase 1 (this revision) only WRITES roles, beside the legacy grants
-(``group_admins`` admin rows, ``group_event_managers``, ``authed_users``).
-Access checks still read the legacy grants; ``scripts/group_roles_sync.py``
+Phase 1 wrote roles beside the legacy grants (``group_admins`` admin rows,
+``group_event_managers``, ``authed_users``); ``scripts/group_roles_sync.py``
 backfills existing groups and reports any drift between the two.
+
+Phase 2: website access reads permissions (``web_api.deps.group_permissions``).
+The legacy grants are still written, so the Admin role and a ``group_admins``
+admin row always agree and ``assert_group_admin`` still means "holds Admin".
 """
 from __future__ import annotations
 
@@ -90,10 +93,9 @@ SYSTEM_ROLES: dict[str, SystemRole] = {
     ADMIN: SystemRole(ADMIN, "Admin", 0, ALL_PERMISSIONS, locked=True),
     STAFF: SystemRole(STAFF, "Staff", 1,
                       frozenset({"members.view", "bank.view", "submissions.view"})),
-    # Phase 1 mirrors today's Event manager exactly. announcements.post joins
-    # in phase 2, when the announcement routes start reading permissions.
+    # Event managers also post announcements (phase 2, owner's plan).
     EVENT_MANAGER: SystemRole(EVENT_MANAGER, "Event manager", 2,
-                              frozenset({"events.manage"})),
+                              frozenset({"events.manage", "announcements.post"})),
 }
 
 
@@ -445,3 +447,152 @@ def user_roles(s, group_id: int, user_id: int) -> list:
 
 def user_permissions(s, group_id: int, user_id: int) -> frozenset[str]:
     return union_permissions(user_roles(s, group_id, user_id))
+
+
+def permissions_by_group(s, user_id: int) -> dict[int, frozenset[str]]:
+    """What a signed-in user's roles grant, per group, in one query. Groups
+    where they hold no role are absent. Ownership, MANAGE_GUILD and site staff
+    are not roles: ``web_api.deps.group_permissions`` adds those."""
+    from db.models import GroupRole, GroupRoleMember
+
+    if user_id is None:
+        return {}
+    rows = (s.query(GroupRoleMember.group_id, GroupRole)
+            .join(GroupRole, GroupRole.id == GroupRoleMember.role_id)
+            .filter(GroupRoleMember.user_id == int(user_id))
+            .all())
+    out: dict[int, set[str]] = {}
+    for gid, role in rows:
+        out.setdefault(int(gid), set()).update(role_permissions(role))
+    return {gid: frozenset(perms) for gid, perms in out.items()}
+
+
+# --------------------------------------------------------------------------- #
+# Discord role links + the bot's view (phase 4)
+# --------------------------------------------------------------------------- #
+# One JSON document per group in group_configurations, always in long_value:
+#   {"enabled": false, "links": {"<site role id>": "<discord role id>"}}
+# Off by default. When on, anyone holding a linked Discord role in the group's
+# server counts as holding the site role for bot commands. It is read from the
+# interaction itself (the member's roles come with every slash command), so no
+# member listing and no sync job are needed for the bot. The website does not
+# see Discord roles; it only counts roles given on the site.
+LINKS_KEY = "role_discord_links"
+
+
+def parse_links(raw) -> dict:
+    out = {"enabled": False, "links": {}}
+    if not raw:
+        return out
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return out
+    if not isinstance(data, dict):
+        return out
+    out["enabled"] = data.get("enabled") is True
+    links = data.get("links")
+    if isinstance(links, dict):
+        for rid, did in links.items():
+            if str(rid).isdigit() and did and str(did).isdigit():
+                out["links"][str(int(rid))] = str(did)
+    return out
+
+
+def dump_links(doc: Mapping) -> str:
+    return json.dumps({"enabled": bool(doc.get("enabled")),
+                       "links": {str(k): str(v) for k, v in (doc.get("links") or {}).items() if v}},
+                      sort_keys=True)
+
+
+def load_links(s, group_id: int) -> dict:
+    from db.models import GroupConfiguration
+
+    row = (s.query(GroupConfiguration)
+           .filter(GroupConfiguration.group_id == group_id,
+                   GroupConfiguration.config_key == LINKS_KEY)
+           .first())
+    if row is None:
+        return parse_links(None)
+    return parse_links(getattr(row, "long_value", None) or row.config_value)
+
+
+def save_links(s, group_id: int, doc: Mapping) -> None:
+    from db.models import GroupConfiguration
+
+    row = (s.query(GroupConfiguration)
+           .filter(GroupConfiguration.group_id == group_id,
+                   GroupConfiguration.config_key == LINKS_KEY)
+           .first())
+    if row is None:
+        row = GroupConfiguration(group_id=group_id, config_key=LINKS_KEY)
+        s.add(row)
+    # Always long_value: 25 roles' worth of snowflakes overflows 255 chars.
+    row.config_value = ""
+    row.long_value = dump_links(doc)
+    s.flush()
+
+
+def _legacy_authed_ids(s, group_id: int) -> set:
+    from db.models import GroupConfiguration
+
+    row = (s.query(GroupConfiguration)
+           .filter(GroupConfiguration.group_id == group_id,
+                   GroupConfiguration.config_key == "authed_users")
+           .first())
+    raw = (row.config_value or getattr(row, "long_value", None)) if row is not None else None
+    if not raw:
+        return set()
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return set()
+    if isinstance(data, (int, str)):
+        data = [data]
+    return {str(v) for v in data if v} if isinstance(data, list) else set()
+
+
+def bot_permissions(s, group_id: int, discord_id, discord_role_ids: Iterable = ()) -> frozenset[str]:
+    """What a Discord account may do in the group through the bot.
+
+    The owner and anyone on the legacy ``authed_users`` list (the Admin role's
+    bot-side mirror) hold everything. Otherwise: the roles they hold, matched by
+    their website account or, for someone added by Discord ID who never signed
+    in, by the Discord ID (the bot honours pending rows; the website doesn't),
+    plus any site role linked to a Discord role they hold, when the group has
+    linking on. Discord's own Administrator permission is the caller's check.
+    """
+    from sqlalchemy import or_
+
+    from db.models import GroupRole, GroupRoleMember, User
+
+    if discord_id is None or str(discord_id).strip() == "":
+        return frozenset()
+    did = str(discord_id).strip()
+    if did in _legacy_authed_ids(s, group_id):
+        return ALL_PERMISSIONS
+    user = s.query(User).filter(User.discord_id == did).first()
+    owner = _owner_user_id(s, group_id)
+    if user is not None and owner is not None and int(user.user_id) == owner:
+        return ALL_PERMISSIONS
+
+    conds = [GroupRoleMember.discord_id == did]
+    if user is not None:
+        conds.append(GroupRoleMember.user_id == int(user.user_id))
+    roles = (s.query(GroupRole)
+             .join(GroupRoleMember, GroupRoleMember.role_id == GroupRole.id)
+             .filter(GroupRoleMember.group_id == group_id, or_(*conds))
+             .all())
+    perms = set(union_permissions(roles))
+
+    held = {str(r) for r in (discord_role_ids or ()) if r}
+    if held:
+        doc = load_links(s, group_id)
+        if doc["enabled"]:
+            linked = [int(rid) for rid, did_role in doc["links"].items() if did_role in held]
+            if linked:
+                rows = (s.query(GroupRole)
+                        .filter(GroupRole.group_id == group_id, GroupRole.id.in_(linked))
+                        .all())
+                perms |= union_permissions(rows)
+    return frozenset(perms)

@@ -60,7 +60,7 @@ def test_every_catalog_type_validates_with_no_props():
     """An unfinished block (fresh from the library) must always save, or the
     builder's autosave breaks the moment someone adds it."""
     for btype in BLOCK_CATALOG:
-        scope = "group" if btype in block_types_for("group") else "player"
+        scope = next(sc for sc in ("group", "player", "event") if btype in block_types_for(sc))
         validate_layout(_layout({"id": "x", "type": btype}), scope)
 
 

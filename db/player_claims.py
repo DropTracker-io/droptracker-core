@@ -364,6 +364,18 @@ def _queue_event_team_roles(player_id) -> None:
         print(f"[player_claims] Failed to flag event team roles for player {player_id}: {exc}")
 
 
+def _main_account_changed(user_id) -> None:
+    """The member's accounts changed: their main account per clan and their
+    Discord name in a GuildTracker-linked clan follow (db/main_accounts.py).
+    One Redis write; never fails a claim that already committed."""
+    try:
+        from db.main_accounts import user_changed
+
+        user_changed(user_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @_release_scoped_session
 def preview_claim(
     rsn: str, *, discord_id: Optional[str] = None, guild_id=None
@@ -467,6 +479,7 @@ def claim_player(
     if not hardcore:
         _queue_nickname(discord_id, facts["player_name"])
         _queue_rank_roles(player.player_id)
+        _main_account_changed(user.user_id)
     _queue_event_team_roles(player.player_id)
 
     result = ClaimResult(status="claimed", **facts)
@@ -505,6 +518,7 @@ def unclaim_player(
             player_name=player.player_name,
         )
 
+    owner_user_id = player.user_id
     try:
         for group in list(player.groups):
             player.remove_group(group)
@@ -523,6 +537,7 @@ def unclaim_player(
     from services.discord_roles import request_sync
     request_sync()
     _queue_event_team_roles(player.player_id)
+    _main_account_changed(owner_user_id)
 
     return UnclaimResult(
         status="unclaimed",

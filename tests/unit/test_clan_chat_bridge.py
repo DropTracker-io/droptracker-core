@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import sys
+import pytest
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -823,3 +824,49 @@ def test_broadcast_echo_caps_the_line(monkeypatch):
     _, pushed = _echo_env(monkeypatch, [14], [201])
     bridge.echo_broadcast_to_guests(None, 1, "pegasus pvm", "a" * 500)
     assert len(pushed[0][1]["data"]["message"]) == bridge.GUEST_ECHO_MAX_CHARS
+
+
+# ── thousands separators on broadcast figures ───────────────────────────────
+# The game prints broadcast figures bare ("(4600213 coins)"); the mirror adds
+# separators. Display only, broadcasts only, and never digits in a name.
+
+@pytest.mark.parametrize("raw, shown", [
+    ("C1RO received a drop: Crystal armour seed (4600213 coins).",
+     "C1RO received a drop: Crystal armour seed (4,600,213 coins)."),
+    ("sbear received special loot from a raid: Twisted buckler (7575125 coins).",
+     "sbear received special loot from a raid: Twisted buckler (7,575,125 coins)."),
+    ("FarmerDan666 has been defeated by J4CK3DUP525 in The Wilderness and lost (117076 coins) worth of loot!",
+     "FarmerDan666 has been defeated by J4CK3DUP525 in The Wilderness and lost (117,076 coins) worth of loot!"),
+    ("Bob has reached 50000000 XP in Fishing.", "Bob has reached 50,000,000 XP in Fishing."),
+    ("Bob has opened a loot key worth 1234567 coins!", "Bob has opened a loot key worth 1,234,567 coins!"),
+    ("Bob has a funny feeling like he would have been followed: Dom at 5137 levels from Doom of Mokhaiotl.",
+     "Bob has a funny feeling like he would have been followed: Dom at 5,137 levels from Doom of Mokhaiotl."),
+    # Already separated by the game, or too small: unchanged.
+    ("Alice received a drop: Hydra's claw (48,810,952 coins) from Alchemical Hydra.",
+     "Alice received a drop: Hydra's claw (48,810,952 coins) from Alchemical Hydra."),
+    ("Alice received a drop: Rune full helm (999 coins).", "Alice received a drop: Rune full helm (999 coins)."),
+    # Digits in a name or a slot count are not figures.
+    ("Tmoney 1345 has completed a quest: The Feud", "Tmoney 1345 has completed a quest: The Feud"),
+    ("Haveanyco received a new collection log item: Piscarilius hood (974/1738)",
+     "Haveanyco received a new collection log item: Piscarilius hood (974/1738)"),
+])
+def test_broadcast_figures_get_separators(raw, shown):
+    assert bridge.format_broadcast_numbers(raw) == shown
+
+
+def test_separators_render_on_broadcasts_but_never_on_chat():
+    entries = [
+        {"channel_id": "111", "kind": "broadcast",
+         "message": "C1RO received a drop: Crystal armour seed (4600213 coins)."},
+        {"channel_id": "111", "kind": "chat", "sender": "Bob", "message": "sold it for 4600213 coins"},
+    ]
+    assert bridge.batch_lines_by_channel(entries)["111"] == [
+        "📢 C1RO received a drop: Crystal armour seed (4,600,213 coins).",
+        "**Bob**: sold it for 4600213 coins",
+    ]
+
+
+def test_echo_check_treats_separated_and_bare_figures_alike():
+    assert bridge.normalize_for_echo("Seed (4,600,213 coins).") == bridge.normalize_for_echo("Seed (4600213 coins).")
+    # A comma that is not a digit group still splits words.
+    assert bridge.normalize_for_echo("1,2 and 12,34") == "1 2 and 12 34"

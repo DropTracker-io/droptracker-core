@@ -93,6 +93,7 @@ from web_api.common import (abort_problem, db_session, hidden_player_ids, money,
                             parse_page, player_month_totals, private_no_store,
                             score_num, with_cache_headers)
 from web_api.event_loot import loot_gp_by_player
+from web_api import event_task_tabs
 from web_api.event_scope import (capacity_problem, clan_roster_locked, is_staff_hosted,
                                  roster_limits, validate_roster_limits)
 from web_api.event_players import (
@@ -387,6 +388,8 @@ def _summary(ev: Event) -> dict:
         # web169a (suggestion #261): live standings add the projected partial
         # points to the score ("folded") or show them beside it ("separate").
         "partial_points_display": _partial_display(getattr(ev, "partial_points_display", None)),
+        # web187a: tasks split into named tabs on the event page.
+        "task_tabs": event_task_tabs.tabs_payload(ev),
         "signups_open": _signups_open(ev),
         "signups_close_at": _ts(_signup_close_at(ev)),
         # Recurring schedule (web82a) — the cheap, query-free half: whether
@@ -684,6 +687,9 @@ def _resolve_icon_ids(s, item_names: set, npc_names: set) -> tuple[dict, dict]:
             .all()
         ):
             item_ids[" ".join(name.strip().lower().split())] = item_id
+        from utils.event_item_names import icon_ids as _event_icon_ids
+
+        item_ids.update(_event_icon_ids(item_names))
     npc_ids: dict[str, int] = {}
     if npc_names:
         for npc_id, name in (
@@ -746,6 +752,10 @@ def _detail(s, ev: Event, viewer_id: int | None = None) -> dict:
             "requires_confirmation": bool(t.requires_confirmation),
             "visibility": t.visibility or "public",
             "difficulty": getattr(t, "difficulty", None),
+            # web187a: the event tab this task shows under (null = "Other").
+            "tab": getattr(t, "tab", None),
+            # web188a: parked in the designers' holding area (not drawn).
+            "set_aside": bool(getattr(t, "set_aside", False)),
             # Raw JSON config (item lists, source NPCs) so participants can
             # see exactly which items/NPCs count toward a task.
             "config": t.config or None,
@@ -2183,6 +2193,9 @@ def _resolve_item_ids(s, names) -> dict[str, int]:
         .all()
     ):
         out[norm_item_name(name)] = int(item_id)
+    from utils.event_item_names import icon_ids as _event_icon_ids
+
+    out.update(_event_icon_ids(names))
     return out
 
 
@@ -4538,6 +4551,68 @@ async def link_wom_competition(event_id: int):
     return jsonify(payload)
 
 
+@events_bp.patch("/events/<int:event_id>/competition/rules/<int:rule_id>")
+async def raise_competition_rule_cap_route(event_id: int, rule_id: int):
+    """Raise one bonus rule's per-player cap on a running SOTW/BOTW, or switch
+    it to "No limit" (ticket #581). Body: ``{"max_awards": int?, "unlimited":
+    bool?}``. The rest of the competition settings stay locked once the race
+    starts (PATCH /events {competition} 409s); this is the one edit that can't
+    rewrite history, because a cap only ever goes up — see
+    ``services.competition.raise_rule_cap``. Event admins; audit-logged."""
+    user_id = current_user_id()
+    body = await json_body(required=False) or {}
+    if not isinstance(body, dict):
+        abort_problem(422, "Invalid body", "Expected a JSON object.")
+    unlimited = body.get("unlimited")
+    if unlimited is not None and not isinstance(unlimited, bool):
+        abort_problem(422, "Invalid limit", "'unlimited' must be a boolean.")
+    max_awards = body.get("max_awards")
+    if max_awards is not None and (isinstance(max_awards, bool)
+                                   or not isinstance(max_awards, int)):
+        abort_problem(422, "Invalid limit", "'max_awards' must be a whole number.")
+    if max_awards is None and unlimited is None:
+        abort_problem(422, "Nothing to change",
+                      "Send a new 'max_awards' or 'unlimited': true.")
+
+    def _apply():
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            _assert_event_admin(s, user_id, ev)
+            if (ev.kind or "standard") not in COMPETITION_EVENT_KINDS:
+                abort_problem(422, "Not a competition event",
+                              "Only Skill/Boss of the Week events have bonus rules.")
+            if ev.status == "past":
+                abort_problem(409, "Event has ended",
+                              "The race is over and its results are final.")
+            from services.competition import CapEditRefused, raise_rule_cap
+            from services.competition_setup import competition_task
+
+            task = competition_task(s, event_id)
+            if task is None:
+                abort_problem(404, "No race settings",
+                              "This event has no competition settings yet.")
+            try:
+                config, before, after = raise_rule_cap(
+                    task.config, rule_id, max_awards=max_awards,
+                    unlimited=unlimited)
+            except CapEditRefused as refused:
+                abort_problem(409, "Limit can't change that way", str(refused))
+            if after != before:
+                task.config = json.dumps(config)
+                s.add(AuditLog(
+                    actor_user_id=user_id, group_id=ev.group_id, event_id=event_id,
+                    action="event.competition.rule_cap",
+                    target=f"web_events.{ev.id}",
+                    after=json.dumps({"rule_id": rule_id, "from": before, "to": after}),
+                ))
+                s.commit()
+            return _detail(s, ev, viewer_id=user_id)
+
+    payload = await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return jsonify(payload)
+
+
 @events_bp.post("/events/<int:event_id>/competition/wom-create")
 async def create_wom_competition_route(event_id: int):
     """Create the WiseOldMan competition for a DRAFT sotw/botw event
@@ -5136,6 +5211,7 @@ def _event_settings_snapshot(ev) -> dict:
         "team_chat_tags": getattr(ev, "team_chat_tags", True) is not False,
         "partial_points": bool(getattr(ev, "partial_points", False)),
         "partial_points_display": _partial_display(getattr(ev, "partial_points_display", None)),
+        "task_tabs": event_task_tabs.tabs_payload(ev),
         "starts_at": starts_at.isoformat() if starts_at else None,
         "ends_at": ends_at.isoformat() if ends_at else None,
         # web82a — a schedule change moves when submissions count, which is
@@ -5147,6 +5223,41 @@ def _event_settings_snapshot(ev) -> dict:
         "clan_roster_locked_at_start": bool(
             getattr(ev, "clan_roster_locked_at_start", True)),
     }
+
+
+def clean_task_tab_or_422(ev, raw) -> str | None:
+    """A task's tab (web187a) from a request body, or a 422."""
+    try:
+        return event_task_tabs.clean_task_tab(ev, raw)
+    except event_task_tabs.TabError as exc:
+        abort_problem(422, "Invalid tab", str(exc))
+
+
+def _apply_task_tabs(s, ev: Event, raw) -> None:
+    """PATCH ``task_tabs`` (web187a): ``{"enabled"?: bool, "tabs"?: [...]}``.
+
+    Either key may be sent alone. Tasks in a tab that the new list drops go
+    back to no tab ("Other"), so no task is left pointing at nothing.
+    """
+    if not isinstance(raw, dict):
+        abort_problem(422, "Invalid tabs", "task_tabs must be an object.")
+    if "tabs" in raw:
+        try:
+            after = event_task_tabs.clean_tabs(raw.get("tabs"))
+        except event_task_tabs.TabError as exc:
+            abort_problem(422, "Invalid tabs", str(exc))
+        before = event_task_tabs.stored_tabs(getattr(ev, "task_tabs", None))
+        gone = event_task_tabs.removed_keys(before, after)
+        if gone:
+            (s.query(EventTask)
+             .filter(EventTask.event_id == ev.id, EventTask.tab.in_(gone))
+             .update({EventTask.tab: None}, synchronize_session=False))
+        ev.task_tabs = json.dumps(after) if after else None
+    if "enabled" in raw:
+        want = bool(raw.get("enabled"))
+        if want and not event_task_tabs.stored_tabs(getattr(ev, "task_tabs", None)):
+            abort_problem(422, "No tabs", "Add at least one tab before turning tabs on.")
+        ev.task_tabs_enabled = want
 
 
 @events_bp.patch("/events/<int:event_id>")
@@ -5450,6 +5561,8 @@ async def update_event(event_id: int):
                 # partial points a team would be paid if the event ended now.
                 ev.partial_points_display = _partial_display(
                     body.get("partial_points_display"))
+            if "task_tabs" in body:
+                _apply_task_tabs(s, ev, body.get("task_tabs"))
             if "roster_clan_sync" in body:
                 # web152a: keep the roster equal to the clan. Needs a host
                 # clan — a staff-hosted event's per-clan rosters are picked
@@ -6428,7 +6541,9 @@ async def add_task(event_id: int):
             _assert_event_admin(s, user_id, ev)
             _assert_event_not_past(ev)
             normalized = validate_task_payload(s, body)
+            tab = clean_task_tab_or_422(ev, body.get("tab"))
             task = EventTask(
+                tab=tab,
                 event_id=event_id,
                 type=ttype,
                 label=label,
@@ -6858,10 +6973,20 @@ async def search_items():
                 )
                 return len(seen) >= RECEIVABLE_MIN_ROWS
 
+            # Items sharing an in-game name with a different item (the Moon
+            # key's halves) are offered under their own event name, and the
+            # shared name then stands for the other item only.
+            from utils.event_item_names import EVENT_ITEM_NAMES, split_search_candidates
+
+            catalog_names = dict(
+                s.query(ItemList.item_id, ItemList.item_name)
+                .filter(ItemList.item_id.in_(list(EVENT_ITEM_NAMES))).all())
             return _rank_item_matches(
                 q,
-                [(name, min_id, [int(x) for x in str(ids_csv or min_id).split(",")])
-                 for name, min_id, ids_csv in candidates],
+                split_search_candidates(
+                    [(name, min_id, [int(x) for x in str(ids_csv or min_id).split(",")])
+                     for name, min_id, ids_csv in candidates],
+                    q, catalog_names),
                 receivable,
             )
 
@@ -7088,18 +7213,22 @@ async def search_npcs():
         # ``wom_metric``: the NPC's WOM hiscores boss slug (None = plugin-only
         # tracking) — the botw picker badges non-rankable bosses with it.
         from utils.wiseoldman import wom_boss_metric
+        from web_api.routes.npc_source_aliases import npc_hint
 
         entries = alias_search_entries(q)
-        entries.extend(
-            {
+        for i, n in rows:
+            entry = {
                 "id": i,
                 "name": n,
                 "icon_url": f"{IMG_BASE}/npcdb/{i}.png",
                 "tracked": n in tracked_names,
                 "wom_metric": wom_boss_metric(n),
             }
-            for i, n in rows
-        )
+            # What this NPC counts for, where that isn't obvious (Doom).
+            hint = npc_hint(n)
+            if hint:
+                entry["hint"] = hint
+            entries.append(entry)
         return entries[:15]
 
     return jsonify(await asyncio.to_thread(_search))

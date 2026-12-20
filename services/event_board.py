@@ -473,21 +473,26 @@ async def _refresh_event_board_locked(bot, session, event, *,
             ) in THREAD_PROBLEM_STATES:
                 continue
 
-            # Render the board image once per sweep (reused across rows).
-            if not board_img_computed:
-                board_img_computed = True
-                try:
-                    from services.event_board_image import board_image_png
-                    board_img = await board_image_png(session, event)
-                except Exception:
-                    board_img = None  # never let board art block the standings
+            # Render the board image once per sweep (reused across rows) —
+            # unless this row's config switched the picture off (ticket #581),
+            # in which case it neither renders nor attaches.
+            row_img = None
+            if config["leaderboard"].get("board_image", True):
+                if not board_img_computed:
+                    board_img_computed = True
+                    try:
+                        from services.event_board_image import board_image_png
+                        board_img = await board_image_png(session, event)
+                    except Exception:
+                        board_img = None  # never let board art block the standings
+                row_img = board_img
 
             top_n = int(config["leaderboard"].get("top_n") or 10)
             # Loot Sweep: the compact standings IMAGE carries the full
             # leaderboard, so the text collapses to a short top-3 fallback (for
             # image-muted clients). Only when the image actually rendered — a
             # render failure keeps the full text standings.
-            if getattr(event, "kind", None) == "loot_sweep" and board_img is not None:
+            if getattr(event, "kind", None) == "loot_sweep" and row_img is not None:
                 top_n = min(top_n, 3)
             # The board is read by the whole server it is posted in: a clan's
             # own board row (clan-vs-clan) uses that clan's language.
@@ -535,12 +540,12 @@ async def _refresh_event_board_locked(bot, session, event, *,
             # so re-attaching on every edit costs no re-render; attachments=[]
             # on edit drops the previous upload so files don't accumulate.
             board_file, image_ref = None, None
-            if board_img:
+            if row_img:
                 import io
                 import interactions
 
                 filename = f"event-board-{event.id}.png"
-                board_file = interactions.File(io.BytesIO(board_img),
+                board_file = interactions.File(io.BytesIO(row_img),
                                                file_name=filename)
                 image_ref = f"attachment://{filename}"
             components = build_components(spec, image_ref=image_ref)

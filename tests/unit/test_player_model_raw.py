@@ -48,6 +48,14 @@ def _ints(values, fmt="i"):
     return struct.pack(">i", -1) if values is None else struct.pack(f">i{len(values)}{fmt}", len(values), *values)
 
 
+def _gzip(data: bytes) -> bytes:
+    """gzip with a fixed header time. These bytes are parametrize ids, and
+    gzip stamps the current second into its header, so a plain compress gave
+    each pytest-xdist worker different test names and the run refused to
+    start."""
+    return gzip.compress(data, mtime=0)
+
+
 def _dump(vertices, faces, colors, transparencies=None, priorities=None, texture_faces=None, tex=None,
           face_textures=None, textures=(), extra=b"", counts=None, compress=True):
     """A DTM2 dump the way ModelDump writes one. ``faces`` is a list of corner triples."""
@@ -68,7 +76,7 @@ def _dump(vertices, faces, colors, transparencies=None, priorities=None, texture
     for texture_id, direction, speed, pixels in textures:
         raw += struct.pack(">iii", texture_id, direction, speed) + _ints(pixels)
     raw += extra
-    return gzip.compress(raw) if compress else raw
+    return _gzip(raw) if compress else raw
 
 
 _TRIANGLE = [(0.0, 0.0, 0.0), (128.0, 0.0, 0.0), (0.0, 128.0, 0.0)]
@@ -198,9 +206,9 @@ def test_a_texture_the_client_had_not_loaded_is_drawn_flat():
     _dump(_TRIANGLE, [(0, 1, 2)], [(1, 1, 1)], texture_faces=[0], tex=[(0, 1, 9)], face_textures=[3]),
     _dump(_TRIANGLE, [(0, 1, 2)], [(1, 1, 1)], texture_faces=[0], face_textures=[3]),  # no triangles at all
     _dump(_TRIANGLE, [(0, 1, 2)], [_FLAT], compress=False),
-    gzip.compress(b""),
-    gzip.compress(struct.pack(">i", pm.RAW_MAGIC)),
-    gzip.compress(struct.pack(">i", pm.MAGIC) + bytes(64)),
+    _gzip(b""),
+    _gzip(struct.pack(">i", pm.RAW_MAGIC)),
+    _gzip(struct.pack(">i", pm.MAGIC) + bytes(64)),
     b"\x1f\x8b" + bytes(32),
     _dump(_TRIANGLE, [(0, 1, 2)], [_FLAT])[:-9],                              # cut short
     _dump(_TRIANGLE, [(0, 1, 2)], [_FLAT]) + b"more",

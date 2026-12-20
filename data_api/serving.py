@@ -162,10 +162,13 @@ async def serve(endpoint: str, resolve: Callable, build: Callable,
     """
     key = g.api_key
     started = time.perf_counter()
+    usage.mark_served()
 
     requested, error = parse_sections()
     if error is not None:
         return error
+    # Read by data_api.usage.record: which sections a key asks for.
+    g.dataapi_sections = tuple(requested)
 
     start_hour, end_hour, days, error = date_hour_range()
     if error is not None:
@@ -316,6 +319,7 @@ async def serve_fixed(endpoint: str, cost: int, build: Callable,
     """
     key = g.api_key
     started = time.perf_counter()
+    usage.mark_served()
 
     def _work():
         decision = check_and_charge(key["key_id"], key["limits"], cost)

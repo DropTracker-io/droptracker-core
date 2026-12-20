@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timedelta
 
 from quart import Blueprint, jsonify
 from sqlalchemy import bindparam, text
@@ -89,6 +90,169 @@ def _player_names(s, ids: set) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# Pet ledger (player_pets).                                                   #
+# --------------------------------------------------------------------------- #
+# A pet submission writes a ``player_pets`` row and, for most pets, nothing in
+# ``drops`` — so the hourly totals and the recent-drops scan never see it, and a
+# pet page (Orion: 316 owners, 0 drop rows) read as "never received". Some pets
+# DO also arrive as a drop (raid loot: Nid, Youngllef land in both, a second
+# apart), so a pet row only counts when no drop row of the same item by the
+# same player sits within _PET_DROP_MATCH_WINDOW of it. player_pets keeps one
+# row per (player, pet) — the first one — so a later duplicate pet that came in
+# as a drop is still counted from ``drops``.
+_PET_DROP_MATCH_WINDOW = timedelta(hours=1)
+
+
+def _uncovered_pets(pets, drop_rows, window: timedelta = _PET_DROP_MATCH_WINDOW) -> list:
+    """The pet rows ``drops`` does not already account for.
+
+    ``pets``: (pet_row_id, player_id, date_added|None); ``drop_rows``:
+    (player_id, date_added|None) for the same item and those players. An
+    undated pet row (old ledger import) is covered by any drop of the item by
+    that player; a dated one only by a drop within ``window``.
+    """
+    by_player: dict[int, list] = {}
+    for pid, ts in drop_rows:
+        by_player.setdefault(int(pid), []).append(ts)
+    out = []
+    for row in pets:
+        _pet_id, pid, ts = row
+        seen = by_player.get(int(pid))
+        if not seen:
+            out.append(row)
+            continue
+        if ts is None:
+            continue
+        if any(d is not None and abs(d - ts) <= window for d in seen):
+            continue
+        out.append(row)
+    return out
+
+
+def _pet_rows(s, item_id: int, newest: int | None = None) -> list:
+    """player_pets rows for the item (item_id index; a few hundred at most).
+    ``newest`` = only the N most recent dated rows."""
+    sql = "SELECT id, player_id, date_added FROM player_pets WHERE item_id = :iid"
+    params = {"iid": item_id}
+    if newest is not None:
+        sql += " AND date_added IS NOT NULL ORDER BY date_added DESC LIMIT :lim"
+        params["lim"] = newest
+    rows = s.execute(text(sql), params).fetchall()
+    return _one_per_player([(int(r[0]), int(r[1]), r[2]) for r in rows if r[1] is not None])
+
+
+def _one_per_player(pets: list) -> list:
+    """player_pets is meant to hold one row per (player, pet), but only
+    unique_id is constrained, so a replay race can leave two. Keep the earliest
+    (undated rows sort last), in the input's order."""
+    first: dict[int, tuple] = {}
+    for row in pets:
+        cur = first.get(row[1])
+        if cur is None or (row[2] is not None and (cur[2] is None or row[2] < cur[2])):
+            first[row[1]] = row
+    keep = {id(r) for r in first.values()}
+    return [r for r in pets if id(r) in keep]
+
+
+def _pets_not_in_drops(s, item_id: int, pets: list) -> list:
+    if not pets:
+        return []
+    pids = sorted({p[1] for p in pets})
+    drop_rows = s.execute(
+        text(
+            "SELECT player_id, date_added FROM drops "
+            "WHERE item_id = :iid AND player_id IN :pids"
+        ).bindparams(bindparam("pids", expanding=True)),
+        {"iid": item_id, "pids": pids},
+    ).fetchall()
+    return _uncovered_pets(pets, drop_rows)
+
+
+def _players_in_totals(s, item_id: int, pids, partition=None) -> set:
+    """Which of ``pids`` already have hourly-totals rows for the item."""
+    if not pids:
+        return set()
+    sql = (
+        "SELECT DISTINCT player_id FROM player_item_hourly_totals "
+        "WHERE item_id = :iid AND player_id IN :pids"
+    )
+    params = {"iid": item_id, "pids": sorted(pids)}
+    if partition is not None:
+        sql += " AND `partition` = :part"
+        params["part"] = partition
+    rows = s.execute(text(sql).bindparams(bindparam("pids", expanding=True)), params).fetchall()
+    return {int(r[0]) for r in rows}
+
+
+def _partition_of(ts: datetime) -> int:
+    return ts.year * 100 + ts.month
+
+
+def _ts(value) -> int | None:
+    try:
+        return int(value.timestamp()) if value else None
+    except Exception:
+        return None
+
+
+def _rank_by_count(tracked, extra_pets, clog, hidden, limit: int) -> list:
+    """Top receivers of a zero-value item, by how many they have obtained (pure).
+
+    A player's count is the larger of what we tracked (drop quantity plus pet
+    ledger rows ``drops`` lacks) and their collection log quantity, which
+    includes everything obtained before they used the plugin. ``tracked`` and
+    ``clog`` are each the top rows of their own source; whoever is in the true
+    top ``limit`` is in at least one of them, so merging the two is exact.
+
+    Returns (player_id, value, quantity, drop_count) rows like the value
+    ranking: value 0, quantity = obtained, drop_count = tracked receipts.
+    """
+    counts: dict[int, list] = {}  # pid -> [tracked qty, tracked receipts, clog qty]
+    for pid, q, c in tracked:
+        counts.setdefault(int(pid), [0, 0, 0])
+        counts[int(pid)][0] += int(q or 0)
+        counts[int(pid)][1] += int(c or 0)
+    for _pet_id, pid, _ts in extra_pets:
+        counts.setdefault(int(pid), [0, 0, 0])
+        counts[int(pid)][0] += 1
+        counts[int(pid)][1] += 1
+    for pid, q in clog:
+        counts.setdefault(int(pid), [0, 0, 0])
+        counts[int(pid)][2] = max(counts[int(pid)][2], int(q or 0))
+    rows = [
+        (pid, 0, max(tq, cq), tc)
+        for pid, (tq, tc, cq) in counts.items()
+        if pid not in hidden and max(tq, cq) > 0
+    ]
+    rows.sort(key=lambda r: (-r[2], -r[3], r[0]))
+    return rows[:limit]
+
+
+def _add_pets_to_stats(stats: dict, extra: list, partition: int,
+                       known_players: set, known_month_players: set) -> dict:
+    """Fold uncovered pet rows into ``_compute_stats``' result (pure).
+
+    Pets are untradeable, so value is untouched: each row adds one receipt
+    (count and quantity), and a receiver the totals did not already know.
+    """
+    if not extra:
+        return stats
+    life = stats["lifetime"]
+    month = stats["month"]
+    life["drop_count"] += len(extra)
+    life["quantity"] += len(extra)
+    life["unique_players"] += len({p[1] for p in extra} - known_players)
+    latest = max((_ts(p[2]) or 0 for p in extra), default=0)
+    if latest and latest > (life["last_drop_ts"] or 0):
+        life["last_drop_ts"] = latest
+    this_month = [p for p in extra if p[2] is not None and _partition_of(p[2]) == partition]
+    month["drop_count"] += len(this_month)
+    month["quantity"] += len(this_month)
+    month["unique_players"] += len({p[1] for p in this_month} - known_month_players)
+    return stats
+
+
+# --------------------------------------------------------------------------- #
 # Aggregate stats (single pass over player_item_hourly_totals, cached).       #
 # --------------------------------------------------------------------------- #
 def _compute_stats(item_id: int) -> dict:
@@ -119,17 +283,46 @@ def _compute_stats(item_id: int) -> dict:
             ),
             {"iid": item_id, "part": partition},
         ).fetchone()
-        top_rows = s.execute(
-            text(
-                "SELECT player_id, SUM(total_value) AS v, SUM(quantity) AS q, "
-                "       SUM(drop_count) AS c "
-                "FROM player_item_hourly_totals WHERE item_id = :iid "
-                "GROUP BY player_id ORDER BY v DESC LIMIT :lim"
-            ),
-            {"iid": item_id, "lim": _TOP_RECEIVERS_LIMIT + len(hidden)},
-        ).fetchall()
+        # Pet receipts that only exist in player_pets (see _uncovered_pets).
+        extra_pets = _pets_not_in_drops(s, item_id, _pet_rows(s, item_id))
+        extra_pids = {p[1] for p in extra_pets}
+        known_players = _players_in_totals(s, item_id, extra_pids)
+        known_month_players = _players_in_totals(s, item_id, extra_pids, partition)
 
-        top = [r for r in top_rows if int(r[0]) not in hidden][:_TOP_RECEIVERS_LIMIT]
+        lim = _TOP_RECEIVERS_LIMIT + len(hidden)
+        # Ranking by GP means nothing for an item worth nothing (pets,
+        # untradeables): every receiver ties at 0. Those rank by how many the
+        # player has obtained instead (see _rank_by_count).
+        ranked_by = "count" if int(lifetime[0] or 0) == 0 else "value"
+        if ranked_by == "value":
+            top_rows = s.execute(
+                text(
+                    "SELECT player_id, SUM(total_value) AS v, SUM(quantity) AS q, "
+                    "       SUM(drop_count) AS c "
+                    "FROM player_item_hourly_totals WHERE item_id = :iid "
+                    "GROUP BY player_id ORDER BY v DESC LIMIT :lim"
+                ),
+                {"iid": item_id, "lim": lim},
+            ).fetchall()
+            top = [r for r in top_rows if int(r[0]) not in hidden][:_TOP_RECEIVERS_LIMIT]
+        else:
+            tracked = s.execute(
+                text(
+                    "SELECT player_id, SUM(quantity) AS q, SUM(drop_count) AS c "
+                    "FROM player_item_hourly_totals WHERE item_id = :iid "
+                    "GROUP BY player_id ORDER BY q DESC LIMIT :lim"
+                ),
+                {"iid": item_id, "lim": lim},
+            ).fetchall()
+            clog = s.execute(
+                text(
+                    "SELECT player_id, quantity FROM player_clog_items "
+                    "WHERE item_id = :iid AND quantity > 0 "
+                    "ORDER BY quantity DESC LIMIT :lim"
+                ),
+                {"iid": item_id, "lim": lim},
+            ).fetchall()
+            top = _rank_by_count(tracked, extra_pets, clog, hidden, _TOP_RECEIVERS_LIMIT)
         names = _player_names(s, {int(r[0]) for r in top})
 
     total_value = int(lifetime[0] or 0)
@@ -141,7 +334,7 @@ def _compute_stats(item_id: int) -> dict:
     except Exception:
         last_ts = None
 
-    return {
+    stats = {
         "lifetime": {
             "loot": money(total_value),
             "quantity": total_qty,
@@ -167,7 +360,16 @@ def _compute_stats(item_id: int) -> dict:
             }
             for i, (pid, v, q, c) in enumerate(top)
         ],
+        "top_receivers_by": ranked_by,
     }
+    return _add_pets_to_stats(
+        stats, extra_pets, partition, known_players, known_month_players
+    )
+
+
+def _stats_key(item_id: int) -> str:
+    # v2: top receivers of zero-value items rank by count (top_receivers_by).
+    return f"item:stats:v2:{item_id}"
 
 
 def _stats_row_count(s, item_id: int) -> int:
@@ -180,7 +382,7 @@ def _stats_row_count(s, item_id: int) -> int:
 
 
 def _build_stats_blocking(item_id: int) -> None:
-    cache_set(f"item:stats:{item_id}", _compute_stats(item_id))
+    cache_set(_stats_key(item_id), _compute_stats(item_id))
 
 
 async def _build_stats_background(item_id: int) -> None:
@@ -204,12 +406,12 @@ async def _build_stats_background(item_id: int) -> None:
 
 def _stats_for(s, item_id: int) -> tuple[dict | None, str]:
     """(stats or None, "ready" | "building")."""
-    cached = cache_get(f"item:stats:{item_id}", _STATS_TTL)
+    cached = cache_get(_stats_key(item_id), _STATS_TTL)
     if cached is not None:
         return cached, "ready"
     if _stats_row_count(s, item_id) <= _INLINE_STATS_MAX_ROWS:
         stats = _compute_stats(item_id)
-        cache_set(f"item:stats:{item_id}", stats)
+        cache_set(_stats_key(item_id), stats)
         return stats, "ready"
     return None, "building"
 
@@ -236,7 +438,11 @@ def _recent_drops(item_id: int) -> list:
             {"iid": item_id, "lim": _RECENT_LIMIT * 2},
         ).fetchall()
         rows = [r for r in rows if int(r[3]) not in hidden][:_RECENT_LIMIT]
-        names = _player_names(s, {int(r[3]) for r in rows})
+        pets = [
+            p for p in _pets_not_in_drops(s, item_id, _pet_rows(s, item_id, newest=_RECENT_LIMIT * 2))
+            if p[1] not in hidden
+        ]
+        names = _player_names(s, {int(r[3]) for r in rows} | {p[1] for p in pets})
 
     out = []
     for drop_id, npc_id, npc_name, player_id, value, quantity, date_added in rows:
@@ -257,6 +463,25 @@ def _recent_drops(item_id: int) -> list:
                 "ts": ts,
             }
         )
+    # Pet rows carry no drop id (keyed client-side by drop_id, so a negated
+    # player_pets id keeps them unique) and no source NPC, so the pet's own
+    # icon stands in for the NPC's.
+    for pet_id, player_id, date_added in pets:
+        out.append(
+            {
+                "drop_id": -pet_id,
+                "npc_id": None,
+                "npc_name": None,
+                "npc_icon_url": f"{IMG_BASE}/itemdb/{item_id}.png",
+                "player_id": player_id,
+                "player_name": names.get(player_id, "Unknown"),
+                "value": money(0),
+                "quantity": 1,
+                "ts": _ts(date_added) or 0,
+            }
+        )
+    out.sort(key=lambda r: r["ts"], reverse=True)
+    out = out[:_RECENT_LIMIT]
     cache_set(key, out)
     return out
 
@@ -355,6 +580,9 @@ async def item_detail(item_id: int):
             "lifetime": stats["lifetime"] if stats else None,
             "month": stats["month"] if stats else None,
             "top_receivers": stats["top_receivers"] if stats else [],
+            # "value": ranked by GP; "count": by times obtained (zero-value
+            # items). Stats cached before this field existed read as value.
+            "top_receivers_by": (stats or {}).get("top_receivers_by", "value"),
             "stats_status": stats_status,
             "recent_drops": _recent_drops(item_id),
             "sources": _sources(source_ids),

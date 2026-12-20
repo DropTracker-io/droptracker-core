@@ -58,6 +58,8 @@ from web_api.common import (
 from web_api.deps import (
     DISCORD_ADMIN_POLICY_KEY,
     assert_group_admin,
+    assert_can_assign_role,
+    assert_group_permission,
     assert_group_owner,
     current_user_id,
     discord_perms_grant_admin,
@@ -271,7 +273,7 @@ async def list_authorized_users(group_id: int):
             user = load_user(s, user_id)
             # Any admin may SEE the roster — knowing who else administers your
             # group is useful and leaks nothing. Only changing it is gated.
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "roles.manage", manageable_guild_ids(user_id), user=user)
             return _roster_payload(s, group_id, user_id, user=user)
 
     return private_no_store(jsonify(await asyncio.to_thread(_load)))
@@ -834,7 +836,7 @@ async def list_event_managers(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "roles.manage", manageable_guild_ids(user_id), user=user)
             return {"managers": _event_manager_entries(s, group_id)}
 
     return private_no_store(jsonify(await asyncio.to_thread(_load)))
@@ -851,7 +853,11 @@ async def add_event_manager(group_id: int):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            guild_ids = manageable_guild_ids(user_id)
+            assert_group_permission(s, user_id, group_id, "roles.manage", guild_ids, user=user)
+            em_role = group_roles.ensure_system_roles(s, group_id)[group_roles.EVENT_MANAGER]
+            assert_can_assign_role(s, user_id, group_id, group_roles.role_permissions(em_role),
+                                   guild_ids, user=user)
 
             # Web-only role → the target must be an existing DropTracker user.
             if identifier.isdigit() and 15 <= len(identifier) <= 20:
@@ -914,7 +920,11 @@ async def remove_event_manager(group_id: int):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            guild_ids = manageable_guild_ids(user_id)
+            assert_group_permission(s, user_id, group_id, "roles.manage", guild_ids, user=user)
+            em_role = group_roles.ensure_system_roles(s, group_id)[group_roles.EVENT_MANAGER]
+            assert_can_assign_role(s, user_id, group_id, group_roles.role_permissions(em_role),
+                                   guild_ids, user=user)
             grant = (s.query(GroupEventManager)
                      .filter(GroupEventManager.group_id == group_id,
                              GroupEventManager.user_id == int(target_user_id)).first())
@@ -1012,7 +1022,7 @@ async def group_members(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "members.view", manageable_guild_ids(user_id), user=user)
 
             group = s.query(Group).filter(Group.group_id == group_id).first()
             if not group:
@@ -1085,7 +1095,7 @@ async def get_hidden_players(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "members.view", manageable_guild_ids(user_id), user=user)
             ids = [pid for (pid,) in s.query(IgnoredPlayer.player_id)
                    .filter(IgnoredPlayer.group_id == group_id).all()]
             return {"hidden_player_ids": ids}
@@ -1105,7 +1115,7 @@ async def set_hidden_player(group_id: int):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "members.manage", manageable_guild_ids(user_id), user=user)
             existing = (
                 s.query(IgnoredPlayer)
                 .filter(IgnoredPlayer.group_id == group_id, IgnoredPlayer.player_id == player_id)
@@ -1131,7 +1141,7 @@ async def wom_sync(group_id: int):
     def _authorize():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "members.manage", manageable_guild_ids(user_id), user=user)
             group = s.query(Group).filter(Group.group_id == group_id).first()
             if not group:
                 abort_problem(404, "Group not found", f"No group with id {group_id}.")
@@ -1230,7 +1240,7 @@ async def diagnostics(group_id: int):
     def _load():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "diagnostics.view", manageable_guild_ids(user_id), user=user)
 
             group = s.query(Group).filter(Group.group_id == group_id).first()
             if not group:
@@ -1822,7 +1832,7 @@ async def upload_group_icon(group_id: int):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             group = s.query(Group).filter(Group.group_id == group_id).first()
             if not group:
                 abort_problem(404, "Group not found", f"No group with id {group_id}.")
@@ -1844,7 +1854,7 @@ async def delete_group_icon(group_id: int):
     def _apply():
         with db_session() as s:
             user = load_user(s, user_id)
-            assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+            assert_group_permission(s, user_id, group_id, "branding.edit", manageable_guild_ids(user_id), user=user)
             group = s.query(Group).filter(Group.group_id == group_id).first()
             if not group:
                 abort_problem(404, "Group not found", f"No group with id {group_id}.")

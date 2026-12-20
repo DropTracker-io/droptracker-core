@@ -423,6 +423,16 @@ async def create_web_group(
     except Exception as exc:  # noqa: BLE001
         print(f"[create_web_group] Ticker publish failed: {exc}")
 
+    # Product analytics (services/product_analytics.py). Best-effort.
+    try:
+        from services import product_analytics
+
+        product_analytics.track("group_created", group_id=group.group_id,
+                                user_id=getattr(user, "user_id", None),
+                                props={"created_via": group.created_via})
+    except Exception:  # noqa: BLE001
+        pass
+
     # --- Mirror into the XenForo database (best effort, matches bot) ---
     try:
         await insert_xf_group(group)

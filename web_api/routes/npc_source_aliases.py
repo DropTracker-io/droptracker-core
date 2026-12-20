@@ -17,6 +17,8 @@ whose test conftest stubs the whole ``services`` package).
 """
 from __future__ import annotations
 
+import re
+
 #: Each group: the player-facing alias, a representative npc id (for the
 #: icon), and the real ``npc_list`` names its drops are recorded under.
 NPC_SOURCE_ALIASES: tuple[dict, ...] = (
@@ -45,14 +47,52 @@ def alias_group_for_member(name) -> dict | None:
     return _BY_MEMBER.get(str(name or "").strip().lower())
 
 
+#: Doom of Mokhaiotl: every drop and the kill count are recorded on the boss
+#: itself. The per-level rows ("Doom of Mokhaiotl (Level: 3)", "(Level: 8+)")
+#: only ever hold delve personal bests (utils/doom_delve.py).
+DOOM_BOSS_NAME = "Doom of Mokhaiotl"
+#: The game's Doom kill count is deep delves completed: clearing level 8 and
+#: each level past it adds one; levels 1-7 never do (OSRS wiki, 2026-12-18).
+DOOM_FIRST_KC_LEVEL = 8
+DOOM_KC_HINT = "Kill count: one per delve level 8 or deeper cleared"
+DOOM_LEVEL_HINT = "Personal bests only. Loot and kill count are on Doom of Mokhaiotl"
+_DOOM_LEVEL_RE = re.compile(
+    r"^\s*doom of mokhaiotl\s*\(\s*level\s*:?\s*(\d+)\s*(\+?)\s*\)\s*$", re.IGNORECASE)
+
+
+def doom_level(name) -> int | None:
+    """The delve level a Doom per-level NPC name stands for ("8+" -> 9), or
+    None for any other name, the boss itself included."""
+    match = _DOOM_LEVEL_RE.match(str(name or ""))
+    if not match:
+        return None
+    level = int(match.group(1))
+    return level + 1 if match.group(2) else level
+
+
+def npc_hint(name) -> str | None:
+    """A one-line note the task builder shows beside an NPC, or None."""
+    if str(name or "").strip().lower() == DOOM_BOSS_NAME.lower():
+        return DOOM_KC_HINT
+    if doom_level(name) is not None:
+        return DOOM_LEVEL_HINT
+    return None
+
+
 def expand_source_names(name) -> list[str]:
     """Alias display name -> its member (real) NPC names; else ``[name]``.
 
     Write-side helper: validators canonicalize each expanded name against
-    ``npc_list``, so configs only ever store recorded source names.
+    ``npc_list``, so configs only ever store recorded source names. A Doom
+    per-level name expands to the boss, the only name its loot and kill count
+    are recorded under (callers that need levels, like PB tasks, don't expand).
     """
     group = alias_group_by_name(name)
-    return list(group["members"]) if group else [str(name)]
+    if group:
+        return list(group["members"])
+    if doom_level(name) is not None:
+        return [DOOM_BOSS_NAME]
+    return [str(name)]
 
 
 def alias_search_entries(query: str) -> list[dict]:

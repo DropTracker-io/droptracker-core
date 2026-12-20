@@ -40,6 +40,14 @@ def init_sentry(service_name: str) -> bool:
     Safe to call more than once; only the first successful call initialises.
     """
     global _initialized
+    # Every service calls this at start, so it is also where a process
+    # begins reporting which repo files it loaded (scripts/release.py).
+    try:
+        from utils import loaded_modules
+
+        loaded_modules.start()
+    except Exception:
+        pass
     if _initialized:
         return True
 

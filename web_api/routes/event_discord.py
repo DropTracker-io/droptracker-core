@@ -350,7 +350,7 @@ def _parse_message_config(value) -> str:
     board = value.get("leaderboard") or {}
     if not isinstance(board, dict):
         abort_problem(422, "Invalid messages", "'messages.leaderboard' must be an object.")
-    for flag in ("live", "show_tasks", "lootboard"):
+    for flag in ("live", "show_tasks", "lootboard", "board_image"):
         if flag in board and not isinstance(board[flag], bool):
             abort_problem(422, "Invalid leaderboard option", f"'messages.leaderboard.{flag}' must be a boolean.")
     if "top_n" in board:
@@ -1293,4 +1293,175 @@ async def put_team_notifications(event_id: int, team_id: int):
             return _team_notifications_state(ev, team_id, owners)
 
     payload = await asyncio.to_thread(_apply)
+    return private_no_store(jsonify(payload))
+
+
+# --------------------------------------------------------------------------- #
+# Event servers (web184a): staff-run Discord servers for global events
+# --------------------------------------------------------------------------- #
+def _assert_staff(s, user_id: int) -> None:
+    if not is_superadmin(load_user(s, user_id)):
+        abort_problem(403, "Forbidden", "Site staff access is required.",
+                      extra={"code": "staff_required"})
+
+
+def _event_server_payload(row) -> dict:
+    from services.event_servers import CHANNEL_KEYS, parse_channels
+
+    channels = parse_channels(row.channels)
+    names = {str(c.get("id")): c.get("name") for c in (_guild_channels(str(row.guild_id)) or [])}
+    return {
+        "guild_id": str(row.guild_id),
+        "name": row.name,
+        "guild_name": _guild_name(row.guild_id),
+        "bot_in_guild": _guild_name(row.guild_id) is not None,
+        "team_voice": bool(row.team_voice),
+        "channels": {k: channels.get(k) for k in CHANNEL_KEYS},
+        "channel_names": {k: names.get(v) for k, v in channels.items()},
+        "staff_role_id": str(row.staff_role_id) if row.staff_role_id else None,
+        "staff_role_name": next((r.get("name") for r in (_guild_roles(str(row.guild_id)) or [])
+                                 if row.staff_role_id and str(r.get("id")) == str(row.staff_role_id)), None),
+        "updated_at": row.updated_at.isoformat() + "Z" if row.updated_at else None,
+    }
+
+
+def _event_servers_listing(s) -> dict:
+    from db.models.event_server import EventServer
+
+    servers = s.query(EventServer).order_by(EventServer.created_at.asc()).all()
+    events = (s.query(Event)
+              .filter(Event.group_id.is_(None), Event.status.in_(("draft", "active")))
+              .order_by(Event.id.desc()).limit(50).all())
+    return {
+        "servers": [_event_server_payload(r) for r in servers],
+        "events": [{"id": e.id, "name": e.name, "status": e.status, "mode": e.mode,
+                    "discord_guild_id": str(e.discord_guild_id) if e.discord_guild_id else None}
+                   for e in events],
+    }
+
+
+@event_discord_bp.get("/admin/event-servers")
+async def list_event_servers():
+    user_id = current_user_id()
+
+    def _read():
+        with db_session() as s:
+            _assert_staff(s, user_id)
+            return _event_servers_listing(s)
+
+    return private_no_store(jsonify(await asyncio.to_thread(_read)))
+
+
+@event_discord_bp.put("/admin/event-servers/<guild_id>")
+async def put_event_server(guild_id: str):
+    """Register or update one event server: ``{name, channels, team_voice,
+    staff_role_id}``. ``staff_role_id`` (web185a) is optional; leaving it out
+    keeps the stored role."""
+    from services.event_servers import clean_channels
+
+    user_id = current_user_id()
+    guild_id = _clean_snowflake(guild_id, "guild_id")
+    body = await json_body()
+    name = str(body.get("name") or "").strip()[:100]
+    if not name:
+        abort_problem(422, "Name required", "Give the server a name.")
+    channels, errors = clean_channels(body.get("channels") or {})
+    if errors:
+        abort_problem(422, "Invalid channels", "; ".join(errors))
+    team_voice = body.get("team_voice", False)
+    if not isinstance(team_voice, bool):
+        abort_problem(422, "Invalid team_voice", "'team_voice' must be a boolean.")
+    has_staff_role = "staff_role_id" in body
+    staff_role_id = str(body.get("staff_role_id") or "").strip() or None
+    if staff_role_id is not None:
+        staff_role_id = _clean_snowflake(staff_role_id, "staff_role_id")
+
+    def _apply():
+        from db.models.event_server import EventServer
+
+        with db_session() as s:
+            _assert_staff(s, user_id)
+            row = s.get(EventServer, guild_id)
+            before = _event_server_payload(row) if row else None
+            if row is None:
+                row = EventServer(guild_id=guild_id)
+                s.add(row)
+            row.name, row.channels, row.team_voice, row.updated_by = name, json.dumps(channels), team_voice, user_id
+            if has_staff_role:
+                row.staff_role_id = staff_role_id
+            s.flush()
+            after = _event_server_payload(row)
+            s.add(AuditLog(actor_user_id=user_id, action="event_server.update", target=f"event_servers.{guild_id}",
+                           before=json.dumps(before) if before else None, after=json.dumps(after)))
+            s.commit()
+            return _event_servers_listing(s)
+
+    return private_no_store(jsonify(await asyncio.to_thread(_apply)))
+
+
+@event_discord_bp.delete("/admin/event-servers/<guild_id>")
+async def delete_event_server(guild_id: str):
+    """Forget a server. Events already pointed at it keep their config."""
+    user_id = current_user_id()
+    guild_id = _clean_snowflake(guild_id, "guild_id")
+
+    def _apply():
+        from db.models.event_server import EventServer
+
+        with db_session() as s:
+            _assert_staff(s, user_id)
+            row = s.get(EventServer, guild_id)
+            if row is None:
+                abort_problem(404, "Unknown server", "That server isn't registered.")
+            s.add(AuditLog(actor_user_id=user_id, action="event_server.delete", target=f"event_servers.{guild_id}",
+                           before=json.dumps(_event_server_payload(row)), after=None))
+            s.delete(row)
+            s.commit()
+            return _event_servers_listing(s)
+
+    return private_no_store(jsonify(await asyncio.to_thread(_apply)))
+
+
+@event_discord_bp.post("/admin/event-servers/<guild_id>/apply")
+async def apply_event_server(guild_id: str):
+    """Run a global event in this server: ``{event_id}``. Sets the event's
+    Discord guild and channels and turns on a role + private channel per team."""
+    user_id = current_user_id()
+    guild_id = _clean_snowflake(guild_id, "guild_id")
+    body = await json_body()
+    event_id = body.get("event_id")
+    if not isinstance(event_id, int) or isinstance(event_id, bool):
+        abort_problem(422, "Invalid event_id", "'event_id' must be an integer.")
+
+    def _apply():
+        from db.models.event_server import EventServer
+        from services.event_servers import apply_to_event
+
+        with db_session() as s:
+            _assert_staff(s, user_id)
+            server = s.get(EventServer, guild_id)
+            if server is None:
+                abort_problem(404, "Unknown server", "That server isn't registered.")
+            ev = _load_event_or_404(s, event_id)
+            if ev.group_id is not None:
+                abort_problem(409, "Not a global event",
+                              "Event servers are for global (staff-run) events only.")
+            if ev.status == "past":
+                abort_problem(409, "Event is over", "That event has already ended.")
+            before = _config_payload(s, ev)
+            applied = apply_to_event(s, ev, server)
+            s.flush()
+            _sync_event_guilds(s, ev)
+            from services.event_team_discord import sync_event_team_discord
+
+            sync_event_team_discord(s, ev)
+            s.add(AuditLog(actor_user_id=user_id, event_id=ev.id, action="event.discord.event_server",
+                           target=f"web_events.{ev.id}",
+                           before=json.dumps({"guild_id": before["guild_id"], "channels": before["channels"]}),
+                           after=json.dumps({"guild_id": guild_id, "channels": applied})))
+            s.commit()
+            return _event_servers_listing(s)
+
+    payload = await asyncio.to_thread(_apply)
+    _bump(event_id)
     return private_no_store(jsonify(payload))

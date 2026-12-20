@@ -27,7 +27,7 @@ from sqlalchemy import text
 from db import AuditLog
 from web_api.common import _rc, abort_problem, db_session, private_no_store, with_cache_headers
 from web_api.deps import (
-    assert_group_admin,
+    assert_group_permission,
     current_user_id,
     json_body,
     load_user,
@@ -50,7 +50,7 @@ _REGENERATE_COOLDOWN = 600
 def _assert_admin(user_id: int, group_id: int) -> None:
     with db_session() as s:
         user = load_user(s, user_id)
-        assert_group_admin(s, user_id, group_id, manageable_guild_ids(user_id), user=user)
+        assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id), user=user)
 
 
 def _period_arg(required: bool = False) -> str:

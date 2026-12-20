@@ -32,6 +32,10 @@ from utils import death_regions
 #: Group config key. Truthy means "yes, still announce safe deaths".
 SAFE_DEATH_CONFIG_KEY = "notify_deaths_safe"
 
+#: Group config key: deaths that lost less than this much GP are not
+#: announced (suggestion #289, Dink's "Min Lost Value"). 0 / unset = all.
+MIN_VALUE_CONFIG_KEY = "death_minimum_value"
+
 #: Per-activity switches, checked before the safe-death rule and instead of it:
 #: a group that keeps safe deaths on for raid wipes can still mute LMS. Absent
 #: means off, like the safe-death key. The PK tutor alone sent 74% of all death
@@ -137,6 +141,31 @@ def _config_flag(db_session, group_id, key, world_type) -> bool:
         return False
 
 
+def _config_int(db_session, group_id, key, world_type) -> int:
+    """A non-negative int setting, 0 when unset, unreadable or failing."""
+    from utils import group_config as gc
+
+    prefix = f"{world_type}_" if world_type in (SEASONAL_WORLD_TYPE, "hardcore") else ""
+    try:
+        value = int(float(gc.get(db_session, group_id, f"{prefix}{key}") or 0))
+    except Exception:
+        return 0
+    return max(value, 0)
+
+
+def below_minimum_value(db_session, group_id, data) -> int | None:
+    """The group's minimum when this death lost less than it, else ``None``.
+
+    A death whose value lost is unknown (a client that does not report it)
+    is posted: a gap in the data never hides a death."""
+    try:
+        lost = int(float(data.get("value_lost")))
+    except (TypeError, ValueError):
+        return None
+    minimum = _config_int(db_session, group_id, MIN_VALUE_CONFIG_KEY, data.get("world_type"))
+    return minimum if minimum and lost < minimum else None
+
+
 def death_skip_reason(db_session, group_id, notification_type, data) -> str | None:
     """Why this group must not be told about this death, or ``None``.
 
@@ -155,6 +184,11 @@ def death_skip_reason(db_session, group_id, notification_type, data) -> str | No
         if announces_activity(db_session, group_id, activity, data.get("world_type")):
             return None
         return f"{ACTIVITY_LABELS[activity]} death"
+    # The group's minimum covers every other death, safe or not.
+    minimum = below_minimum_value(db_session, group_id, data)
+    if minimum is not None:
+        lost = int(float(data.get("value_lost")))
+        return f"lost {lost:,} GP, below the {minimum:,} minimum"
     if not is_safe_death(data):
         return None
     if announces_safe_deaths(db_session, group_id, data.get("world_type")):

@@ -23,6 +23,7 @@ from db.ops import DatabaseOperations, associate_player_ids
 
 from utils.format import format_number
 from utils.i18n import group_locale, msg, tr
+from utils.seasonal_boards import seasonal_style
 from utils.dynamic_handling import get_value_color, get_dynamic_color, get_coin_image_id, get_stacked_display_id
 
 redis_client = RedisClient()
@@ -648,6 +649,9 @@ async def generate_server_board_temporary(group_id: int = 0, wom_group_id: int =
     target_board = session.query(LootboardStyle).filter(LootboardStyle.id == loot_board_style).first()
     if not target_board:
         target_board = session.query(LootboardStyle).filter(LootboardStyle.id == 1).first()
+    # Holiday art for groups that opted in (seasonal_boards), only while a
+    # season is running; the group's own style is untouched.
+    target_board = seasonal_style(session, config) or target_board
     local_url = target_board.local_url
     if not target_board:
         local_url = "/store/droptracker/disc/lootboard/themes/bank-new-clean-dark.png"
@@ -1549,6 +1553,7 @@ async def generate_timeframe_board(group_id: int = 0, wom_group_id: int = 0,
     
     # Load background image
     target_board = session.query(LootboardStyle).filter(LootboardStyle.id == loot_board_style).first()
+    target_board = seasonal_style(session, config) or target_board
     local_url = target_board.local_url if target_board else "/store/droptracker/disc/lootboard/themes/bank-new-clean-dark.png"
     bg_img, draw = load_background_image(local_url)
     
