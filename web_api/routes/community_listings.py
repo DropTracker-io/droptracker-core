@@ -4,12 +4,15 @@ The page is a staff preview for now, so even reads need a session: superadmins
 see everything, and a listing's maintainers can open the page and edit their
 own listings. Field rules live in web_api/community_listings.py.
 
-  GET    /api/v1/tools/listings                          -> { listings, can_admin }
+  GET    /api/v1/tools/listings                          -> { listings, sections, can_admin }
   POST   /api/v1/tools/listings                          superadmin; full listing
   PATCH  /api/v1/tools/listings/{id}                     superadmin, or maintainer (content fields)
   DELETE /api/v1/tools/listings/{id}                     superadmin
   POST   /api/v1/tools/listings/{id}/maintainers         superadmin; { user_id }
   DELETE /api/v1/tools/listings/{id}/maintainers/{uid}   superadmin
+  POST   /api/v1/tools/sections                          superadmin; { title, blurb?, sort_order?, slug? }
+  PATCH  /api/v1/tools/sections/{id}                     superadmin; title / blurb / sort_order
+  DELETE /api/v1/tools/sections/{id}                     superadmin; 409 while listings use it
 
 Every write is audit-logged.
 """
@@ -21,12 +24,13 @@ from quart import Blueprint, jsonify
 
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.community_listings import (
-    SECTIONS,
     ListingError,
     can_view_directory,
     check_edit_allowed,
+    check_section_removable,
     parse_json_list,
     validate_listing,
+    validate_section,
     visible_to,
 )
 from web_api.deps import current_user_id, is_superadmin, json_body, load_user
@@ -38,6 +42,31 @@ def _models():
     from db.models.community_listing import CommunityListing, CommunityListingMaintainer
 
     return CommunityListing, CommunityListingMaintainer
+
+
+def _section_model():
+    from db.models.community_listing import CommunityListingSection
+
+    return CommunityListingSection
+
+
+def _sections(s) -> list:
+    Section = _section_model()
+    return s.query(Section).order_by(Section.sort_order, Section.id).all()
+
+
+def _section_slugs(s) -> list[str]:
+    return [row.slug for row in _sections(s)]
+
+
+def _serialize_section(row) -> dict:
+    return {
+        "id": row.id,
+        "slug": row.slug,
+        "title": row.title,
+        "blurb": row.blurb,
+        "sort_order": row.sort_order,
+    }
 
 
 def _raise(err: ListingError):
@@ -55,7 +84,7 @@ def _serialize(s, row, *, can_edit: bool, with_maintainers: bool) -> dict:
         "id": row.id,
         "slug": row.slug,
         "name": row.name,
-        "section": row.section if row.section in SECTIONS else SECTIONS[-1],
+        "section": row.section,
         "summary": row.summary,
         "details": row.details,
         "fit_label": row.fit_label,
@@ -137,7 +166,8 @@ async def list_listings():
                     continue
                 can_edit = admin or maintainer
                 listings.append(_serialize(s, row, can_edit=can_edit, with_maintainers=can_edit))
-            return {"listings": listings, "can_admin": admin}
+            sections = [_serialize_section(r) for r in _sections(s)]
+            return {"listings": listings, "sections": sections, "can_admin": admin}
 
     payload = await asyncio.to_thread(_load)
     return private_no_store(jsonify(payload))
@@ -147,16 +177,17 @@ async def list_listings():
 async def create_listing():
     actor = current_user_id()
 
-    def _check():
+    body = await json_body()
+
+    def _check_and_validate():
         with db_session() as s:
             _require_admin(s, actor)
+            try:
+                return validate_listing(body, partial=False, sections=_section_slugs(s))
+            except ListingError as err:
+                _raise(err)
 
-    await asyncio.to_thread(_check)
-    body = await json_body()
-    try:
-        fields = validate_listing(body, partial=False)
-    except ListingError as err:
-        _raise(err)
+    fields = await asyncio.to_thread(_check_and_validate)
 
     def _create():
         from sqlalchemy.exc import IntegrityError
@@ -193,7 +224,7 @@ async def update_listing(listing_id: int):
             try:
                 check_edit_allowed(body.keys() if isinstance(body, dict) else (),
                                    is_admin=admin, is_maintainer=maintainer)
-                fields = validate_listing(body, partial=True)
+                fields = validate_listing(body, partial=True, sections=_section_slugs(s))
             except ListingError as err:
                 _raise(err)
             before = row.name
@@ -284,3 +315,102 @@ async def remove_maintainer(listing_id: int, user_id: str):
     _audit(actor, "tools.listing.maintainer.remove", f"community_listings:{listing_id}",
            before=str(uid))
     return private_no_store(jsonify(updated))
+
+
+# --- Sections (web190a) -----------------------------------------------------
+
+
+def _get_section(s, section_id: int):
+    row = s.get(_section_model(), section_id)
+    if row is None:
+        abort_problem(404, "Not found", "That section does not exist.")
+    return row
+
+
+@community_listings_bp.post("/tools/sections")
+async def create_section():
+    actor = current_user_id()
+    body = await json_body()
+
+    def _create():
+        from sqlalchemy.exc import IntegrityError
+
+        Section = _section_model()
+        with db_session() as s:
+            _require_admin(s, actor)
+            try:
+                fields = validate_section(body, partial=False)
+            except ListingError as err:
+                _raise(err)
+            if "sort_order" not in (body or {}):
+                # New sections go to the bottom of the page.
+                last = max((r.sort_order for r in _sections(s)), default=0)
+                fields["sort_order"] = min(last + 10, 9999)
+            row = Section(**fields)
+            s.add(row)
+            try:
+                s.commit()
+            except IntegrityError:
+                s.rollback()
+                abort_problem(409, "Slug taken", "Another section already uses that slug.")
+            return _serialize_section(row)
+
+    created = await asyncio.to_thread(_create)
+    _audit(actor, "tools.section.create", f"community_listing_sections:{created['id']}",
+           after=created["title"])
+    return private_no_store(jsonify(created)), 201
+
+
+@community_listings_bp.patch("/tools/sections/<int:section_id>")
+async def update_section(section_id: int):
+    actor = current_user_id()
+    body = await json_body()
+
+    def _update():
+        with db_session() as s:
+            _require_admin(s, actor)
+            row = _get_section(s, section_id)
+            try:
+                fields = validate_section(body, partial=True)
+            except ListingError as err:
+                _raise(err)
+            before = row.title
+            for key, value in fields.items():
+                setattr(row, key, value)
+            s.commit()
+            return before, sorted(fields), _serialize_section(row)
+
+    before, changed, updated = await asyncio.to_thread(_update)
+    _audit(actor, "tools.section.update", f"community_listing_sections:{section_id}",
+           before=before, after=", ".join(changed))
+    return private_no_store(jsonify(updated))
+
+
+@community_listings_bp.delete("/tools/sections/<int:section_id>")
+async def delete_section(section_id: int):
+    actor = current_user_id()
+
+    def _delete():
+        Listing, _ = _models()
+        with db_session() as s:
+            _require_admin(s, actor)
+            row = _get_section(s, section_id)
+            names = [
+                r[0]
+                for r in s.query(Listing.name)
+                .filter(Listing.section == row.slug)
+                .order_by(Listing.sort_order, Listing.id)
+            ]
+            try:
+                check_section_removable(names)
+            except ListingError as err:
+                _raise(err)
+            title = row.title
+            s.delete(row)
+            s.commit()
+            return title
+
+    title = await asyncio.to_thread(_delete)
+    _audit(actor, "tools.section.delete", f"community_listing_sections:{section_id}",
+           before=title)
+    return private_no_store(jsonify({"ok": True}))

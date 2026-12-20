@@ -85,3 +85,23 @@ class CommunityListingMaintainer(Base):
     created_at = Column(DateTime, default=func.now(), nullable=False)
 
     listing = relationship("CommunityListing", back_populates="maintainers")
+
+
+class CommunityListingSection(Base):
+    """A heading on the /tools page that listings sit under (web190a).
+
+    Listings point at a section by ``slug`` (community_listings.section), so
+    the slug is fixed once created; staff rename the title instead. A section
+    can only be deleted once no listing uses it.
+    """
+
+    __tablename__ = "community_listing_sections"
+    __table_args__ = ({"extend_existing": True},)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    slug = Column(String(24), nullable=False, unique=True)
+    title = Column(String(60), nullable=False)
+    blurb = Column(String(200), nullable=True)
+    sort_order = Column(Integer, nullable=False, default=100)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)

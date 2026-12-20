@@ -17,9 +17,14 @@ import re
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
-# Goal-based sections, in page order. Keep in step with the web's
-# lib/tools-directory.ts TOOL_SECTIONS.
+# The sections the page started with (web146a), in page order. Since web190a
+# sections live in the community_listing_sections table and staff add, rename,
+# reorder and remove them from the page; this tuple is only the fallback for
+# callers that do not pass the live list (and the seed the migration started from).
 SECTIONS = ("events", "progress", "clans", "foundations")
+
+SECTION_FIELDS = frozenset({"title", "blurb", "sort_order", "slug"})
+_SECTION_SLUG_MAX = 24
 
 MAINTAINER_FIELDS = frozenset(
     {"name", "summary", "details", "tags", "links", "logo_url", "accent"}
@@ -128,11 +133,17 @@ def normalize_links(raw: Any) -> list[dict]:
     return out
 
 
-def validate_listing(body: dict, *, partial: bool) -> dict:
+def validate_listing(
+    body: dict, *, partial: bool, sections: Iterable[str] | None = None
+) -> dict:
     """Return the column values to write for a create (partial=False) or a PATCH.
+
+    ``sections`` is the slugs of the sections that exist now (the routes pass
+    the table's rows); it defaults to the original four.
 
     Only keys present in ``body`` are returned for a PATCH. Raises ListingError.
     """
+    known_sections = tuple(SECTIONS if sections is None else sections)
     if not isinstance(body, dict):
         raise ListingError("Invalid body", "Send the listing as a JSON object.")
     unknown = set(body) - ALL_FIELDS
@@ -156,9 +167,10 @@ def validate_listing(body: dict, *, partial: bool) -> dict:
 
     if wants("section"):
         section = body.get("section")
-        if section not in SECTIONS:
+        if section not in known_sections:
             raise ListingError(
-                "Invalid section", "Section must be one of: " + ", ".join(SECTIONS) + "."
+                "Invalid section",
+                "Section must be one of: " + ", ".join(known_sections) + ".",
             )
         fields["section"] = section
 
@@ -210,6 +222,74 @@ def validate_listing(body: dict, *, partial: bool) -> dict:
     if partial and not fields:
         raise ListingError("Nothing to change", "Send at least one field to update.")
     return fields
+
+
+def validate_section(body: dict, *, partial: bool) -> dict:
+    """Column values for a new section (partial=False) or a section PATCH.
+
+    The slug is set once, from the title or as sent, and never changes after:
+    listings point at a section by its slug. Raises ListingError.
+    """
+    if not isinstance(body, dict):
+        raise ListingError("Invalid body", "Send the section as a JSON object.")
+    unknown = set(body) - SECTION_FIELDS
+    if unknown:
+        raise ListingError("Unknown fields", "Unknown fields: " + ", ".join(sorted(unknown)))
+    if partial and "slug" in body:
+        raise ListingError(
+            "Slug is fixed", "A section's slug cannot change. Rename its title instead."
+        )
+
+    def wants(key: str) -> bool:
+        return not partial or key in body
+
+    fields: dict = {}
+    if wants("title"):
+        fields["title"] = _text(body, "title", "Title", 60, required=True)
+    if wants("blurb"):
+        fields["blurb"] = _text(body, "blurb", "Description", 200, required=False)
+    if wants("sort_order"):
+        raw = body.get("sort_order", 100)
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 0 <= raw <= 9999:
+            raise ListingError("Invalid order", "Order must be a whole number from 0 to 9999.")
+        fields["sort_order"] = raw
+
+    if not partial:
+        raw = body.get("slug")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            slug = slugify(fields["title"])[:_SECTION_SLUG_MAX].strip("-")
+            if not slug:
+                raise ListingError(
+                    "Invalid slug", "Add a slug: the title has no letters or digits."
+                )
+        elif (
+            isinstance(raw, str)
+            and _SLUG_RE.match(raw)
+            and len(raw) <= _SECTION_SLUG_MAX
+        ):
+            slug = raw
+        else:
+            raise ListingError(
+                "Invalid slug",
+                "Slug must be lowercase letters, digits and single dashes, at most 24.",
+            )
+        fields["slug"] = slug
+
+    if partial and not fields:
+        raise ListingError("Nothing to change", "Send at least one field to update.")
+    return fields
+
+
+def check_section_removable(listing_names: Iterable[str]) -> None:
+    """A section can only go once it is empty, so no listing loses its place."""
+    names = [n for n in listing_names]
+    if names:
+        shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        raise ListingError(
+            "Section not empty",
+            f"Move or delete its listings first: {shown}.",
+            status=409,
+        )
 
 
 def check_edit_allowed(body_keys: Iterable[str], *, is_admin: bool, is_maintainer: bool) -> None:

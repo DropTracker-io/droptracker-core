@@ -10,9 +10,11 @@ from web_api.community_listings import (
     ListingError,
     can_view_directory,
     check_edit_allowed,
+    check_section_removable,
     parse_json_list,
     slugify,
     validate_listing,
+    validate_section,
     visible_to,
 )
 
@@ -197,3 +199,76 @@ def test_sections_match_seed_migration():
         assert row["section"] in SECTIONS
         payload = {k: row[k] for k in ("name", "section", "summary", "links", "tags", "accent", "sort_order")}
         validate_listing(payload, partial=False)
+
+
+class TestLiveSections:
+    def test_listing_section_checked_against_the_live_list(self):
+        body = _full(section="guides")
+        with pytest.raises(ListingError):
+            validate_listing(body, partial=False)
+        assert validate_listing(body, partial=False, sections=["guides"])["section"] == "guides"
+
+    def test_removed_section_refused(self):
+        with pytest.raises(ListingError) as exc:
+            validate_listing({"section": "events"}, partial=True, sections=["progress"])
+        assert "progress" in exc.value.detail
+
+
+class TestSections:
+    def test_create_derives_slug_from_title(self):
+        fields = validate_section({"title": "  Guides & Calculators "}, partial=False)
+        assert fields == {"title": "Guides & Calculators", "blurb": None,
+                          "sort_order": 100, "slug": "guides-calculators"}
+
+    def test_derived_slug_fits_the_column(self):
+        fields = validate_section({"title": "A very long section title that goes on"}, partial=False)
+        assert len(fields["slug"]) <= 24 and not fields["slug"].endswith("-")
+
+    @pytest.mark.parametrize("slug", ["Has Caps", "two--dashes", "x" * 25, 5])
+    def test_bad_explicit_slugs(self, slug):
+        with pytest.raises(ListingError):
+            validate_section({"title": "Guides", "slug": slug}, partial=False)
+
+    def test_title_required_and_limited(self):
+        with pytest.raises(ListingError):
+            validate_section({"title": "  "}, partial=False)
+        with pytest.raises(ListingError):
+            validate_section({"title": "x" * 61}, partial=False)
+
+    def test_title_without_letters_needs_slug(self):
+        with pytest.raises(ListingError):
+            validate_section({"title": "!!!"}, partial=False)
+        assert validate_section({"title": "!!!", "slug": "bang"}, partial=False)["slug"] == "bang"
+
+    def test_patch_only_sent_fields_and_slug_is_fixed(self):
+        assert validate_section({"blurb": ""}, partial=True) == {"blurb": None}
+        with pytest.raises(ListingError):
+            validate_section({"slug": "new"}, partial=True)
+        with pytest.raises(ListingError):
+            validate_section({}, partial=True)
+
+    def test_unknown_field_and_bad_order(self):
+        with pytest.raises(ListingError):
+            validate_section({"title": "A", "colour": "red"}, partial=False)
+        with pytest.raises(ListingError):
+            validate_section({"sort_order": True}, partial=True)
+
+    def test_only_empty_sections_can_go(self):
+        check_section_removable([])
+        with pytest.raises(ListingError) as exc:
+            check_section_removable([f"Tool {i}" for i in range(7)])
+        assert exc.value.status == 409
+        assert "Tool 0" in exc.value.detail and "2 more" in exc.value.detail
+
+
+def test_section_seed_matches_original_sections():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "alembic/versions/web190a_community_listing_sections.py"
+    spec = importlib.util.spec_from_file_location("web190a", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert tuple(row["slug"] for row in mod.SEED) == SECTIONS
+    for row in mod.SEED:
+        validate_section(row, partial=False)
