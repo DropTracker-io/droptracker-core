@@ -763,7 +763,25 @@ TOKEN_DOCS: Dict[str, Dict[str, Any]] = {
         "help": "The loot, most valuable first, one item per line",
         "sample": "Abyssal whip (1.4M)\n2 x Saradomin brew(4) (18.2K)",
     },
-    "item_count": {"help": "How many items the kill dropped", "sample": "14"},
+    "item_count": {"help": "How many items the kill dropped (on a combined post: how many it holds)", "sample": "14"},
+    # Combined posts (services/combined_notifications.py); blank on one item.
+    "item_list": {
+        "help": "Combined posts only: every item in the post, one per line",
+        "sample": "[Twisted bow](https://oldschool.runescape.wiki/w/Twisted_bow) (`1.2B`)",
+        "optional": True,
+    },
+    "combined_value": {"help": "Combined posts only: the value of the items in the post", "sample": "1.22B", "optional": True},
+    "loot_value": {
+        "help": "Combined posts only: the whole kill's loot, counting items below your minimum",
+        "sample": "1.23B",
+        "optional": True,
+    },
+    "task_list": {
+        "help": "Combined posts only: every task in the post, one per line",
+        "sample": "[Perfect Zulrah](https://oldschool.runescape.wiki/w/Perfect_Zulrah) (Elite, `4` pts)",
+        "optional": True,
+    },
+    "task_count": {"help": "Combined posts only: how many tasks the post holds", "sample": "1", "optional": True},
     "top_item_name": {"help": "The most valuable item taken", "sample": "Abyssal whip"},
     "item_icon": {
         "help": "Link to the most valuable item's icon, for a thumbnail",
@@ -810,7 +828,8 @@ TYPE_META: Dict[str, Dict[str, Any]] = {
         "tokens": ("drop_message", "item_name", "item_link", "item_emoji", "item_id", "item_value", "quantity", "item_rarity",
                    "total_value", "npc_name", "npc_link", "npc_id", "kill_count", "month_name", "player_total_month",
                    "group_total_month", "group_total", "global_rank", "group_rank",
-                   "group_to_group_rank", "user_count") + _POINTS_TOKENS + _MEDIA_TOKENS,
+                   "group_to_group_rank", "user_count", "item_list", "item_count", "combined_value",
+                   "loot_value") + _POINTS_TOKENS + _MEDIA_TOKENS,
     },
     "clog": {
         "label": "Collection log",
@@ -818,7 +837,7 @@ TYPE_META: Dict[str, Dict[str, Any]] = {
         "description": "Posted when a member fills a collection log slot.",
         "tokens": ("clog_message", "item_name", "item_link", "item_emoji", "item_id", "item_rarity", "collection_name", "completed_collection",
                    "npc_name", "npc_link", "kc_received", "slots_unlocked", "slots_total",
-                   "player_loot_month", "total_tracked") + _POINTS_TOKENS + _MEDIA_TOKENS,
+                   "player_loot_month", "total_tracked", "item_list", "item_count") + _POINTS_TOKENS + _MEDIA_TOKENS,
     },
     "pb": {
         "label": "Personal best",
@@ -834,7 +853,7 @@ TYPE_META: Dict[str, Dict[str, Any]] = {
         "description": "Posted when a member completes a combat achievement task.",
         "tokens": ("task_name", "task_tier", "completed_tier", "points_awarded", "total_points", "current_tier",
                    "next_tier", "next_tier_points", "points_left",
-                   "progress") + _POINTS_TOKENS + _MEDIA_TOKENS,
+                   "progress", "task_list", "task_count") + _POINTS_TOKENS + _MEDIA_TOKENS,
     },
     "pet": {
         "label": "Pet",

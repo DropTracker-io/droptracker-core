@@ -246,8 +246,12 @@ class TestAdvertisedTokensAreActuallySubstituted:
         from services.component_layout import NOTIFICATION_TYPES, tokens_for
         from utils.game_emojis import DERIVED_TOKENS
 
-        source = (Path(__file__).resolve().parents[2]
-                  / "services" / "notification_service.py").read_text(encoding="utf-8")
+        services_dir = Path(__file__).resolve().parents[2] / "services"
+        # Combined posts fill their tokens in combined_notifications.combined_values.
+        source = "".join(
+            (services_dir / name).read_text(encoding="utf-8")
+            for name in ("notification_service.py", "combined_notifications.py")
+        )
         missing = {}
         for notification_type in NOTIFICATION_TYPES:
             absent = [d["token"] for d in tokens_for(notification_type)

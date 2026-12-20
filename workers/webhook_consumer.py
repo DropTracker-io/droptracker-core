@@ -503,6 +503,18 @@ async def _process_submission(entry_bytes: bytes) -> None:
             except Exception:
                 pass
         db_session.close()
+        # Every drop of the payload is in: a group posting drops combined
+        # can send the kill's one message now (services/combined_notifications).
+        bundle_ids = {d.get("_bundle_id") for d in processed_items if isinstance(d, dict)}
+        bundle_ids.discard(None)
+        if bundle_ids:
+            try:
+                from services.combined_notifications import mark_bundle_done
+
+                for bundle_id in bundle_ids:
+                    mark_bundle_done(bundle_id)
+            except Exception as exc:
+                log.warning("Couldn't mark drop bundle done: %s", exc)
         # NOTE: the serial consumer called api.core.reset_db_connections()
         # (scoped-session .remove()) here. With concurrent workers that would
         # tear down the shared scoped session under any sibling that touched

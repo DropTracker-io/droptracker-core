@@ -2152,5 +2152,17 @@
   "🔕 You've unfollowed updates. {channels} is hidden again, and it stays off until you press the button again.": "🔕 Je volgt de updates niet meer. {channels} is weer verborgen en blijft dat tot je opnieuw op de knop drukt.",
   "🕳️ **__Deepest Delves__**": "🕳️ **__Diepste delves__**",
   "🧪 **Test notification** requested by {player} with `::dttest` — nothing was recorded.": "🧪 **Testmelding** aangevraagd door {player} met `::dttest`. Er is niets opgeslagen.",
-  "You left **{group}** on the website, so `{player}` stays out of it. To rejoin, open your account settings on droptracker.io: https://www.droptracker.io/settings": "Je hebt **{group}** op de website verlaten, dus `{player}` blijft daar buiten. Wil je er weer bij? Open je accountinstellingen op droptracker.io: https://www.droptracker.io/settings"
+  "You left **{group}** on the website, so `{player}` stays out of it. To rejoin, open your account settings on droptracker.io: https://www.droptracker.io/settings": "Je hebt **{group}** op de website verlaten, dus `{player}` blijft daar buiten. Wil je er weer bij? Open je accountinstellingen op droptracker.io: https://www.droptracker.io/settings",
+  "Loot ({count})": "Loot ({count})",
+  "New collection log slots ({count})": "Nieuwe collection log-slots ({count})",
+  "Combat achievements ({count})": "Combat achievements ({count})",
+  "{player_mention} received {item_count} drops ({combined_value}) from **{npc_name}**:\n{item_list}": "{player_mention} kreeg {item_count} drops ({combined_value}) van **{npc_name}**:\n{item_list}",
+  "{player_mention} received {item_count} drops ({combined_value}):\n{item_list}": "{player_mention} kreeg {item_count} drops ({combined_value}):\n{item_list}",
+  "{player_mention} added {item_count} items to their collection log:\n{item_list}": "{player_mention} voegde {item_count} items toe aan de collection log:\n{item_list}",
+  "{player_mention} completed {task_count} combat achievements:\n{task_list}": "{player_mention} voltooide {task_count} combat achievements:\n{task_list}",
+  "Drop {id}": "Drop {id}",
+  "Pick the drop to change": "Kies de drop die je wilt aanpassen",
+  "This post holds {count} drops. Which one do you want to change?": "Dit bericht bevat {count} drops. Welke wil je aanpassen?",
+  "Deleted by an administrator": "Verwijderd door een beheerder",
+  "Hidden by an administrator": "Verborgen door een beheerder"
 }

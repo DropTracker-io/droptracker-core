@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -201,6 +202,10 @@ _DISCORD_EPOCH_MS = 1420070400000
 # Per-notification hardcore channel override (see _hardcore_channel_override).
 # A ContextVar so concurrent sends can never see each other's.
 _HARDCORE_CHANNEL: contextvars.ContextVar = contextvars.ContextVar("hardcore_channel", default=None)
+
+# The batch a combined post stands for (services/combined_notifications.py),
+# set while its lead row is being sent. None for every ordinary send.
+_COMBINED: contextvars.ContextVar = contextvars.ContextVar("combined_notification", default=None)
 
 class NotificationService:
     def __init__(self, bot: interactions.Client, db_ops: DatabaseOperations):
@@ -1324,6 +1329,81 @@ class NotificationService:
             pass
         return getattr(exc, "status", None) == 400
 
+    @staticmethod
+    def _combined_for(notification_type):
+        """The batch this send posts combined, or None for an ordinary send."""
+        combined = _COMBINED.get()
+        if combined is None or combined.notification_type != notification_type:
+            return None
+        return combined
+
+    @staticmethod
+    def _drops_in_post(data):
+        """Every drop's row data this message announces: the batch's, or this one."""
+        combined = _COMBINED.get()
+        if combined is not None and combined.notification_type == "drop" and combined.datas:
+            return combined.datas
+        return [data]
+
+    @staticmethod
+    def _combined_list_needed(combined, embed_template) -> bool:
+        """A design that does not place the batch's list itself gets it as a field."""
+        if combined is None:
+            return False
+        from services.combined_notifications import LIST_TOKEN, template_mentions
+
+        return not template_mentions(embed_template, LIST_TOKEN[combined.notification_type])
+
+    @staticmethod
+    def _template_thumbnail(embed_template):
+        thumbnail = getattr(embed_template, "thumbnail", None)
+        return str(getattr(thumbnail, "url", None) or "")
+
+    @staticmethod
+    def _add_combined_list(embed, combined, needed, loc) -> None:
+        """Put the batch's list first among the fields."""
+        if not needed or combined is None or embed is None:
+            return
+        from services.combined_notifications import LIST_FIELD_NAME
+
+        name = tr(LIST_FIELD_NAME[combined.notification_type], loc, count=combined.count)
+        embed.add_field(name=name, value=combined.list_text() or "\u200b", inline=False)
+        fields = list(embed.fields or [])
+        if len(fields) > 1:
+            embed.fields = [fields[-1]] + fields[:-1]
+
+    async def _combined_grid(self, combined, embed, thumbnail_before):
+        """The rendered item image for a combined drop post, as an upload.
+
+        Only for the "items" image mode, only when the design's thumbnail is
+        empty or the item's icon (a group's own picture stays), and never for a
+        plain-text send, which has no embed to hold it. None otherwise, or when
+        no icon could be drawn: the post goes out without it."""
+        if combined is None or combined.notification_type != "drop" or embed is None:
+            return None
+        if combined.image_mode != "items" or len(combined.item_ids) < 2:
+            return None
+        if thumbnail_before and "{item_id}" not in thumbnail_before:
+            return None
+        scope = _send_scope.get()
+        if scope is not None and scope.style()[0]:
+            return None
+        try:
+            import io
+            from services.combined_notifications import GRID_FILENAME, GRID_MAX_ITEMS, render_item_grid
+            from utils.item_images import ensure_item_images
+
+            ids = [i for i in combined.item_ids if i][:GRID_MAX_ITEMS]
+            await ensure_item_images(ids)
+            png = await asyncio.to_thread(render_item_grid, combined.item_ids, combined.quantities)
+            if not png:
+                return None
+            embed.set_thumbnail(url=f"attachment://{GRID_FILENAME}")
+            return interactions.File(io.BytesIO(png), file_name=GRID_FILENAME)
+        except Exception as exc:
+            print(f"Combined item image failed: {exc}")
+            return None
+
     def _record_drop_notification(self, db_session, data, message, player_id, group_id):
         if data.get("test"):
             return  # a ::dttest sample: nothing to mark as announced
@@ -2047,6 +2127,12 @@ class NotificationService:
         from api.core import get_db_session
         try:
             with get_db_session() as db_session:
+                # A group posting this type combined: wait for the rest of the
+                # batch, or take it along (services/combined_notifications).
+                sibling_ids = self._combine_siblings(db_session, notification_id)
+                if sibling_ids == "wait":
+                    return 0
+
                 locked_notification = db_session.query(NotificationQueue).filter(
                     NotificationQueue.id == notification_id,
                     NotificationQueue.status.in_(["pending", "video_processing"])
@@ -2056,10 +2142,33 @@ class NotificationService:
                 if not locked_notification:
                     return 0
 
+                followers = []
+                if sibling_ids:
+                    followers = (
+                        db_session.query(NotificationQueue)
+                        .filter(NotificationQueue.id.in_(sibling_ids),
+                                NotificationQueue.status == "pending")
+                        .order_by(NotificationQueue.id.asc())
+                        .with_for_update(skip_locked=True)
+                        .all()
+                    )
+
                 # Mark as processing immediately after acquiring the lock.
                 locked_notification.status = 'processing'
+                for follower in followers:
+                    follower.status = 'processing'
                 db_session.commit()
 
+                combined = self._build_combined(db_session, locked_notification, followers)
+                if combined is None:
+                    # Could not read the batch: every row goes out on its own.
+                    for follower in followers:
+                        follower.status = 'pending'
+                    if followers:
+                        db_session.commit()
+                    followers = []
+
+                combined_token = _COMBINED.set(combined)
                 try:
                     scope_token = _send_scope.set(_SendScope(
                         notification_id,
@@ -2073,6 +2182,7 @@ class NotificationService:
                         )
                     finally:
                         _send_scope.reset(scope_token)
+                    self._settle_followers(db_session, locked_notification, followers)
                     return 1
                 except Exception as e:
                     # Transient Discord/network faults go back to pending for
@@ -2080,17 +2190,128 @@ class NotificationService:
                     if self._should_retry_send(notification_id, e):
                         locked_notification.status = 'pending'
                         locked_notification.error_message = f"transient, retrying: {e}"
+                        for follower in followers:
+                            follower.status = 'pending'
                         db_session.commit()
                         app_logger.log(log_type="warning", data=f"Transient error on notification {notification_id}, requeued: {e}", app_name="notification_service", description="process_pending_notifications")
                         return 0
                     locked_notification.status = 'failed'
                     locked_notification.error_message = str(e)
+                    self._settle_followers(db_session, locked_notification, followers)
                     db_session.commit()
                     app_logger.log(log_type="error", data=f"Error processing notification {notification_id}: {e}", app_name="notification_service", description="process_pending_notifications")
                     return 0
+                finally:
+                    _COMBINED.reset(combined_token)
         except Exception as e:
             app_logger.log(log_type="error", data=f"Error claiming notification {notification_id}: {e}", app_name="notification_service", description="process_pending_notifications")
             return 0
+
+    def _combine_siblings(self, db_session, notification_id):
+        """The other pending rows to post together with this one.
+
+        ``None``: send it alone (the usual answer). ``"wait"``: the group
+        posts this type combined and more of the batch may still arrive, so
+        leave the row pending for a later pass. Otherwise a list of sibling
+        ids. Any fault answers None: the notification goes out on its own.
+        """
+        cn = importlib.import_module("services.combined_notifications")
+
+        try:
+            row = (
+                db_session.query(NotificationQueue)
+                .filter(NotificationQueue.id == notification_id,
+                        NotificationQueue.status == "pending")
+                .first()
+            )
+            if row is None or row.notification_type not in cn.COMBINABLE_TYPES or not row.group_id:
+                return None
+            data = json.loads(row.data or "{}")
+            if not cn.row_can_combine(row.notification_type, data):
+                return None
+            if not cn.combine_enabled(db_session, row.group_id, row.notification_type):
+                return None
+            window = timedelta(seconds=cn.SIBLING_WINDOW_SECONDS)
+            candidates = (
+                db_session.query(NotificationQueue.id, NotificationQueue.data,
+                                 NotificationQueue.created_at)
+                .filter(
+                    NotificationQueue.group_id == row.group_id,
+                    NotificationQueue.player_id == row.player_id,
+                    NotificationQueue.notification_type == row.notification_type,
+                    NotificationQueue.status == "pending",
+                    NotificationQueue.created_at >= row.created_at - window,
+                    NotificationQueue.created_at <= row.created_at + window,
+                )
+                .order_by(NotificationQueue.id.asc())
+                .limit(50)
+                .all()
+            )
+            batch = []
+            for cand_id, cand_data, created_at in candidates:
+                if cand_id == row.id:
+                    batch.append((cand_id, created_at))
+                    continue
+                try:
+                    other = json.loads(cand_data or "{}")
+                except (TypeError, ValueError):
+                    continue
+                if cn.row_can_combine(row.notification_type, other) and cn.same_batch(
+                    row.notification_type, data, other
+                ):
+                    batch.append((cand_id, created_at))
+            if not any(cid == row.id for cid, _ in batch):
+                batch.append((row.id, row.created_at))
+            done = False
+            if row.notification_type == "drop":
+                done = cn.bundle_state(data.get("bundle_id"))[0]
+            decision = cn.hold_decision(
+                row.notification_type, datetime.now(), [c for _, c in batch], bundle_done=done
+            )
+            if decision == "wait":
+                return "wait"
+            others = [cid for cid, _ in batch if cid != row.id]
+            return others or None
+        except Exception as exc:
+            app_logger.log(log_type="error", data=f"Combine check failed for notification {notification_id}: {exc}", app_name="notification_service", description="combine")
+            return None
+
+    def _build_combined(self, db_session, lead, followers):
+        """The :class:`Combined` for a claimed batch, None for a lone row.
+
+        None also when a row's data cannot be read; the caller then sends
+        every row on its own."""
+        if not followers:
+            return None
+        cn = importlib.import_module("services.combined_notifications")
+
+        try:
+            rows = sorted([lead, *followers], key=lambda r: r.id)
+            datas = [json.loads(r.data or "{}") for r in rows]
+            loot_value = None
+            if lead.notification_type == "drop":
+                loot_value = cn.bundle_state(datas[0].get("bundle_id"))[1]
+            combined = cn.combine(lead.notification_type, datas, loot_value=loot_value)
+            combined.image_mode = cn.image_mode(db_session, lead.group_id)
+            return combined
+        except Exception as exc:
+            app_logger.log(log_type="error", data=f"Combining notification {lead.id} failed, sending rows alone: {exc}", app_name="notification_service", description="combine")
+            return None
+
+    @staticmethod
+    def _settle_followers(db_session, lead, followers) -> None:
+        """Rows posted inside the lead's message take the lead's outcome."""
+        if not followers:
+            return
+        for follower in followers:
+            follower.status = lead.status if lead.status in ("sent", "failed", "skipped") else "sent"
+            follower.error_message = (
+                f"combined into notification {lead.id}"
+                if follower.status == "sent"
+                else (lead.error_message or f"combined into notification {lead.id}")
+            )
+            follower.processed_at = datetime.now()
+        db_session.commit()
 
     @staticmethod
     def _notification_skip_reason(db_session, notification: NotificationQueue, data: dict) -> str | None:
@@ -2134,6 +2355,10 @@ class NotificationService:
             app_logger.log(log_type="info", data=f"Processing notification {notification.id} of type '{notification.notification_type}'", app_name="notification_service", description="process_notification")
             
             data = json.loads(notification.data)
+            combined = _COMBINED.get()
+            if combined is not None:
+                # One post for the batch, built around its lead row's data.
+                data = dict(combined.data)
             notification_type = notification.notification_type
             # Hardcore Worlds posts of a group with separate settings go to its
             # hardcore channel when it set one; _fetch_sendable_channel reads this.
@@ -4856,6 +5081,11 @@ class NotificationService:
             }
             values.update(self._group_points_placeholder_map(data))
             values.update(self._plugin_version_placeholder_map(data))
+            combined = self._combined_for("drop")
+            if combined is not None:
+                from services.combined_notifications import combined_values
+                values.update(combined_values(combined))
+                total_value = combined.combined_value
             self._apply_account_icon(db_session, notification, data, values)
 
             # The member's own drop message, else one of the group's, as
@@ -4885,13 +5115,17 @@ class NotificationService:
                         pass
                 # The NotifiedSubmission row is what stops this drop being
                 # announced a second time, so this path must write it too.
-                self._record_drop_notification(
-                    db_session, data, component_message, player_id, group_id
-                )
+                for drop_data in self._drops_in_post(data):
+                    self._record_drop_notification(
+                        db_session, drop_data, component_message, player_id, group_id
+                    )
                 await self._finish_component_send(db_session, notification, data)
                 return
 
+            combined_list_needed = self._combined_list_needed(combined, embed_template)
+            thumbnail_before = self._template_thumbnail(embed_template)
             embed = replace_placeholders(embed_template, values)
+            self._add_combined_list(embed, combined, combined_list_needed, loc)
             embed = self._finalize_group_points_embed(embed)
             if group_id == 2:
                 embed = await self.remove_group_field(embed)
@@ -4917,12 +5151,16 @@ class NotificationService:
             video_attachment, video_local_path = (None, None)
             if video_url:
                 video_attachment, video_local_path = await self._download_video_attachment(video_url, notification.id)
+            # A combined post: the kill's items drawn where the item art goes.
+            grid_file = await self._combined_grid(combined, embed, thumbnail_before)
 
             try:
                 if video_attachment:
                     message = await self._send(channel, content, embed=embed, files=video_attachment)
-                elif attachment:
-                    message = await self._send(channel, content, embed=embed, files=attachment)
+                elif attachment or grid_file:
+                    files = [f for f in (attachment, grid_file) if f is not None]
+                    message = await self._send(channel, content, embed=embed,
+                                               files=files[0] if len(files) == 1 else files)
                 else:
                     message = await self._send(channel, content, embed=embed)
             finally:
@@ -4942,7 +5180,8 @@ class NotificationService:
             notification.status = 'sent'
             notification.processed_at = datetime.now()
 
-            self._record_drop_notification(db_session, data, message, player_id, group_id)
+            for drop_data in self._drops_in_post(data):
+                self._record_drop_notification(db_session, drop_data, message, player_id, group_id)
 
             db_session.commit()
 
@@ -5787,6 +6026,10 @@ class NotificationService:
             }
             value_dict.update(self._group_points_placeholder_map(data))
             value_dict.update(self._plugin_version_placeholder_map(data))
+            combined = self._combined_for("ca")
+            if combined is not None:
+                from services.combined_notifications import combined_values
+                value_dict.update(combined_values(combined))
             self._apply_account_icon(db_session, notification, data, value_dict)
             video_url = self._maybe_get_video_url(db_session, data)
             value_dict["{video_url}"] = video_url or ""
@@ -5800,7 +6043,9 @@ class NotificationService:
                 await self._finish_component_send(db_session, notification, data)
                 return
 
+            combined_list_needed = self._combined_list_needed(combined, embed_template)
             embed = replace_placeholders(embed_template, value_dict)
+            self._add_combined_list(embed, combined, combined_list_needed, loc)
             embed = self._finalize_group_points_embed(embed)
 
             # Send message
@@ -5940,6 +6185,10 @@ class NotificationService:
             }
             replacements.update(self._group_points_placeholder_map(data))
             replacements.update(self._plugin_version_placeholder_map(data))
+            combined = self._combined_for("clog")
+            if combined is not None:
+                from services.combined_notifications import combined_values
+                replacements.update(combined_values(combined))
             self._apply_account_icon(db_session, notification, data, replacements)
             video_url = self._maybe_get_video_url(db_session, data)
             replacements["{video_url}"] = video_url or ""
@@ -5966,7 +6215,9 @@ class NotificationService:
                 await self._finish_component_send(db_session, notification, data)
                 return
 
+            combined_list_needed = self._combined_list_needed(combined, embed_template)
             embed = replace_placeholders(embed_template, replacements)
+            self._add_combined_list(embed, combined, combined_list_needed, loc)
             embed = self._finalize_group_points_embed(embed)
             clog_line_in_embed = self._place_custom_line(
                 embed, embed_template, "{clog_message}", clog_line, clog_line_as_embed

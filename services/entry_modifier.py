@@ -35,6 +35,8 @@ from interactions import (
     Modal,
     Permissions,
     ShortText,
+    StringSelectMenu,
+    StringSelectOption,
     message_context_menu,
     slash_default_member_permission,
 )
@@ -409,6 +411,38 @@ def _extract_history(embed) -> str | None:
     return None
 
 
+def _shares_message(notified, db) -> bool:
+    """Whether this drop's Discord message also announces other drops.
+
+    A group posting drops combined (services/combined_notifications.py) puts a
+    whole kill in one message, one NotifiedSubmission row per drop. Such a
+    message is never rebuilt as one drop's embed, hidden or deleted for one
+    drop: the change is written to its History field instead.
+    """
+    if notified is None or not notified.message_id:
+        return False
+    try:
+        return (
+            db.query(sa_func.count(NotifiedSubmission.id))
+            .filter(
+                NotifiedSubmission.message_id == notified.message_id,
+                NotifiedSubmission.group_id == notified.group_id,
+                NotifiedSubmission.id != notified.id,
+            )
+            .scalar()
+            or 0
+        ) > 0
+    except Exception as e:
+        print(f"[EntryModifier] Could not count drops on message {notified.message_id}: {e}")
+        return False
+
+
+def _item_history_line(item, line: str) -> str:
+    """A History line naming which drop of a combined post it is about."""
+    name = getattr(item, "item_name", None)
+    return f"{name}: {line}" if name else line
+
+
 async def _rebuild_and_edit_message(bot, drop, player, item, npc, notified, db,
                                      history_line: str | None = None):
     """
@@ -416,6 +450,14 @@ async def _rebuild_and_edit_message(bot, drop, player, item, npc, notified, db,
     field, optionally append a new history line, and edit the Discord message.
     """
     group_id = notified.group_id
+    if _shares_message(notified, db):
+        # A combined post: one drop's embed would erase the others.
+        if history_line:
+            await _update_history_field(
+                bot, notified.channel_id, notified.message_id,
+                _item_history_line(item, history_line), group_locale(db, group_id),
+            )
+        return
 
     # Grab existing History field from the live message before we replace it
     old_embed = await _fetch_message_embed(bot, notified.channel_id, notified.message_id)
@@ -973,14 +1015,21 @@ class EntryModifier(Extension):
                 return
 
             # Use the group_id associated with this guild to search for the notification.
-            notified = (
+            on_message = (
                 db.query(NotifiedSubmission)
                 .filter(
                     NotifiedSubmission.message_id == str(message.id),
                     NotifiedSubmission.group_id == guild_row.group_id,
                 )
-                .first()
+                .order_by(NotifiedSubmission.id.asc())
+                .all()
             )
+            notified = on_message[0] if on_message else None
+
+            if notified and len(on_message) > 1 and all(n.drop_id for n in on_message):
+                # A combined post: ask which of its drops to change.
+                await self._send_drop_picker(ctx, on_message, db, loc)
+                return
 
             if not notified:
                 await ctx.send(tr("This message is not a tracked drop notification.", loc), ephemeral=True)
@@ -1013,7 +1062,9 @@ class EntryModifier(Extension):
         ctx = event.ctx
         cid = ctx.custom_id
 
-        if cid.startswith("entry_delete_confirm_"):
+        if cid == "entry_pick":
+            await self._handle_pick(ctx)
+        elif cid.startswith("entry_delete_confirm_"):
             await self._handle_delete_confirm(ctx)
         elif cid.startswith("entry_delete_"):
             await self._handle_delete_prompt(ctx)
@@ -1025,6 +1076,75 @@ class EntryModifier(Extension):
             await self._handle_modify_splits_modal(ctx)
         elif cid.startswith("entry_cancel_"):
             await ctx.edit_origin(content=tr("Action cancelled.", ctx_locale(ctx)), embeds=[], components=[])
+
+    # ------------------------------------------------------------------
+    # Combined posts: pick one drop
+    # ------------------------------------------------------------------
+
+    async def _send_drop_picker(self, ctx, rows, db, loc: str):
+        """A private menu listing the drops a combined post holds."""
+        drops = {
+            d.drop_id: d
+            for d in db.query(Drop).filter(Drop.drop_id.in_([r.drop_id for r in rows])).all()
+        }
+        items = {
+            i.item_id: i
+            for i in db.query(ItemList).filter(
+                ItemList.item_id.in_([d.item_id for d in drops.values()])
+            ).all()
+        }
+        options = []
+        for row in rows[:25]:
+            drop = drops.get(row.drop_id)
+            if drop is None:
+                continue
+            item = items.get(drop.item_id)
+            name = getattr(item, "item_name", None) or tr("Drop {id}", loc, id=drop.drop_id)
+            quantity = int(drop.quantity or 1)
+            label = f"{quantity:,} x {name}" if quantity > 1 else name
+            value = int(drop.value or 0) * quantity
+            options.append(StringSelectOption(
+                label=label[:100],
+                value=str(row.id),
+                description=_format_gp(value)[:100] + " GP",
+            ))
+        if not options:
+            await ctx.send(tr("This message is not a tracked drop notification.", loc), ephemeral=True)
+            return
+        menu = StringSelectMenu(
+            *options,
+            placeholder=tr("Pick the drop to change", loc),
+            custom_id="entry_pick",
+        )
+        await ctx.send(
+            content=tr("This post holds {count} drops. Which one do you want to change?", loc,
+                       count=len(options)),
+            components=[ActionRow(menu)],
+            ephemeral=True,
+        )
+
+    async def _handle_pick(self, ctx: ComponentContext):
+        loc = ctx_locale(ctx)
+        try:
+            notified_id = int((ctx.values or [None])[0])
+        except (TypeError, ValueError):
+            await ctx.edit_origin(content=tr("Submission not found.", loc), embeds=[], components=[])
+            return
+        db = _get_session()
+        try:
+            notified = db.query(NotifiedSubmission).filter(NotifiedSubmission.id == notified_id).first()
+            guild_row = db.query(Guild).filter(Guild.guild_id == str(ctx.guild_id)).first()
+            if not notified or not guild_row or (
+                guild_row.group_id != 2 and guild_row.group_id != notified.group_id
+            ):
+                await ctx.edit_origin(
+                    content=tr("You do not have permission to modify entries for this group.", loc),
+                    embeds=[], components=[],
+                )
+                return
+            await _send_overview(ctx, notified_id, db, edit=True, loc=loc)
+        finally:
+            db.close()
 
     # ------------------------------------------------------------------
     # Delete
@@ -1066,6 +1186,8 @@ class EntryModifier(Extension):
             orig_channel_id = notified.channel_id
             orig_message_id = notified.message_id
             group_id = notified.group_id
+            shared_message = _shares_message(notified, db)
+            item_name = getattr(data["item"], "item_name", None)
             drop_id = drop.drop_id
             drop_date = drop.date_added
             note = _deleted_note(
@@ -1108,8 +1230,17 @@ class EntryModifier(Extension):
             for split_player_id in affected_split_players:
                 _redis_force_update(split_player_id, db)
 
-            # 6. Delete the original Discord message
-            await _try_delete_discord_message(self.bot, orig_channel_id, orig_message_id)
+            # 6. Delete the original Discord message -- unless it is a
+            #    combined post still announcing other drops: note it there.
+            if shared_message:
+                gloc = group_locale(db, group_id)
+                line = tr("Deleted by an administrator", gloc)
+                await _update_history_field(
+                    self.bot, orig_channel_id, orig_message_id,
+                    f"{item_name}: {line}" if item_name else line, gloc,
+                )
+            else:
+                await _try_delete_discord_message(self.bot, orig_channel_id, orig_message_id)
 
             await ctx.edit_origin(
                 content=tr("Drop has been permanently deleted. Points reversed, leaderboards updated.", loc),
@@ -1118,7 +1249,8 @@ class EntryModifier(Extension):
             )
             await _announce_change(
                 self.bot, ctx, db, group_id=group_id, channel_id=orig_channel_id,
-                reply_to_message_id=None, drop_id=drop_id, build_note=lambda: note,
+                reply_to_message_id=orig_message_id if shared_message else None,
+                drop_id=drop_id, build_note=lambda: note,
             )
         except Exception as e:
             db.rollback()
@@ -1149,10 +1281,12 @@ class EntryModifier(Extension):
             # The notification and the change note are public: group's language.
             gloc = group_locale(db, notified.group_id)
 
+            shared_message = _shares_message(notified, db)
             if not drop.hidden:
                 # --- HIDE ---
                 # Cache the current embed so we can restore it on unhide
-                original_embed = await _fetch_message_embed(
+                # (a combined post is never replaced, so nothing to cache).
+                original_embed = None if shared_message else await _fetch_message_embed(
                     self.bot, notified.channel_id, notified.message_id,
                 )
                 if original_embed:
@@ -1174,12 +1308,18 @@ class EntryModifier(Extension):
 
                 _redis_force_update(player_id, db)
 
-                hidden_embed = Embed(
-                    title=tr("[HIDDEN] Submission", gloc),
-                    description=tr("This submission has been hidden by an administrator.", gloc),
-                    color=0x95A5A6,
-                )
-                await _try_replace_embed(self.bot, notified.channel_id, notified.message_id, hidden_embed)
+                if shared_message:
+                    await _update_history_field(
+                        self.bot, notified.channel_id, notified.message_id,
+                        _item_history_line(data["item"], tr("Hidden by an administrator", gloc)), gloc,
+                    )
+                else:
+                    hidden_embed = Embed(
+                        title=tr("[HIDDEN] Submission", gloc),
+                        description=tr("This submission has been hidden by an administrator.", gloc),
+                        color=0x95A5A6,
+                    )
+                    await _try_replace_embed(self.bot, notified.channel_id, notified.message_id, hidden_embed)
             else:
                 # --- UNHIDE ---
                 # Recover the old History field from the cached embed
@@ -1220,11 +1360,18 @@ class EntryModifier(Extension):
 
                 _redis_force_update(player_id, db)
 
-                # Rebuild the embed from template with updated data
-                rebuilt = await _rebuild_notification_embed(
+                # Rebuild the embed from template with updated data (never
+                # for a combined post, which still holds the other drops).
+                rebuilt = None if shared_message else await _rebuild_notification_embed(
                     drop, player, data["item"], data["npc"], notified.group_id, db,
                 )
-                if rebuilt:
+                if shared_message:
+                    await _update_history_field(
+                        self.bot, notified.channel_id, notified.message_id,
+                        _item_history_line(data["item"], tr("Submission restored by an administrator", gloc)),
+                        gloc,
+                    )
+                elif rebuilt:
                     history_line = tr("Submission restored by an administrator", gloc)
                     lines = old_history or ""
                     new_line = f"-# {history_line}"

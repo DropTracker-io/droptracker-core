@@ -383,10 +383,14 @@ PLAIN_TEXT_OPTION_FOR_TYPE: Dict[str, str] = {
 # value), ending in the embed-mode line, which always renders.
 PLAIN_CONTENT: Dict[str, Tuple[str, ...]] = {
     "drop": (
+        # A combined post (services/combined_notifications): the whole list.
+        msg("{player_mention} received {item_count} drops ({combined_value}) from **{npc_name}**:\n{item_list}"),
+        msg("{player_mention} received {item_count} drops ({combined_value}):\n{item_list}"),
         msg("{player_mention} received {item_emoji} **{item_name}** ({item_value}) from **{npc_name}**"),
         msg("{player_mention} received {item_emoji} **{item_name}** ({item_value})"),
     ),
     "clog": (
+        msg("{player_mention} added {item_count} items to their collection log:\n{item_list}"),
         msg("{player_mention} completed the **{completed_collection}** collection log with **{item_name}**"),
         msg("{player_mention} added **{item_name}** to their collection log ({slots_unlocked}/{slots_total})"),
         msg("{player_mention} added **{item_name}** to their collection log"),
@@ -396,6 +400,7 @@ PLAIN_CONTENT: Dict[str, Tuple[str, ...]] = {
         msg("{player_mention} set a new personal best at **{npc_name}**: **{personal_best}**"),
     ),
     "ca": (
+        msg("{player_mention} completed {task_count} combat achievements:\n{task_list}"),
         msg("{player_mention} reached the **{completed_tier}** combat achievement tier with **{task_name}**"),
         msg("{player_mention} completed the {task_tier} combat achievement **{task_name}**"),
         msg("{player_mention} completed the combat achievement **{task_name}**"),

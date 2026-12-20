@@ -698,6 +698,15 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
             debug_print("Failed to create drop")
             return SubmissionResponse(success=False, message=f"Failed to create drop")
         log_checkpoint("create_drop_object")
+        bundle_id = drop_data.get("_bundle_id")
+        if bundle_id:
+            # The kill's whole-loot tally, for {loot_value} on a combined post
+            # (services/combined_notifications.py). Below-minimum items count.
+            try:
+                from services.combined_notifications import record_bundle_item
+                record_bundle_item(bundle_id, drop_value)
+            except Exception as e:
+                print(f"[CombinedPosts] Couldn't tally bundle {bundle_id}: {e}")
 
         # Per-group manual-submission policy (suggestion #45): a group may
         # withhold manual drops from ITS boards/notifications — permanently
@@ -1064,7 +1073,10 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
                     "notify_reason": notify_reason,
                     "world_type": world_type,
                     "plugin_version": plugin_version,
+                    "item_id": item_id,
                 }
+                if bundle_id:
+                    notification_data["bundle_id"] = bundle_id
                 if group_id > 2:
                     sent_group_notifications.append(group.group_name)
                     debug_print(f"Added {group.group_name} to notification list")

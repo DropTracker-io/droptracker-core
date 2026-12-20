@@ -279,6 +279,29 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
             {"value": "pvp", "label": "PvP"},
         ],
     },
+    # services/combined_notifications.py
+    {
+        "key": "combine_notification_types",
+        "label": "Combine these into one post",
+        "category": "style",
+        "type": "multiselect",
+        "help": "Post a batch as one message instead of one per item. Drops: every item from one kill that passes your minimum goes in one post. Collection logs and combat achievements: the ones a member gets together go in one post. A combined post waits a few seconds for the rest of the batch. Your design shows the most valuable item (or highest tier task), and the full list is added as a field unless you place it yourself with {item_list} or {task_list}.",
+        "default": "",
+        "options": [
+            {"value": "drop", "label": "Drops"},
+            {"value": "clog", "label": "Collection logs"},
+            {"value": "ca", "label": "Combat achievements"},
+        ],
+    },
+    {
+        "key": "combined_drop_image",
+        "label": "Picture on a combined drop post",
+        "category": "style",
+        "type": "select",
+        "help": "All the kill's items drawn together, or only the most valuable one. The picture goes where the item's icon goes, so a design with its own thumbnail keeps it.",
+        "default": "items",
+        "options": ["items", "top"],
+    },
 
     # --- Drop notifications ---
     # Defaults here must match the runtime fallbacks the processors use when a
