@@ -892,3 +892,56 @@ class TestCodeFormattedValuesInsideTemplateCode:
         out = replace_placeholders_in_text(
             "```{kill_count}``` `{item_name}`", {"{kill_count}": "1455", "{item_name}": "Chaos rune"})
         assert out == "```1455``` `Chaos rune`"
+
+
+class TestMultiLineValuesKeepTheTemplatesMarkdown:
+    """Combined posts: markdown around {item_list} must reach every item,
+    not just the first (Discord ends formatting at a line break)."""
+
+    VALUE = "<:item_bones:1> [Bones](https://w/Bones) (`46`)\n[Raw beef](https://w/Raw_beef) (`40`)"
+
+    def _r(self, template):
+        from utils.format import replace_placeholders_in_text
+
+        return replace_placeholders_in_text(template, {"{item_list}": self.VALUE})
+
+    def test_quote_starts_every_line(self):
+        assert self._r("> {item_list}").splitlines() == [
+            "> <:item_bones:1> [Bones](https://w/Bones) (`46`)",
+            "> [Raw beef](https://w/Raw_beef) (`40`)",
+        ]
+
+    def test_small_text_starts_every_line_and_later_lines_stay(self):
+        lines = self._r("-# {item_list}\nAfter").splitlines()
+        assert lines[0].startswith("-# ") and lines[1].startswith("-# ")
+        assert lines[2] == "After"
+
+    def test_bold_wraps_every_line(self):
+        assert self._r("**{item_list}**").splitlines() == [
+            "**<:item_bones:1> [Bones](https://w/Bones) (`46`)**",
+            "**[Raw beef](https://w/Raw_beef) (`40`)**",
+        ]
+
+    def test_marker_and_wrapper_together(self):
+        assert self._r("> **{item_list}** tail").splitlines() == [
+            "> **<:item_bones:1> [Bones](https://w/Bones) (`46`)**",
+            "> **[Raw beef](https://w/Raw_beef) (`40`)** tail",
+        ]
+
+    def test_inline_code_wraps_each_line_as_plain_text(self):
+        assert self._r("`{item_list}`").splitlines() == ["`Bones (46)`", "`Raw beef (40)`"]
+
+    def test_fenced_block_gets_plain_lines_and_its_own_fence_lines(self):
+        assert self._r("```{item_list}```") == "```\nBones (46)\nRaw beef (40)\n```"
+        assert self._r("```\n{item_list}\n```") == "```\nBones (46)\nRaw beef (40)\n```"
+
+    def test_bare_list_is_unchanged(self):
+        assert self._r("Loot:\n{item_list}") == "Loot:\n" + self.VALUE
+
+    def test_single_line_values_keep_the_old_rules(self):
+        from utils.format import replace_placeholders_in_text
+
+        assert replace_placeholders_in_text(
+            "G/E Value: `{item_value}`", {"{item_value}": "`1.2M`"}) == "G/E Value: `1.2M`"
+        assert replace_placeholders_in_text(
+            "> **{player_name}**", {"{player_name}": "Rinev"}) == "> **Rinev**"

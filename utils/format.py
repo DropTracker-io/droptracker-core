@@ -683,11 +683,81 @@ def _replace_inside_code(text, placeholder, value, inline=False):
     return pattern.sub(lambda m: m.group(0).replace(placeholder, value), text)
 
 
+# Discord markdown that a line starts with: quote, small text, header, list.
+# ">>> " is left out on purpose: it already quotes everything after it.
+_LINE_MARKER_RE = re.compile(r"^\s*(?:>|-#|#{1,3}|[-*]|\d+\.)\s+$")
+# Markdown that wraps text, longest first so "**" is not read as "*".
+_LINE_WRAPPERS = ("***", "**", "__", "~~", "||", "*", "_", "`")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(<?https?://[^)\s>]*>?\)")
+_CUSTOM_EMOJI_RE = re.compile(r"<a?:\w+:\d+>\s?")
+
+
+def plain_markdown(text):
+    """``text`` as it should read inside code: links become their label,
+    custom emoji and backticks go (code shows them raw)."""
+    text = _CUSTOM_EMOJI_RE.sub("", str(text or ""))
+    text = _MD_LINK_RE.sub(lambda m: m.group(1), text)
+    return text.replace("`", "")
+
+
+def _spread_multiline(text, placeholder, value):
+    """Put a multi-line value in with the template's markdown on every line.
+
+    Discord formatting does not carry over a line break: "> {item_list}"
+    quotes the first item only, and "**{item_list}**" or "`{item_list}`"
+    breaks at the first newline. So the markdown the template put around the
+    placeholder is repeated per line: a line marker ("> ", "-# ", "- ") starts
+    every line, a wrapper ("**", "__", "||", "`") wraps every line. Inside code
+    (a fenced block, or the "`" wrapper) the lines go in as plain text, since
+    code shows links and emoji raw.
+    """
+    def fence(match):
+        block = match.group(0)
+        if placeholder not in block:
+            return block
+        plain = plain_markdown(value)
+        inner = block[3:-3]
+        if inner.startswith(placeholder):
+            # "```{item_list}```": the first line right after the fence would
+            # be read as the code language and vanish.
+            inner = "\n" + inner
+        if inner.endswith(placeholder):
+            inner = inner + "\n"
+        return "```" + inner.replace(placeholder, plain) + "```"
+
+    text = _FENCED_CODE_RE.sub(fence, text)
+    if placeholder not in text:
+        return text
+    items = value.split("\n")
+    out = []
+    for line in text.split("\n"):
+        done = ""
+        while placeholder in line:
+            idx = line.index(placeholder)
+            before, line = line[:idx], line[idx + len(placeholder):]
+            wrapper = next((w for w in _LINE_WRAPPERS
+                            if before.endswith(w) and line.startswith(w)), "")
+            pieces = list(items)
+            if wrapper:
+                before, line = before[:-len(wrapper)], line[len(wrapper):]
+                pieces = [plain_markdown(p) if wrapper == "`" else p for p in pieces]
+                pieces = [f"{wrapper}{p}{wrapper}" if p.strip() else p for p in pieces]
+            prefix = done + before
+            marker = prefix if _LINE_MARKER_RE.match(prefix) else ""
+            done = prefix + ("\n" + marker).join(pieces)
+        out.append(done + line)
+    return "\n".join(out)
+
+
 def replace_placeholders_in_text(text, value_dict):
     for placeholder, value in value_dict.items():
         try:
             # Missing data renders as nothing, never as the word "None".
             value = "" if is_missing_value(placeholder, value) else str(value)
+            if "\n" in value and placeholder in text:
+                # A list ({item_list}, {task_list}): the template's markdown
+                # around it applies to every line, not just the first.
+                text = _spread_multiline(text, placeholder, value)
             if "`" in value and placeholder in text:
                 # The value is already inline code: the drop sender's
                 # {item_value} is "`1.2M`", or "`3.6M` (3 x `1.2M`)" for a
