@@ -428,7 +428,9 @@ async def sync_guild(http, redis_conn, guild_id: str, wants: Mapping[int, ClanWa
     # minus the core bot's roster roles, which are never ours to take away.
     managed = {str(v) for v in role_map.values()} - set(reserved)
     plan = plan_members(wants, role_map, members, managed)
-    stats.update(await apply_members(http, guild_id, plan))
+    member_stats = await apply_members(http, guild_id, plan)
+    member_stats["errors"] += stats.pop("errors", 0)  # keep the role step's failures
+    stats.update(member_stats)
     return stats
 
 

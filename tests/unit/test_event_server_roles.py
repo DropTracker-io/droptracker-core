@@ -146,3 +146,19 @@ def test_roster_role_fixes():
              {"id": "4", "name": "D", "hoist": False}]
     fixes = dict(esr.roster_role_fixes(roles, {"1": "A", "2": "B", "3": "C"}))
     assert fixes == {"1": {"hoist": True}, "3": {"name": "C - Roster"}}
+
+
+def test_role_step_errors_survive_the_member_step(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+
+    class _Refusing(_Http):
+        async def modify_guild_role(self, gid, rid, payload, reason=None):
+            raise RuntimeError("403 Missing Permissions")
+
+    http, redis = _Refusing([{"id": "99", "name": "Realists"}]), _Redis()
+
+    async def members(_http, _gid):
+        return []
+
+    stats = asyncio.run(esr.sync_guild(http, redis, "g", _wants(), {"99": "Realists"}, members))
+    assert stats["errors"] == 1 and stats["roster_fixed"] == 0
