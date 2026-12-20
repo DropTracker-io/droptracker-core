@@ -654,6 +654,7 @@ def _stage_entry(group_id, channel_id, kind, message, sender=None, rank=None,
 
 
 _NORMALIZE_STRIP_RE = re.compile(r"[^a-z0-9]+")
+_DIGIT_GROUP_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
 
 def normalize_for_echo(text) -> str:
@@ -661,6 +662,9 @@ def normalize_for_echo(text) -> str:
     separated by single spaces. Both sides of the echo check go through this,
     so another bridge's "**Bob**: hi!" and our "Bob hi" compare equal."""
     text = _ANGLE_TAG_RE.sub(" ", _CUSTOM_EMOJI_RE.sub(r"\1", str(text or "")))
+    # "4,600,213" and the game's raw "4600213" are one figure: the mirror adds
+    # separators to broadcast figures (format_broadcast_numbers).
+    text = _DIGIT_GROUP_COMMA_RE.sub("", text)
     return _NORMALIZE_STRIP_RE.sub(" ", text.lower()).strip()
 
 
@@ -945,6 +949,24 @@ def drain_mirror_lines(limit: int = MIRROR_DRAIN_BATCH) -> list:
     return entries
 
 
+#: A game figure in a broadcast: 4+ bare digits right before the unit the
+#: game prints after it ("(4600213 coins)", "worth 117076 coins", "reached
+#: 50000000 XP in", a pet "at 5137 levels"). The unit is what keeps digits in
+#: a player's name ("Tmoney 1345 has completed...") out of it.
+_BROADCAST_FIGURE_RE = re.compile(
+    r"(?<![\w,.])(\d{4,})(?= (?:coins|XP|kills?|killcount|kill count|completions|levels?|points)\b)"
+)
+
+
+def format_broadcast_numbers(message: str) -> str:
+    """Thousands separators on the game's figures in a broadcast line.
+
+    The game prints them bare ("Crystal armour seed (4600213 coins)"); the
+    mirror shows "4,600,213". Display only: parsing, tracking and the in-game
+    side all keep the raw line. Player chat is never touched."""
+    return _BROADCAST_FIGURE_RE.sub(lambda m: f"{int(m.group(1)):,}", message or "")
+
+
 def batch_lines_by_channel(entries: list, rank_emojis: dict = None) -> dict:
     """``{channel_id: [rendered_line, ...]}`` — pure formatting step.
 
@@ -970,6 +992,7 @@ def batch_lines_by_channel(entries: list, rank_emojis: dict = None) -> dict:
             continue
         badge = account_badge(entry.get("account_type"))
         if str(entry.get("kind") or MIRROR_KIND_CHAT) == MIRROR_KIND_BROADCAST:
+            message = format_broadcast_numbers(message)
             subject = sanitize_game_line(entry.get("subject"))
             if badge and subject and message.startswith(subject):
                 message = f"{badge} {message}"
