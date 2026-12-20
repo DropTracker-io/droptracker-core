@@ -252,3 +252,27 @@ def test_group_site_model_allows_event_rows():
     assert cols["event_id"].nullable
     names = {c.name for c in GroupSite.__table__.constraints if c.name}
     assert "uq_group_sites_event" in names and "uq_group_sites_group" not in names
+
+
+# --- global (staff-run) events ---------------------------------------------------
+
+
+def test_global_event_serves_without_the_template_groups_perk(entitled):
+    entitled["on"] = False
+    out = _resolve(_site(group_id=es.GLOBAL_HOST_GROUP_ID), _event(group_id=None))
+    assert out["status"] == "ok" and out["mode"] == "event"
+    # Not "hosted by" the template group.
+    assert out["group_name"] == "" and out["icon_url"] is None
+
+
+def test_global_event_still_respects_publish_and_privacy(entitled):
+    g = dict(group_id=es.GLOBAL_HOST_GROUP_ID)
+    assert _resolve(_site(published=False, **g), _event(group_id=None))["status"] == "unavailable"
+    assert _resolve(_site(**g), _event(group_id=None, visibility="private"))["status"] == "unavailable"
+
+
+def test_global_events_skip_pilot_and_perk(gate):
+    gate.pilot, gate.entitled = False, False
+    out = routes._state(None, USER, _ev(group_id=None), None)
+    assert out["can_claim"] and out["blocked_reason"] is None
+    assert routes._state(None, USER, _ev(group_id=None, visibility="private"), None)["blocked_reason"] == "private"

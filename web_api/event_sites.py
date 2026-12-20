@@ -14,7 +14,8 @@ Rules (spec: "Event sites on osrs.site"):
   superadmins.
 * The ``event_site`` entitlement gates claiming and serving; the number of
   live sites per group is ``event_sites_max_live`` (1 free, 5 on paid tiers).
-  Global events count against no limit.
+  Global events count against no limit and skip the perk and pilot checks
+  (only superadmins can manage them).
 * Live = claimed and not released. An address is released 30 days after the
   event ends (``expires_at``) or when an admin releases it; the name stays
   held for ``NAME_HOLD_DAYS`` more, during which it forwards to the event's
@@ -240,21 +241,24 @@ def resolve_payload(s, site) -> tuple[dict, int]:
             "group_id": site.group_id,
         }, 60
     private = (getattr(ev, "visibility", None) or "public") == "private"
+    # A global event is staff-run: its row sits under the template group,
+    # which holds no plan, so the perk check is the host group's only.
+    glob = is_global(ev)
     if (
         private
         or not site.published
-        or not group_has_entitlement(site.group_id, ENTITLEMENT)
+        or (not glob and not group_has_entitlement(site.group_id, ENTITLEMENT))
     ):
         return {**base, "status": "unavailable", "group_id": site.group_id}, 30
-    group = s.query(Group).filter(Group.group_id == site.group_id).first()
+    group = None if glob else s.query(Group).filter(Group.group_id == site.group_id).first()
     return {
         **base,
         "status": "ok",
         "mode": SITE_MODE,
         "redirect_target": None,
         "group_id": site.group_id,
-        "group_name": (group.group_name if group else "") or "",
-        "icon_url": getattr(group, "icon_url", None),
+        "group_name": "" if glob else ((group.group_name if group else "") or ""),
+        "icon_url": None if glob else getattr(group, "icon_url", None),
         "event_name": ev.name,
         "event_status": ev.status,
         "needs_review": bool(site.needs_review),

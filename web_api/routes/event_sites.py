@@ -65,7 +65,12 @@ def _state(s, user, ev, site) -> dict:
     used = 0 if es.is_global(ev) else es.live_count(s, gid, exclude_event_id=ev.id)
     blocked = None
     if not live:
-        if not es.pilot_enabled(s, user, gid):
+        # Global events are staff-run (the route already demands a superadmin),
+        # so the pilot flag and the plan perk don't apply to them.
+        if es.is_global(ev):
+            if (getattr(ev, "visibility", None) or "public") == "private":
+                blocked = "private"
+        elif not es.pilot_enabled(s, user, gid):
             blocked = "pilot"
         elif not is_superadmin(user) and not es.has_entitlement(s, gid):
             blocked = "entitlement"
