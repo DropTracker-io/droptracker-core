@@ -901,7 +901,9 @@ PERSONA_MIN_CLANS = 10         # fewer stories than this: keep each clan's own p
 
 def apply_ranks(payloads: dict[int, dict]) -> None:
     """Rank every clan story against the others by year loot, in place, and
-    pick each clan's persona against the other clans."""
+    pick each clan's persona against the other clans. The global story
+    (services/wrapped_global.py) is not a clan and is left out."""
+    payloads = {g: p for g, p in payloads.items() if not (p.get("facts") or {}).get("global")}
     order = sorted(payloads, key=lambda g: -int(payloads[g]["facts"]["loot"]["total"] or 0))
     n = len(order)
     for pos, gid in enumerate(order, 1):

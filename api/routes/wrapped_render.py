@@ -24,7 +24,11 @@ import os
 
 from quart import Blueprint, jsonify, request
 
-from api.core import get_db_session, logger, redis_client
+import logging
+
+from api.core import get_db_session, redis_client
+
+log = logging.getLogger(__name__)  # not api.core.logger: a LoggerClient has no .info
 
 wrapped_render_bp = Blueprint("wrapped_render", __name__)
 
@@ -123,7 +127,7 @@ async def claim_job():
         "track": track,
         "track_url": track_url,
     })
-    logger.info(f"wrapped render: {worker} claimed {job['job_id']}")
+    log.info(f"wrapped render: {worker} claimed {job['job_id']}")
     return jsonify(job)
 
 
@@ -175,7 +179,7 @@ async def complete_job(jid: str):
 
     linked = await asyncio.to_thread(_attach)
     await asyncio.to_thread(wm.mark_done, _conn(), jid, url, key)
-    logger.info(f"wrapped render: {worker} finished {jid} linked={linked}")
+    log.info(f"wrapped render: {worker} finished {jid} linked={linked}")
     return jsonify({"ok": True, "url": url, "linked": linked})
 
 
@@ -193,7 +197,7 @@ async def fail_job(jid: str):
         return jsonify({"error": "this job is not yours"}), 409
     outcome = await asyncio.to_thread(wm.mark_failed, _conn(), jid,
                                       str(body.get("error") or "unknown error"))
-    logger.warning(f"wrapped render: {worker} failed {jid}: {outcome}")
+    log.warning(f"wrapped render: {worker} failed {jid}: {outcome}")
     return jsonify({"ok": True, "status": outcome})
 
 

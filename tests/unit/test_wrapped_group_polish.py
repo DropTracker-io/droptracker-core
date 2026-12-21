@@ -113,3 +113,14 @@ class TestBiggestDropCandidates:
         ]
         wg._biggest_drops(MagicMock(), [1, 2], months, 2026, None, {})
         assert seen["items"] == [34717]
+
+
+class TestGlobalStoryIsNotAClan:
+    def test_global_story_is_left_out_of_rank_and_persona(self):
+        payloads = {i: {"facts": _facts(clan_log={"count": 400 + i}, deaths={"total": 4000},
+                                        loot={"total": 10 + i})} for i in range(3, 15)}
+        payloads[2] = {"facts": {**_facts(loot={"total": 10**15}), "global": True}}
+        wg.apply_ranks(payloads)
+        assert "rank" not in payloads[2]["facts"] or payloads[2]["facts"].get("rank") is None
+        assert payloads[14]["facts"]["rank"]["position"] == 1
+        assert payloads[14]["facts"]["rank"]["of"] == 12

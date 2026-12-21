@@ -257,8 +257,10 @@ def phase_groups(args, through) -> None:
         stored = {}
         for gid, blob in s.execute(
                 text("SELECT subject_id, payload FROM recap_snapshots "
-                     "WHERE scope = :scope AND period = :period"),
+                     "WHERE scope = :scope AND period = :period AND subject_id <> 2"),
                 {"scope": wrapped_group.SCOPE_GROUP_WRAPPED, "period": str(args.year)}).fetchall():
+            # Group 2's story is the global one (scripts/generate_wrapped_global.py),
+            # not a clan: it is never ranked or given a persona.
             try:
                 stored[int(gid)] = json.loads(blob)
             except (TypeError, ValueError):
