@@ -184,6 +184,7 @@ def test_designer_is_hidden_before_launch_even_from_clan_admins(monkeypatch):
     admin_checked = []
     monkeypatch.setattr(route, "current_user_id", lambda: 5)
     monkeypatch.setattr(route, "_can_view", lambda year: False)
+    monkeypatch.setattr(route, "wrapped_designer_open", lambda year: False)
     monkeypatch.setattr(route, "_assert_admin", lambda uid, gid: admin_checked.append(gid))
     with pytest.raises(ProblemException) as exc:
         asyncio.run(route._designer_gate(2026, 7))
@@ -192,6 +193,39 @@ def test_designer_is_hidden_before_launch_even_from_clan_admins(monkeypatch):
     monkeypatch.setattr(route, "_can_view", lambda year: True)
     assert asyncio.run(route._designer_gate(2026, 7)) == 5
     assert admin_checked == [7]
+
+
+def test_designer_opens_to_clan_admins_before_stories_go_public(monkeypatch):
+    """wrapped:designer:{year} lets a clan's admins in while story pages stay
+    staff-only; the admin check still runs."""
+    import asyncio
+
+    admin_checked = []
+    monkeypatch.setattr(route, "current_user_id", lambda: 5)
+    monkeypatch.setattr(route, "_can_view", lambda year: False)
+    monkeypatch.setattr(route, "wrapped_designer_open", lambda year: True)
+    monkeypatch.setattr(route, "_assert_admin", lambda uid, gid: admin_checked.append(gid))
+    assert asyncio.run(route._designer_gate(2026, 7)) == 5
+    assert admin_checked == [7]
+
+
+def test_designer_switch_reads_env_and_redis(monkeypatch):
+    class R:
+        def __init__(self, v):
+            self.v = v
+
+        def get(self, k):
+            return self.v if k == "wrapped:designer:2026" else None
+
+    monkeypatch.setattr(route, "wrapped_public", lambda year: False)
+    monkeypatch.delenv("WRAPPED_DESIGNER_YEARS", raising=False)
+    monkeypatch.setattr(route, "_redis", lambda: R(None))
+    assert route.wrapped_designer_open(2026) is False
+    monkeypatch.setattr(route, "_redis", lambda: R(b"1"))
+    assert route.wrapped_designer_open(2026) is True
+    monkeypatch.setattr(route, "_redis", lambda: R(None))
+    monkeypatch.setenv("WRAPPED_DESIGNER_YEARS", "2025, 2026")
+    assert route.wrapped_designer_open(2026) is True
 
 
 def test_served_clan_story_carries_its_design_and_track(monkeypatch):

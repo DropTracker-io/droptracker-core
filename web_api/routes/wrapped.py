@@ -75,6 +75,25 @@ def wrapped_public(year: int) -> bool:
         return False
 
 
+def wrapped_designer_open(year: int) -> bool:
+    """Clan admins may design their clan's story before the stories go public:
+    the year listed in ``WRAPPED_DESIGNER_YEARS`` or ``wrapped:designer:{year}``
+    set to ``1`` (public implies open). Story pages stay staff-only until
+    :func:`wrapped_public`."""
+    if wrapped_public(year):
+        return True
+    listed = {y.strip() for y in os.environ.get("WRAPPED_DESIGNER_YEARS", "").split(",")}
+    if str(year) in listed:
+        return True
+    conn = _redis()
+    if conn is None:
+        return False
+    try:
+        return (conn.get(f"wrapped:designer:{year}") or b"") in (b"1", "1")
+    except Exception:
+        return False
+
+
 def _viewer_is_staff() -> bool:
     uid = optional_user_id()
     if uid is None:
@@ -480,10 +499,13 @@ def _assert_admin(user_id: int, group_id: int) -> None:
 
 
 async def _designer_gate(year: int, group_id: int) -> int:
-    """Signed in, admin of the clan, and the year is open to them (staff
-    only until launch)."""
+    """Signed in, admin of the clan, and the designer is open for the year
+    (staff before then; see wrapped_designer_open)."""
     user_id = current_user_id()
-    if not _valid_year(year) or not await asyncio.to_thread(_can_view, year):
+    if not _valid_year(year):
+        abort_problem(404, "No Wrapped for that clan")
+    if not await asyncio.to_thread(wrapped_designer_open, year) \
+            and not await asyncio.to_thread(_can_view, year):
         abort_problem(404, "No Wrapped for that clan")
     await asyncio.to_thread(_assert_admin, user_id, group_id)
     return user_id
@@ -598,9 +620,10 @@ async def get_wrapped_open(year: int):
     designer): true for everyone once launched, before that for staff only.
     The website uses it to show or hide the Wrapped tab."""
     if not _valid_year(year):
-        return jsonify({"open": False, "public": False})
+        return jsonify({"open": False, "public": False, "designer": False})
     public = await asyncio.to_thread(wrapped_public, year)
     can = public or await asyncio.to_thread(_can_view, year)
-    resp = jsonify({"open": bool(can), "public": bool(public)})
+    designer = can or await asyncio.to_thread(wrapped_designer_open, year)
+    resp = jsonify({"open": bool(can), "public": bool(public), "designer": bool(designer)})
     resp.headers["Cache-Control"] = "private, no-store"
     return resp
