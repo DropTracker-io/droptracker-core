@@ -14,12 +14,10 @@ needed.
     python wrapped_render_worker.py --kinds video,gif --gpu ^
         --encoder h264_nvenc --music-dir "C:\\osrs-music"
 
-Music: a clan's job carries the track its leaders picked as ``track_url``
-(downloaded once into ``<music-dir>/_downloaded``; no URL = silence). For a
-player's story the server suggests one OSRS track (by persona); the worker
-plays ``<music-dir>/<track>.(ogg|mp3|m4a|flac|wav)`` when it has it, otherwise
-"Scape Main", otherwise the first track in the folder, otherwise silence. The
-tracks are not in the repo.
+Music: every job carries its track as ``track_url`` (a clan's is the one its
+leaders picked, a player's is its persona's), downloaded once into
+``<music-dir>/_downloaded``; no URL = silence. Only a job from an older server,
+without the key, is looked up in ``<music-dir>`` by track name.
 
 Flags worth knowing: ``--once`` renders one job and exits, ``--keep DIR`` keeps
 a local copy of every file made. There is no dry run: a claim takes a lease.
@@ -73,9 +71,9 @@ def find_track(music_dir: str | None, track: str | None) -> str | None:
 
 
 def fetch_track(job: dict, music_dir: str | None) -> str | None:
-    """A clan job names its track by URL (or none, meaning silence): download
-    it once into a cache next to the music folder. A player job has no URL
-    and uses the music folder as before."""
+    """A job names its track by URL (or none, meaning silence): download it
+    once into a cache next to the music folder. A job without the key (an
+    older server) falls back to the music folder."""
     if "track_url" not in job:
         return find_track(music_dir, job.get("track"))
     url = job.get("track_url")

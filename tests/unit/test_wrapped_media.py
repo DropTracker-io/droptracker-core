@@ -199,6 +199,41 @@ def test_every_persona_has_a_track():
     assert wm.pick_track("nope") == wm.DEFAULT_TRACK
 
 
+def _plug(monkeypatch, name):
+    """Load the real services/<name>.py over the unit suite's ``services`` stub."""
+    path = os.path.join(_ROOT, "services", f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"services.{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, f"services.{name}", mod)
+    monkeypatch.setattr(sys.modules["services"], name, mod, raising=False)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_every_persona_track_is_hosted(monkeypatch):
+    """A player job carries the track's download URL; a name outside the
+    hosted catalog would render to the default track instead."""
+    music = _plug(monkeypatch, "wrapped_music")
+    for persona, name in wm.PERSONA_TRACKS.items():
+        assert music.slug_for_name(name), f"{persona}: {name} is not hosted"
+    assert music.slug_for_name("sea shanty 2") == "sea_shanty_2"
+    assert music.slug_for_name("Undercurrent") is None
+
+
+def test_player_job_gets_a_track_url(monkeypatch):
+    """A None track_url means silence to the worker, so a player job must
+    never send one (bug: every player video rendered silent)."""
+    music = _plug(monkeypatch, "wrapped_music")
+    _plug(monkeypatch, "wrapped_media")
+    _plug(monkeypatch, "wrapped_design")
+    wr = _load("_wrapped_render_route_under_test", "api/routes/wrapped_render.py")
+    monkeypatch.setattr(music, "track_url", lambda slug: f"https://cdn/{slug}.m4a")
+    monkeypatch.setattr(wr, "_story_persona", lambda subject, year: "raider")
+    assert wr._story_track(6959, 2026) == ("Armadyl Alliance", "https://cdn/armadyl_alliance.m4a")
+    monkeypatch.setattr(wr, "_story_persona", lambda subject, year: None)
+    assert wr._story_track(6959, 2026) == ("Scape Main", "https://cdn/scape_main.m4a")
+
+
 # --------------------------------------------------------------------------- #
 # Capture plan
 # --------------------------------------------------------------------------- #

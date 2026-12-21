@@ -74,15 +74,19 @@ def _story_persona(subject, year: int) -> str | None:
 
 def _story_track(subject, year: int) -> tuple:
     """``(track name, download url)`` for a job. A clan plays the track its
-    designer picked (or none); a player's story plays its persona's track,
-    which the worker looks up in its own music folder."""
+    designer picked (or none); a player's story plays its persona's track.
+    Both come from the hosted catalog: a job that carries ``track_url`` is
+    never looked up in the worker's music folder, and a None url is silence."""
+    from services import wrapped_design, wrapped_music
     from services import wrapped_media as wm
     from services.wrapped_media import group_id_of
 
     gid = group_id_of(subject)
     if gid is None:
-        return wm.pick_track(_story_persona(subject, year)), None
-    from services import wrapped_design, wrapped_music
+        name = wm.pick_track(_story_persona(subject, year))
+        slug = wrapped_music.slug_for_name(name) or wrapped_music.DEFAULT_TRACK
+        name = next(n for sl, n, _m in wrapped_music.TRACKS if sl == slug)
+        return name, wrapped_music.track_url(slug)
 
     s = get_db_session()
     try:

@@ -41,6 +41,11 @@ TRACKS: tuple[tuple[str, str, str], ...] = (
 SLUGS = {slug for slug, _n, _m in TRACKS}
 
 
+def slug_for_name(name: str | None) -> str | None:
+    """The catalog slug of a track name ("Sea Shanty 2" -> "sea_shanty_2")."""
+    return next((s for s, n, _m in TRACKS if name and n.lower() == name.lower()), None)
+
+
 def wiki_file(slug: str) -> str:
     """The OSRS Wiki file name the recording comes from."""
     name = next(n for s, n, _m in TRACKS if s == slug)

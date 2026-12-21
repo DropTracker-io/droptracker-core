@@ -60,22 +60,22 @@ JOB_TTL_SECONDS = 120 * 24 * 3600  # kept past the season, then forgotten
 CONTENT_TYPES = {"gif": "image/gif", "video": "video/mp4"}
 EXTENSIONS = {"gif": "gif", "video": "mp4"}
 
-# One OSRS track per persona. The renderer looks for "<track>.<ext>" in its
-# music folder (the files are not in the repo) and falls back to DEFAULT_TRACK,
-# then to silence.
+# One OSRS track per persona, by name. Every name must be in the hosted
+# catalog (services/wrapped_music.TRACKS): the claim route sends the worker its
+# download URL, so the render PC needs no music folder of its own.
 DEFAULT_TRACK = "Scape Main"
 PERSONA_TRACKS = {
-    "raider": "Undercurrent",
-    "slayer": "Dangerous Way",
+    "raider": "Armadyl Alliance",
+    "slayer": "Attack 1",
     "pet_magnet": "Newbie Melody",
     "spoon": "Harmony",
     "dry": "Autumn Voyage",
-    "boss_hunter": "Wilderness",
+    "boss_hunter": "Venture",
     "grinder": "Adventure",
-    "night_owl": "Nightfall",
+    "night_owl": "Dream",
     "weekend": "Sea Shanty 2",
-    "pker": "Wilderness 2",
-    "delver": "Into the Abyss",
+    "pker": "Wilderness",
+    "delver": "Spirit",
     "collector": "Medieval",
     "adventurer": DEFAULT_TRACK,
 }
