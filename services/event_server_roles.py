@@ -9,6 +9,11 @@ in an event server, and the one that opens the clan's team channel):
   Discord, everyone on the clan's event roster, and the clan's staff.
 * **"{Clan} - Staff"**: the clan's owner, admins and event managers on the site.
 
+Each Staff role also sees its own clan's team channels (text and voice), even
+when nobody on staff is rostered, and every Staff role plus Event Staff sees the
+server's #clan-staff channel (``event_servers.channels["clan_staff"]``). Those
+overwrites are only ever added to, never taken away.
+
 Only the roster role is shown separately in the member list (hoisted, set here
 on the core bot's role); the base and staff roles are not.
 
@@ -220,9 +225,89 @@ def wake_absentees(session, redis_conn, guild_id: str, discord_id: str) -> int:
     return len(woken)
 
 
+@dataclass
+class ChannelAccess:
+    """Channels the clan Staff roles must see in one event server."""
+    #: #clan-staff (event_servers.channels["clan_staff"]), or None.
+    staff_channel_id: Optional[str] = None
+    #: The server's Event Staff role, also let into #clan-staff.
+    event_staff_role_id: Optional[str] = None
+    #: {group_id: [(channel_id, "text" | "voice")]}: each clan's team channels.
+    team_channels: Dict[int, List[Tuple[str, str]]] = field(default_factory=dict)
+
+
+def load_channel_access(session, guild_id: str) -> ChannelAccess:
+    from db.models import EventTeam, EventTeamDiscord
+    from db.models.event_server import EventServer
+    from services.event_servers import parse_channels
+
+    server = session.get(EventServer, str(guild_id))
+    access = ChannelAccess()
+    if server is not None:
+        access.staff_channel_id = parse_channels(server.channels).get("clan_staff")
+        access.event_staff_role_id = str(server.staff_role_id) if server.staff_role_id else None
+    rows = (session.query(EventTeamDiscord.channel_id, EventTeamDiscord.channel_kind,
+                          EventTeamDiscord.voice_channel_id, EventTeam.group_id)
+            .join(EventTeam, EventTeam.id == EventTeamDiscord.team_id)
+            .filter(EventTeamDiscord.guild_id == str(guild_id),
+                    EventTeamDiscord.sync_status != "delete_pending",
+                    EventTeam.group_id.isnot(None)).all())
+    for channel_id, kind, voice_id, gid in rows:
+        chans = access.team_channels.setdefault(int(gid), [])
+        if channel_id and kind == "text":  # a forum thread has no overwrites
+            chans.append((str(channel_id), "text"))
+        if voice_id:
+            chans.append((str(voice_id), "voice"))
+    return access
+
+
 # --------------------------------------------------------------------------- #
 # Planning (pure)
 # --------------------------------------------------------------------------- #
+VIEW_CHANNEL = 1 << 10
+SEND_MESSAGES = 1 << 11
+READ_MESSAGE_HISTORY = 1 << 16
+CONNECT = 1 << 20
+SPEAK = 1 << 21
+TEXT_ALLOW = VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
+VOICE_ALLOW = VIEW_CHANNEL | CONNECT | SPEAK
+ROLE_OVERWRITE = 0
+
+
+def plan_overwrites(access: ChannelAccess, role_map: Mapping[str, str],
+                    channels: List[Mapping[str, Any]]) -> List[Tuple[str, str, int, int]]:
+    """``[(channel_id, role_id, allow, deny)]`` overwrites to write so that every
+    clan's Staff role sees its own team channels, and every Staff role plus
+    Event Staff sees #clan-staff. Additive only: bits a server set on that
+    overwrite are kept, and nothing is ever taken away."""
+    by_id = {str(c["id"]): c for c in channels}
+    wanted: Dict[Tuple[str, str], int] = {}
+
+    def want(cid, rid, bits):
+        if cid and rid and str(cid) in by_id:
+            key = (str(cid), str(rid))
+            wanted[key] = wanted.get(key, 0) | bits
+
+    for gid, chans in access.team_channels.items():
+        staff = role_map.get(f"{gid}:staff")
+        for cid, kind in chans:
+            want(cid, staff, VOICE_ALLOW if kind == "voice" else TEXT_ALLOW)
+    if access.staff_channel_id:
+        for key, rid in role_map.items():
+            if key.endswith(":staff"):
+                want(access.staff_channel_id, rid, TEXT_ALLOW)
+        want(access.staff_channel_id, access.event_staff_role_id, TEXT_ALLOW)
+
+    out = []
+    for (cid, rid), bits in sorted(wanted.items()):
+        current = next((o for o in by_id[cid].get("permission_overwrites") or []
+                        if str(o.get("id")) == rid), None)
+        allow = int(current.get("allow", 0)) if current else 0
+        deny = int(current.get("deny", 0)) if current else 0
+        if allow & bits == bits and not deny & bits:
+            continue
+        out.append((cid, rid, allow | bits, deny & ~bits))
+    return out
 @dataclass
 class RoleAction:
     kind: str  # "create" | "rename" | "keep"
@@ -405,8 +490,9 @@ def roster_role_fixes(roles: List[Mapping[str, Any]],
 
 
 async def sync_guild(http, redis_conn, guild_id: str, wants: Mapping[int, ClanWant],
-                     reserved: Mapping[str, str], fetch_members) -> Dict[str, int]:
-    """One full pass for one guild: roles, then members."""
+                     reserved: Mapping[str, str], fetch_members,
+                     access: Optional[ChannelAccess] = None) -> Dict[str, int]:
+    """One full pass for one guild: roles, channel access, then members."""
     roles = await http.get_roles(guild_id)
     role_map = load_role_map(redis_conn, guild_id)
     actions = plan_roles(wants, roles, role_map, set(reserved))
@@ -423,6 +509,17 @@ async def sync_guild(http, redis_conn, guild_id: str, wants: Mapping[int, ClanWa
             stats["errors"] += 1
             print(f"[evsrv-roles] roster role {rid} in {guild_id} failed: {exc}")
     save_role_map(redis_conn, guild_id, role_map)
+    stats["overwrites"] = 0
+    if access is not None:
+        channels = await http.get_guild_channels(guild_id)
+        for cid, rid, allow, deny in plan_overwrites(access, role_map, channels):
+            try:
+                await http.edit_channel_permission(cid, rid, ROLE_OVERWRITE, allow=allow,
+                                                   deny=deny, reason=REASON)
+                stats["overwrites"] += 1
+            except Exception as exc:
+                stats["errors"] += 1
+                print(f"[evsrv-roles] overwrite {rid} on {cid} failed: {exc}")
     members = await fetch_members(http, guild_id)
     # Every clan role this guild has ever had (clans that left the event too),
     # minus the core bot's roster roles, which are never ours to take away.
@@ -439,3 +536,9 @@ def wants_signature(wants: Mapping[str, Mapping[int, ClanWant]]) -> str:
     return json.dumps({g: {str(k): [v.name, v.color, sorted(v.base), sorted(v.staff)]
                            for k, v in sorted(c.items())}
                        for g, c in sorted(wants.items())}, sort_keys=True)
+
+
+def access_signature(access: Mapping[str, ChannelAccess]) -> str:
+    return json.dumps({g: [a.staff_channel_id, a.event_staff_role_id,
+                           {str(k): sorted(v) for k, v in sorted(a.team_channels.items())}]
+                       for g, a in sorted(access.items())}, sort_keys=True)

@@ -483,10 +483,11 @@ def _evsrv_load():
     from services import feature_flags
     with Session() as s:
         if not feature_flags.is_enabled("event_server_clan_roles", session=s):
-            return None, set()
+            return None, {}, {}
         wants = event_server_roles.load_wants(s)
         reserved = {g: event_server_roles.roster_role_ids(s, g) for g in wants}
-        return wants, reserved
+        access = {g: event_server_roles.load_channel_access(s, g) for g in wants}
+        return wants, reserved, access
 
 
 async def _evsrv_fetch_members(http, guild_id):
@@ -500,13 +501,14 @@ async def _evsrv_loop():
     last_full = 0.0
     while not shutdown_event.is_set():
         try:
-            wants, reserved = await asyncio.to_thread(_evsrv_load)
+            wants, reserved, access = await asyncio.to_thread(_evsrv_load)
             if wants is None:
                 _evsrv_guilds.clear()
             else:
                 _evsrv_guilds.clear()
                 _evsrv_guilds.update(wants.keys())
-                sig = event_server_roles.wants_signature(wants)
+                sig = (event_server_roles.wants_signature(wants)
+                       + event_server_roles.access_signature(access))
                 due = (_evsrv_dirty.is_set() or sig != last_sig
                        or time.monotonic() - last_full >= _EVSRV_FULL_SECONDS)
                 if due:
@@ -516,8 +518,9 @@ async def _evsrv_loop():
                         try:
                             stats = await event_server_roles.sync_guild(
                                 bot.http, redis_client.client, guild_id, clans,
-                                reserved.get(guild_id, {}), _evsrv_fetch_members)
-                            if any(stats.get(k) for k in ("created", "renamed", "added", "removed",
+                                reserved.get(guild_id, {}), _evsrv_fetch_members,
+                                access.get(guild_id))
+                            if any(stats.get(k) for k in ("created", "renamed", "added", "removed", "overwrites",
                                                           "errors", "deferred", "held_back")):
                                 print(f"[evsrv-roles] {guild_id}: {stats}")
                             if stats.get("errors") or stats.get("deferred") or stats.get("held_back"):

@@ -92,6 +92,12 @@ class _Http:
     async def modify_guild_role(self, gid, rid, payload, reason=None):
         self.calls.append(("modify", rid, payload))
 
+    async def get_guild_channels(self, gid):
+        return getattr(self, "channels", [])
+
+    async def edit_channel_permission(self, cid, rid, perm_type, allow=0, deny=0, reason=None):
+        self.calls.append(("perm", cid, rid, allow, deny))
+
     async def add_guild_member_role(self, gid, uid, rid, reason=None):
         self.calls.append(("add", uid, rid))
 
@@ -162,3 +168,50 @@ def test_role_step_errors_survive_the_member_step(monkeypatch):
 
     stats = asyncio.run(esr.sync_guild(http, redis, "g", _wants(), {"99": "Realists"}, members))
     assert stats["errors"] == 1 and stats["roster_fixed"] == 0
+
+
+# --- channel access -------------------------------------------------------------
+
+RM = {"7:base": "10", "7:staff": "11", "8:base": "20", "8:staff": "21"}
+
+
+def _access():
+    return esr.ChannelAccess(staff_channel_id="500", event_staff_role_id="900",
+                             team_channels={7: [("600", "text"), ("601", "voice")]})
+
+
+def test_staff_see_their_own_team_channels_and_clan_staff():
+    chans = [{"id": "500"}, {"id": "600"}, {"id": "601"}]
+    plan = {(c, r): (a, d) for c, r, a, d in esr.plan_overwrites(_access(), RM, chans)}
+    assert plan[("600", "11")] == (esr.TEXT_ALLOW, 0)
+    assert plan[("601", "11")] == (esr.VOICE_ALLOW, 0)
+    assert ("600", "21") not in plan  # clan 8's staff don't see clan 7's channel
+    assert {r for c, r in plan if c == "500"} == {"11", "21", "900"}
+
+
+def test_overwrites_are_additive_and_skipped_when_present():
+    chans = [{"id": "500", "permission_overwrites": [
+                 {"id": "11", "type": 0, "allow": str(esr.TEXT_ALLOW), "deny": "0"},
+                 {"id": "21", "type": 0, "allow": str(1 << 15), "deny": str(esr.VIEW_CHANNEL | 1 << 6)}]},
+             {"id": "600"}, {"id": "601"}]
+    plan = {(c, r): (a, d) for c, r, a, d in esr.plan_overwrites(_access(), RM, chans)}
+    assert ("500", "11") not in plan
+    assert plan[("500", "21")] == ((1 << 15) | esr.TEXT_ALLOW, 1 << 6)  # keeps its own bits
+
+
+def test_missing_channels_are_ignored():
+    assert esr.plan_overwrites(_access(), RM, []) == []
+
+
+def test_sync_guild_writes_overwrites(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    http, redis = _Http([{"id": "10", "name": "Realists"}, {"id": "11", "name": "Realists - Staff"}]), _Redis()
+    redis.h[esr.ROLE_MAP_KEY.format("g")] = {"7:base": "10", "7:staff": "11"}
+    http.channels = [{"id": "600"}]
+
+    async def members(_http, _gid):
+        return []
+
+    acc = esr.ChannelAccess(team_channels={7: [("600", "text")]})
+    stats = asyncio.run(esr.sync_guild(http, redis, "g", _wants(), {}, members, acc))
+    assert stats["overwrites"] == 1 and ("perm", "600", "11", esr.TEXT_ALLOW, 0) in http.calls

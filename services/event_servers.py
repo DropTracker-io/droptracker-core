@@ -25,7 +25,9 @@ import json
 # The channels a server keeps. The first four map onto the event channel kinds
 # (EVENT_CHANNEL_KINDS); the rest are the server's own.
 EVENT_KIND_KEYS = ("announcements", "completions", "leaderboard", "admin")
-CHANNEL_KEYS = EVENT_KIND_KEYS + ("team_category", "news", "welcome", "register")
+# clan_staff: private to Event Staff and every clan's "{Clan} - Staff" role,
+# whose access the webhook bot keeps (services/event_server_roles.py).
+CHANNEL_KEYS = EVENT_KIND_KEYS + ("team_category", "news", "welcome", "register", "clan_staff")
 
 ROLE_BUTTON_ID = "evsrv:role"
 
