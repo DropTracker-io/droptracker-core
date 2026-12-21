@@ -362,3 +362,18 @@ def test_worker_clan_track_is_downloaded_once_and_none_is_silence(tmp_path, monk
     p2 = worker.fetch_track(job, str(tmp_path))
     assert p1 == p2 and p1.endswith("harmony.m4a") and len(calls) == 1
     assert worker.fetch_track({"track": None, "track_url": None}, str(tmp_path)) is None
+
+
+def test_lanes_cover_every_segment_once_and_balance_frames():
+    counts = [135, 300, 90, 450, 210, 120, 260, 180]
+    lanes = wc.split_lanes(counts, 4)
+    assert sorted(i for lane in lanes for i in lane) == list(range(len(counts)))
+    loads = [sum(counts[i] for i in lane) for lane in lanes]
+    assert max(loads) - min(loads) <= max(counts)
+    assert all(lane == sorted(lane) for lane in lanes)
+
+
+def test_lanes_never_outnumber_segments_and_one_lane_is_serial():
+    assert wc.split_lanes([10, 20], 8) == [[0], [1]] or wc.split_lanes([10, 20], 8) == [[1], [0]]
+    assert wc.split_lanes([10, 20, 30], 1) == [[0, 1, 2]]
+    assert wc.split_lanes([10], 0) == [[0]]

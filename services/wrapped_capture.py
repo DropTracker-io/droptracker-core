@@ -40,6 +40,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 import websockets
@@ -237,23 +238,29 @@ class Capture:
     ext: str = "png"
 
 
-async def capture_frames(url: str, spec: Spec, frames_dir: str, *, chrome: str | None = None,
-                         gpu: bool = False, ready_timeout: float = 30.0,
-                         progress=None) -> Capture:
-    """Screenshot every frame of the story at ``url`` into ``frames_dir``
-    (frame_000000.png/jpg ...). ``url`` must not carry ``w``; it is added."""
-    chrome = find_chrome(chrome)
-    sep = "&" if "?" in url else "?"
-    url = f"{url}{sep}w={spec.width}"
-    # JPEG for video frames (x264 re-encodes anyway, and it is ~4x faster to
-    # write); PNG for the GIF, whose palette step wants exact colours.
-    ext = "jpg" if spec.kind == "video" else "png"
-    shot_params = {"format": "jpeg", "quality": 92} if ext == "jpg" else {"format": "png"}
+def split_lanes(counts: list[int], lanes: int) -> list[list[int]]:
+    """Segment indexes per browser lane, balanced by frame count (largest
+    segment to the least loaded lane), each lane in story order. Every
+    segment's frames go to fixed file numbers, so which lane draws a segment
+    changes nothing in the output."""
+    lanes = max(1, min(lanes, len(counts)))
+    load = [0] * lanes
+    out: list[list[int]] = [[] for _ in range(lanes)]
+    for i in sorted(range(len(counts)), key=lambda i: -counts[i]):
+        lane = min(range(lanes), key=lambda k: load[k])
+        out[lane].append(i)
+        load[lane] += counts[i]
+    return [sorted(x) for x in out if x]
 
+
+@asynccontextmanager
+async def _story_page(url: str, spec: Spec, chrome: str, gpu: bool, ready_timeout: float):
+    """One headless browser on the capture page, ready to seek:
+    ``(cdp, session id, window.__wrapped)``."""
     profile = tempfile.mkdtemp(prefix="wrapped-chrome-")
     proc = _launch(chrome, profile, gpu)
     try:
-        ws_url = _ws_url(profile, proc)
+        ws_url = await asyncio.to_thread(_ws_url, profile, proc)
         async with websockets.connect(ws_url, max_size=None, open_timeout=15) as ws:
             cdp = _CDP(ws)
             try:
@@ -277,43 +284,7 @@ async def capture_frames(url: str, spec: Spec, frames_dir: str, *, chrome: str |
                 if not info:
                     raise RuntimeError("capture page never became ready (bad link, or no story)")
                 await cdp.js("document.fonts.ready.then(() => true)", sid, await_promise=True)
-
-                kinds, durations = info["kinds"], info["durations"]
-                segments = plan_segments(kinds, durations, spec.teaser)
-                cap = Capture(frames_dir, kinds=kinds, durations=durations,
-                              segments=segments, ext=ext)
-                total = sum(len(frame_times(s, spec.fps)) for s in segments)
-                n = 0
-                for seg in segments:
-                    first = True
-                    last_t = None
-                    for t in frame_times(seg, spec.fps):
-                        path = os.path.join(frames_dir, f"frame_{n:06d}.{ext}")
-                        if t == last_t:
-                            # A held frame: the same instant, so the same picture.
-                            shutil.copyfile(os.path.join(frames_dir, f"frame_{n - 1:06d}.{ext}"), path)
-                            n += 1
-                            continue
-                        last_t = t
-                        await cdp.js(f"window.__wrappedSeek({seg.slide}, {t})", sid)
-                        await cdp.js(_PAINTED, sid, await_promise=True)
-                        if first:
-                            # A new slide mounts its images and models: wait once.
-                            settle = time.monotonic() + ready_timeout
-                            while time.monotonic() < settle:
-                                if await cdp.js("window.__wrappedReady()", sid):
-                                    break
-                                await asyncio.sleep(0.2)
-                            await cdp.js(_PAINTED, sid, await_promise=True)
-                            first = False
-                        shot = await cdp.send("Page.captureScreenshot", shot_params, sid, 60)
-                        with open(path, "wb") as fh:
-                            fh.write(base64.b64decode(shot["data"]))
-                        n += 1
-                        if progress and (n % 50 == 0 or n == total):
-                            progress(n, total)
-                cap.frames = n
-                return cap
+                yield cdp, sid, info
             finally:
                 cdp.close()
     finally:
@@ -323,6 +294,95 @@ async def capture_frames(url: str, spec: Spec, frames_dir: str, *, chrome: str |
         except subprocess.TimeoutExpired:
             proc.kill()
         shutil.rmtree(profile, ignore_errors=True)
+
+
+async def _draw_segments(cdp, sid, work: list[tuple[Segment, int]], fps: int, frames_dir: str,
+                         ext: str, shot_params: dict, ready_timeout: float, tick) -> None:
+    """Seek and screenshot each ``(segment, its first frame number)``."""
+    for seg, n in work:
+        first = True
+        last_t = None
+        for t in frame_times(seg, fps):
+            path = os.path.join(frames_dir, f"frame_{n:06d}.{ext}")
+            if t == last_t:
+                # A held frame: the same instant, so the same picture. Never the
+                # first frame of a segment, so the source is this lane's own.
+                shutil.copyfile(os.path.join(frames_dir, f"frame_{n - 1:06d}.{ext}"), path)
+                n += 1
+                tick()
+                continue
+            last_t = t
+            await cdp.js(f"window.__wrappedSeek({seg.slide}, {t})", sid)
+            await cdp.js(_PAINTED, sid, await_promise=True)
+            if first:
+                # A new slide mounts its images and models: wait once.
+                settle = time.monotonic() + ready_timeout
+                while time.monotonic() < settle:
+                    if await cdp.js("window.__wrappedReady()", sid):
+                        break
+                    await asyncio.sleep(0.2)
+                await cdp.js(_PAINTED, sid, await_promise=True)
+                first = False
+            shot = await cdp.send("Page.captureScreenshot", shot_params, sid, 60)
+            with open(path, "wb") as fh:
+                fh.write(base64.b64decode(shot["data"]))
+            n += 1
+            tick()
+
+
+async def capture_frames(url: str, spec: Spec, frames_dir: str, *, chrome: str | None = None,
+                         gpu: bool = False, ready_timeout: float = 30.0,
+                         progress=None, lanes: int = 1) -> Capture:
+    """Screenshot every frame of the story at ``url`` into ``frames_dir``
+    (frame_000000.png/jpg ...). ``url`` must not carry ``w``; it is added.
+
+    ``lanes`` browsers draw the story's slides side by side, each into its
+    slides' own frame numbers. A frame is a pure function of (slide, instant),
+    so the frames are the same however many lanes draw them; only the time
+    changes. One lane is the original serial capture."""
+    chrome = find_chrome(chrome)
+    sep = "&" if "?" in url else "?"
+    url = f"{url}{sep}w={spec.width}"
+    # JPEG for video frames (x264 re-encodes anyway, and it is ~4x faster to
+    # write); PNG for the GIF, whose palette step wants exact colours.
+    ext = "jpg" if spec.kind == "video" else "png"
+    shot_params = {"format": "jpeg", "quality": 92} if ext == "jpg" else {"format": "png"}
+
+    async with _story_page(url, spec, chrome, gpu, ready_timeout) as (cdp, sid, info):
+        kinds, durations = info["kinds"], info["durations"]
+        segments = plan_segments(kinds, durations, spec.teaser)
+        cap = Capture(frames_dir, kinds=kinds, durations=durations, segments=segments, ext=ext)
+        counts = [len(frame_times(s, spec.fps)) for s in segments]
+        starts = [sum(counts[:i]) for i in range(len(counts))]
+        total = sum(counts)
+        groups = [[(segments[i], starts[i]) for i in g] for g in split_lanes(counts, lanes)]
+        done = 0
+
+        def tick():
+            nonlocal done
+            done += 1
+            if progress and (done % 50 == 0 or done == total):
+                progress(done, total)
+
+        async def lane(work):
+            async with _story_page(url, spec, chrome, gpu, ready_timeout) as (c2, s2, info2):
+                if info2.get("kinds") != kinds or info2.get("durations") != durations:
+                    raise RuntimeError("capture lanes loaded different stories")
+                await _draw_segments(c2, s2, work, spec.fps, frames_dir, ext, shot_params,
+                                     ready_timeout, tick)
+
+        # A failing lane cancels the others (TaskGroup), so no browser outlives
+        # the job; the worker reports the first error, as it did with one lane.
+        try:
+            async with asyncio.TaskGroup() as tg:
+                tg.create_task(_draw_segments(cdp, sid, groups[0], spec.fps, frames_dir, ext,
+                                              shot_params, ready_timeout, tick))
+                for work in groups[1:]:
+                    tg.create_task(lane(work))
+        except ExceptionGroup as eg:
+            raise eg.exceptions[0] from None
+        cap.frames = total
+        return cap
 
 
 # --------------------------------------------------------------------------- #
@@ -362,15 +422,17 @@ def encode(cap: Capture, spec: Spec, out_path: str, **kw) -> str:
 
 async def render(url: str, kind: str, out_path: str, *, music: str | None = None,
                  chrome: str | None = None, gpu: bool = False, encoder: str = "libx264",
-                 ffmpeg: str = "ffmpeg", width: int | None = None, progress=None) -> dict:
-    """Capture and encode one story. Returns what was made."""
+                 ffmpeg: str = "ffmpeg", width: int | None = None, progress=None,
+                 lanes: int = 1) -> dict:
+    """Capture and encode one story. Returns what was made. ``lanes``: how
+    many browsers capture side by side (see capture_frames)."""
     base = SPECS[kind]
     spec = Spec(base.kind, width or base.width, base.fps, base.teaser)
     frames_dir = tempfile.mkdtemp(prefix=f"wrapped-{kind}-")
     try:
         started = time.monotonic()
         cap = await capture_frames(url, spec, frames_dir, chrome=chrome, gpu=gpu,
-                                   progress=progress)
+                                   progress=progress, lanes=lanes)
         captured = time.monotonic() - started
         await asyncio.to_thread(encode, cap, spec, out_path, music=music if kind == "video" else None,
                                 encoder=encoder, ffmpeg=ffmpeg)
