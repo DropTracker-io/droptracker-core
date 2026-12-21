@@ -335,6 +335,88 @@ def test_dm_card():
     assert "image" not in bare["embed"] and len(bare["components"]) == 1
 
 
+CLAN_PAYLOAD = {
+    "year": 2026, "subject": {"id": 7, "name": "Realists"},
+    "facts": {"loot": {"total": 113_117_993_396, "drops": 3_932_189},
+              "clan": {"members_active": 184, "icon_url": "https://cdn/r.gif"},
+              "rank": {"position": 8, "of": 191, "top_percent": 4.2},
+              "persona": {"title": "The Event Clan"}},
+    "media": {"video": {"url": "https://cdn/g7.mp4"}},
+}
+
+
+def test_clan_card_for_owner_and_channel():
+    deliver = _load("_deliver_wrapped_under_test", "scripts/deliver_wrapped.py")
+    owner = deliver.build_clan_message(CLAN_PAYLOAD, "https://www.droptracker.io", to_owner=True)
+    post = deliver.build_clan_message(CLAN_PAYLOAD, "https://www.droptracker.io", to_owner=False)
+    e = owner["embed"]
+    assert e["title"] == "Realists: 2026 DropTracker Wrapped"
+    assert "113.12B GP" in e["description"] and "by 184 members" in e["description"]
+    assert "#8 of 191 clans" in e["description"] and "The Event Clan" in e["description"]
+    assert e["url"] == "https://www.droptracker.io/wrapped/2026/groups/7"
+    # The video URL is the message text, so Discord plays it inline.
+    assert owner["content"] == post["content"] == "https://cdn/g7.mp4"
+    assert [c["label"] for c in owner["components"]] == ["Open the Wrapped", "Edit the design"]
+    assert owner["components"][1]["url"] == "https://www.droptracker.io/groups/7/wrapped"
+    assert [c["label"] for c in post["components"]] == ["Open the Wrapped"]
+    for m in (owner, post):
+        assert "\u2014" not in m["embed"]["description"]   # site copy: no em dashes
+
+    bare = deliver.build_clan_message({"year": 2026, "subject": {"id": 9}, "facts": {}},
+                                      "https://x", to_owner=False)
+    assert bare["content"] is None and "thumbnail" not in bare["embed"]
+
+
+def test_test_footer_names_the_real_recipient():
+    deliver = _load("_deliver_wrapped_under_test", "scripts/deliver_wrapped.py")
+    msg = deliver.build_clan_message(CLAN_PAYLOAD, "https://x", to_owner=False)
+    tagged = deliver.with_test_footer(msg, "Realists (7) recap channel 123")
+    assert tagged["embed"]["footer"]["text"] == "TEST. Would go to Realists (7) recap channel 123"
+    assert "footer" not in msg["embed"]          # the original is untouched
+
+
+def _real_recap_delivery(monkeypatch):
+    """The real account-choice and config rules, over the unit suite's stubs."""
+    return _plug(monkeypatch, "recap_delivery")
+
+
+def test_players_follow_their_monthly_recap_settings(monkeypatch):
+    _real_recap_delivery(monkeypatch)
+    deliver = _load("_deliver_wrapped_under_test", "scripts/deliver_wrapped.py")
+    users = {
+        1: {"discord_id": "111", "accounts": {10: 500, 11: 900}},   # opted in, default: best
+        2: {"discord_id": "222", "accounts": {20: 100, 21: 50}},    # opted in, all accounts
+        3: {"discord_id": "333", "accounts": {30: 10**9}},          # monthly DMs off
+        4: {"discord_id": "444", "accounts": {40: 1, 41: 2}},       # named one account
+        5: {"discord_id": "555", "accounts": {50: 1}},              # no settings at all
+    }
+    prefs = {1: (True, None, ""), 2: (True, None, "all"), 3: (False, None, "all"),
+             4: (True, None, "40")}
+    got = deliver.choose_player_accounts(users, prefs)
+    assert got == [(1, 11, "111"), (2, 20, "222"), (2, 21, "222"), (4, 40, "444")]
+
+
+def test_clan_channel_is_the_monthly_recap_channel(monkeypatch):
+    _real_recap_delivery(monkeypatch)
+    deliver = _load("_deliver_wrapped_under_test", "scripts/deliver_wrapped.py")
+    import types
+    stub = types.SimpleNamespace(is_truthy=lambda v: str(v).strip().lower() in ("true", "1"))
+    monkeypatch.setitem(sys.modules, "utils.group_config", stub)
+    monkeypatch.setattr(sys.modules["utils"], "group_config", stub, raising=False)
+
+    def cfg(d):
+        return lambda key: d.get(key)
+
+    on = {"recaps_enabled": "true"}
+    assert deliver.clan_channel(cfg({**on, "channel_id_to_post_recaps": "123"})) == "123"
+    assert deliver.clan_channel(cfg({**on, "lootboard_channel_id": "456"})) == "456"
+    assert deliver.clan_channel(cfg({**on, "channel_id_to_post_recaps": "0",
+                                     "lootboard_channel_id": "456"})) == "456"
+    assert deliver.clan_channel(cfg({"recaps_enabled": "false",
+                                     "channel_id_to_post_recaps": "123"})) is None
+    assert deliver.clan_channel(cfg({**on})) is None
+
+
 def test_clan_teaser_leads_with_its_moments_and_leaders():
     kinds = ["intro", "total_loot", "monthly", "mvps", "biggest_drops", "moments",
              "events", "event", "persona", "summary"]
