@@ -80,6 +80,9 @@ TOP_MEMBERS = 10
 TOP_BIGGEST = 12
 CLOG_FIRSTS_SHOWN = 12
 AWARD_KEYS = ("clog_slots", "pets", "pbs", "cas", "slayer_tasks", "quests", "deaths", "pvp_kills")
+# Below these a year award reads as a joke ("Most PvP kills: 1"), so it is left out.
+AWARD_MIN = {"clog_slots": 10, "pets": 2, "pbs": 5, "cas": 10, "slayer_tasks": 10,
+             "quests": 5, "deaths": 25, "pvp_kills": 10}
 
 
 def _rows(session, sql: str, params: dict, expanding: Iterable[str] = ()) -> list:
@@ -406,6 +409,10 @@ def _pets(session, roster: list[int], year: int, through: Optional[date],
 # Biggest drops, one row per item
 # --------------------------------------------------------------------------- #
 BIG_ITEM_MIN = 20_000_000   # average value per drop for an item to be a candidate
+# Stackables that are never a "drop" story. Coins also has ~40M rows, so one
+# thin month whose biggest drop was a coin stack sent the item-index read past
+# the DB timeout for the largest clans (group 275, 2026-12-21).
+NOT_BIG_DROP_ITEMS = frozenset({995, 13204})   # Coins, Platinum token
 
 
 def _biggest_drops(session, roster: list[int], months: list, year: int,
@@ -420,8 +427,10 @@ def _biggest_drops(session, roster: list[int], months: list, year: int,
             if drops and int(it.get("loot") or 0) / drops >= BIG_ITEM_MIN and it.get("item_id"):
                 items.add(int(it["item_id"]))
         bd = snap.get("biggest_drop") or {}
-        if bd.get("item_id"):
+        # A quiet month's "biggest" can be a 1-coin stack: hold it to the same bar.
+        if bd.get("item_id") and int(bd.get("value") or 0) >= BIG_ITEM_MIN:
             items.add(int(bd["item_id"]))
+    items -= NOT_BIG_DROP_ITEMS
     if not items:
         return []
     lo, hi = pw.year_bounds(year, through)
@@ -521,11 +530,30 @@ def _fold_awards(months: list[tuple[str, dict]], names: dict) -> list[dict]:
         if key not in sums:
             continue
         pid, value = max(sums[key].items(), key=lambda kv: kv[1])
-        if value <= 0:
+        if value < AWARD_MIN.get(key, 1):
             continue
         out.append({"key": key, "label": labels.get(key), "player_id": pid,
                     "name": names.get(pid), "value": value})
     return out
+
+
+def _agree_with_deaths_page(facts: dict) -> None:
+    """The deaths page counts every death we tracked; awards and the
+    achievements grid fold monthly leaders and counts, which undercount. When
+    the deaths page has a planker, the other pages take its figures, so the
+    story never names two different "most deaths"."""
+    deaths = facts.get("deaths") or {}
+    planker = deaths.get("planker") or {}
+    if not planker.get("deaths"):
+        return
+    ach = facts.get("achievements")
+    if isinstance(ach, dict) and deaths.get("total"):
+        ach["deaths"] = int(deaths["total"])
+    for a in facts.get("awards") or []:
+        if a.get("key") == "deaths":
+            a["name"] = planker.get("name")
+            a["value"] = int(planker["deaths"])
+            a.pop("player_id", None)
 
 
 def _month_cards(session, group_id: int, year: int, through: Optional[date],
@@ -851,6 +879,7 @@ def compute_group_wrapped(session, group_id: int, year: int, *,
         "habits": habits,
         "rank": None,
     }
+    _agree_with_deaths_page(facts)
     facts["persona"] = pick_persona(facts)
     return {
         "scope": SCOPE_GROUP_WRAPPED,
@@ -866,8 +895,13 @@ def compute_group_wrapped(session, group_id: int, year: int, *,
     }
 
 
+PERSONA_MIN_PERCENTILE = 0.6   # a clan must stand out from most clans in its trait
+PERSONA_MIN_CLANS = 10         # fewer stories than this: keep each clan's own pick
+
+
 def apply_ranks(payloads: dict[int, dict]) -> None:
-    """Rank every clan story against the others by year loot, in place."""
+    """Rank every clan story against the others by year loot, in place, and
+    pick each clan's persona against the other clans."""
     order = sorted(payloads, key=lambda g: -int(payloads[g]["facts"]["loot"]["total"] or 0))
     n = len(order)
     for pos, gid in enumerate(order, 1):
@@ -875,6 +909,43 @@ def apply_ranks(payloads: dict[int, dict]) -> None:
             "position": pos, "of": n,
             "top_percent": max(0.1, round(pos / n * 100, 1)) if n else None,
         }
+    apply_personas(payloads)
+
+
+def apply_personas(payloads: dict[int, dict]) -> None:
+    """Each clan's persona is the trait where it is furthest ahead of the
+    other clans (its percentile), not the one whose fixed scale runs largest:
+    on fixed scales nearly every clan was "The Collectors", because any busy
+    clan logs a few hundred new slots in a year."""
+    if len(payloads) < PERSONA_MIN_CLANS:
+        return
+    cands = {gid: {c[1]: c for c in _persona_candidates(p["facts"])}
+             for gid, p in payloads.items()}
+    by_key: dict = defaultdict(list)
+    for gid, cs in cands.items():
+        for key, c in cs.items():
+            by_key[key].append(c[0])
+    n = len(payloads)
+    for gid, cs in cands.items():
+        best = None
+        for key, c in cs.items():
+            if c[0] < 1.0:      # still has to be notable on its own scale
+                continue
+            below = sum(1 for v in by_key[key] if v < c[0])
+            pct = below / max(1, n - 1)   # clans without the trait count as below
+            pct += (n - len(by_key[key])) / max(1, n - 1)
+            pct = min(1.0, pct)
+            if best is None or (pct, c[0]) > (best[0], best[1][0]):
+                best = (pct, c)
+        facts = payloads[gid]["facts"]
+        if best is None or best[0] < PERSONA_MIN_PERCENTILE:
+            facts["persona"] = {"key": "fellowship", "title": "The Fellowship",
+                                "blurb": "A bit of everything, done together.",
+                                "reasons": [], "strength": 0}
+            continue
+        pct, (strength, key, title, blurb, reasons) = best
+        facts["persona"] = {"key": key, "title": title, "blurb": blurb, "reasons": reasons,
+                            "strength": round(strength, 2), "percentile": round(pct, 2)}
 
 
 SCOPE_HISCORES = "wom_hiscores"
