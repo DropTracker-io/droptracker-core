@@ -136,7 +136,8 @@ class TestPut:
         assert (row.event_id, row.group_id, row.status) == (1, 14, "pending")
         stored = json.loads(row.config)
         assert stored["enabled"] is True and stored["placement"] == [100, 50]
-        assert stored["participation"] == {"flat": 0, "per_hour": 0, "min_hours": 0, "max": 0}
+        assert stored["participation"] == {"flat": 0, "per_hour": 0, "min_hours": 0, "max": 0,
+                                          "min_gained": 0, "per_gained": 0, "gained_step": 0}
         audit = next(a for a in s.added if isinstance(a, _RecAudit))
         assert audit.action == "event.points.config" and audit.event_id == 1
         assert s.committed

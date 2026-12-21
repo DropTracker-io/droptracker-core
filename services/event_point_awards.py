@@ -15,7 +15,11 @@ Ties share a place and the next place is skipped (standard competition ranking,
 services/event_effort.py): ``per_hour`` points per EHE hour, an optional
 ``flat`` amount for everyone who took part, a ``min_hours`` floor and a
 per-player ``max``. SOTW/BOTW record no EHE (the race metric IS the effort), so
-there only the flat amount applies, to everyone who gained anything.
+there participation is priced from the race's own gain (XP on a SOTW, KC on a
+BOTW) instead: a ``min_gained`` floor (below it nothing is paid, not even the
+flat amount) and ``per_gained`` points for every whole ``gained_step`` gained
+("10 points per 100k XP"), on top of the flat amount for everyone who gained
+anything. Suggestion #293.
 
 **Clans.** Each clan's payout is its own ``web_event_point_configs`` row: a
 standard event has one (its group's); on a clan-vs-clan event every
@@ -70,6 +74,9 @@ MAX_PLACES = 10
 MAX_POINTS = 1_000_000
 MAX_PER_HOUR = 10_000
 MAX_MIN_HOURS = 1_000
+# SOTW/BOTW gain floor / step, in the race metric (XP or KC). 5B covers a
+# whole-account XP race; nothing real comes close.
+MAX_GAINED = 5_000_000_000
 
 # Deferred auto awards (cold EHE pricing at end) are retried by the lifecycle
 # sweep for this long; after that an admin awards from the manager.
@@ -91,6 +98,11 @@ DEFAULT_POINTS_CONFIG = {
         "per_hour": 0,    # per EHE hour, rounded half-up per player
         "min_hours": 0,   # EHE floor below which nothing is paid (0 = none)
         "max": 0,         # per-player participation cap (0 = uncapped)
+        # SOTW/BOTW only (the race metric: XP or KC). Ignored where EHE is
+        # tracked, exactly as per_hour/min_hours are ignored on a competition.
+        "min_gained": 0,       # gain floor below which nothing is paid (0 = none)
+        "per_gained": 0,       # points per whole gained_step gained
+        "gained_step": 0,      # the step size (0 = no per-gain pricing)
     },
 }
 
@@ -170,7 +182,10 @@ def effective_points_config(raw) -> dict:
         for key, parser in (("flat", lambda v: _int_in(v, 0, MAX_POINTS)),
                             ("max", lambda v: _int_in(v, 0, MAX_POINTS)),
                             ("per_hour", lambda v: _num_in(v, 0, MAX_PER_HOUR)),
-                            ("min_hours", lambda v: _num_in(v, 0, MAX_MIN_HOURS))):
+                            ("min_hours", lambda v: _num_in(v, 0, MAX_MIN_HOURS)),
+                            ("min_gained", lambda v: _int_in(v, 0, MAX_GAINED)),
+                            ("per_gained", lambda v: _int_in(v, 0, MAX_POINTS)),
+                            ("gained_step", lambda v: _int_in(v, 0, MAX_GAINED))):
             parsed = parser(part.get(key))
             if parsed is not None:
                 cfg["participation"][key] = parsed
@@ -212,7 +227,10 @@ def normalize_points_input(body) -> dict:
         for key, lo, hi, whole in (("flat", 0, MAX_POINTS, True),
                                    ("max", 0, MAX_POINTS, True),
                                    ("per_hour", 0, MAX_PER_HOUR, False),
-                                   ("min_hours", 0, MAX_MIN_HOURS, False)):
+                                   ("min_hours", 0, MAX_MIN_HOURS, False),
+                                   ("min_gained", 0, MAX_GAINED, True),
+                                   ("per_gained", 0, MAX_POINTS, True),
+                                   ("gained_step", 0, MAX_GAINED, True)):
             if key not in part:
                 continue
             parsed = (_int_in(part[key], lo, hi) if whole
@@ -245,6 +263,7 @@ def pays_anything(config: dict) -> bool:
         any(int(a or 0) > 0 for a in config.get("placement") or [])
         or float(part.get("per_hour") or 0) > 0
         or int(part.get("flat") or 0) > 0
+        or (int(part.get("per_gained") or 0) > 0 and int(part.get("gained_step") or 0) > 0)
     )
 
 
@@ -294,13 +313,15 @@ def _round_half_up(value: float) -> int:
 
 
 def participation_amount(config: dict, hours: float, took_part: bool,
-                         *, ehe_supported: bool = True) -> int:
+                         *, ehe_supported: bool = True, gained: int = 0) -> int:
     """One player's participation points.
 
     Nothing for someone who didn't take part. With EHE tracked, ``min_hours``
     is a floor (below it nothing is paid, not even the flat amount) and
-    ``per_hour`` prices the hours, rounded half-up; without EHE (SOTW/BOTW)
-    only the flat amount applies. ``max`` caps the total."""
+    ``per_hour`` prices the hours, rounded half-up. Without EHE (SOTW/BOTW)
+    the race gain does the same job: ``min_gained`` is the floor and
+    ``per_gained`` pays per whole ``gained_step`` (rounded down: 150k XP at
+    "10 per 100k" is 10). ``max`` caps the total."""
     part = config.get("participation") or {}
     if not took_part:
         return 0
@@ -311,6 +332,14 @@ def participation_amount(config: dict, hours: float, took_part: bool,
         if min_hours > 0 and hours < min_hours:
             return 0
         amount += _round_half_up(hours * float(part.get("per_hour") or 0))
+    else:
+        gained = max(int(gained or 0), 0)
+        min_gained = int(part.get("min_gained") or 0)
+        if min_gained > 0 and gained < min_gained:
+            return 0
+        step = int(part.get("gained_step") or 0)
+        if step > 0:
+            amount += (gained // step) * int(part.get("per_gained") or 0)
     cap = int(part.get("max") or 0)
     if cap > 0:
         amount = min(amount, cap)
@@ -319,7 +348,8 @@ def participation_amount(config: dict, hours: float, took_part: bool,
 
 def plan_awards(config: dict, *, members: list, placements: dict,
                 hours: dict, took_part: set, clan_member_ids: set,
-                competition: bool = False, ehe_supported: bool = True) -> dict:
+                competition: bool = False, ehe_supported: bool = True,
+                gained: Optional[dict] = None) -> dict:
     """The desired payout for one clan — pure, so preview and award agree by
     construction.
 
@@ -328,13 +358,17 @@ def plan_awards(config: dict, *, members: list, placements: dict,
       player ids on a competition). Only scoring entities appear.
     - ``hours``: ``{player_id: EHE hours}``; ``took_part``: player ids with any
       activity; ``clan_member_ids``: roster players who belong to the clan.
+    - ``gained``: ``{player_id: race gain}`` (XP or KC) on SOTW/BOTW, where
+      it prices participation in place of EHE.
 
     Returns ``{"rows": [...], "skipped": [...]}``. Each row is ``{player_id,
-    player_name, team_id, place, placement, participation, hours, total}``;
+    player_name, team_id, place, placement, participation, hours, gained,
+    total}`` (``hours`` is None without EHE, ``gained`` None with it);
     rows paying nothing are dropped, and roster players who can't be paid for
     a reason worth showing land in ``skipped`` (``not_member`` — the clan pays
     only its own members; ``inactive`` — on a placed team but took no part)."""
     rows, skipped = [], []
+    gained = gained or {}
     active_only = bool(config.get("placement_active_only", True))
     seen: set = set()
     for m in members:
@@ -352,8 +386,10 @@ def plan_awards(config: dict, *, members: list, placements: dict,
                 skipped.append({"player_id": pid, "player_name": m.get("player_name"),
                                 "team_id": m.get("team_id"), "reason": "inactive"})
         player_hours = round(float(hours.get(pid) or 0.0), 2)
+        player_gained = max(int(gained.get(pid) or 0), 0)
         participation = participation_amount(
-            config, player_hours, active, ehe_supported=ehe_supported)
+            config, player_hours, active, ehe_supported=ehe_supported,
+            gained=player_gained)
         if not (placement or participation):
             continue
         if pid not in clan_member_ids:
@@ -368,6 +404,7 @@ def plan_awards(config: dict, *, members: list, placements: dict,
             "placement": placement,
             "participation": participation,
             "hours": player_hours if ehe_supported else None,
+            "gained": None if ehe_supported else player_gained,
             "total": placement + participation,
         })
     rows.sort(key=lambda r: (-r["total"], r["place"] or 10 ** 6,
@@ -645,6 +682,23 @@ def _competition_placements(ranked: list, mode: str) -> dict:
             if isinstance(pid, int)}
 
 
+def _competition_gains(ranked: list) -> dict:
+    """``{player_id: gained}`` over registered standings rows. A player listed
+    twice (a team race can show someone under two teams) keeps the larger
+    figure rather than being paid twice for the same XP."""
+    out: dict = {}
+    for r in ranked or ():
+        pid = r.get("player_id")
+        if not r.get("registered") or pid is None:
+            continue
+        try:
+            value = max(int(r.get("gained") or 0), 0)
+        except (TypeError, ValueError):
+            continue
+        out[int(pid)] = max(out.get(int(pid), 0), value)
+    return out
+
+
 def _ehe_hours(session, event_id: int, player_ids) -> tuple:
     """``({player_id: EHE hours}, rates_known)``, priced exactly like
     web_api/event_effort.py (WOM rate first, our derived rate as fallback)."""
@@ -732,8 +786,13 @@ def compute_plan(session, event, group_id: int, config: dict) -> dict:
     took_part = _took_part(session, event.id, pids)
 
     labels: dict = {}
-    if competition:
+    gained: dict = {}
+    if competition_kind:
+        # Each registered player's race gain (XP / KC), individual or team
+        # race alike — it prices participation where EHE would elsewhere.
         ranked, mode = _competition_standings(session, event)
+        gained = _competition_gains(ranked)
+    if competition:
         placements = _competition_placements(ranked, mode)
         took_part |= {int(r["player_id"]) for r in ranked
                       if r.get("registered") and r.get("player_id") is not None
@@ -750,7 +809,8 @@ def compute_plan(session, event, group_id: int, config: dict) -> dict:
 
     plan = plan_awards(config, members=members, placements=placements, hours=hours,
                        took_part=took_part, clan_member_ids=clan_ids,
-                       competition=competition, ehe_supported=ehe_supported)
+                       competition=competition, ehe_supported=ehe_supported,
+                       gained=gained)
     counts: dict = {}
     for row in plan["rows"]:
         if row["placement"]:

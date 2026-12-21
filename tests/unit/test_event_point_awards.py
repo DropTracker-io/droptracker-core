@@ -41,7 +41,8 @@ class TestEffectiveConfig:
         assert cfg == {
             "enabled": False, "award_mode": "auto", "placement": [],
             "placement_active_only": True,
-            "participation": {"flat": 0, "per_hour": 0, "min_hours": 0, "max": 0},
+            "participation": {"flat": 0, "per_hour": 0, "min_hours": 0, "max": 0,
+                              "min_gained": 0, "per_gained": 0, "gained_step": 0},
         }
 
     def test_defaults_are_a_copy(self):
@@ -63,7 +64,8 @@ class TestEffectiveConfig:
         assert cfg["placement"] == [100, 50, 25]
         assert cfg["placement_active_only"] is False
         assert cfg["participation"] == {"flat": 5, "per_hour": 2.5,
-                                        "min_hours": 1.0, "max": 200}
+                                        "min_hours": 1.0, "max": 200,
+                                        "min_gained": 0, "per_gained": 0, "gained_step": 0}
 
     def test_out_of_range_values_drop_to_defaults(self):
         cfg = epa.effective_points_config({
@@ -72,7 +74,20 @@ class TestEffectiveConfig:
         })
         assert cfg["award_mode"] == "auto"
         assert cfg["placement"] == []
-        assert cfg["participation"] == {"flat": 0, "per_hour": 0, "min_hours": 0, "max": 0}
+        assert cfg["participation"] == {"flat": 0, "per_hour": 0, "min_hours": 0, "max": 0,
+                                        "min_gained": 0, "per_gained": 0, "gained_step": 0}
+
+    def test_reads_gain_pricing(self):
+        cfg = epa.effective_points_config({"participation": {
+            "min_gained": 100_000, "per_gained": 10, "gained_step": 50_000}})
+        assert cfg["participation"]["min_gained"] == 100_000
+        assert cfg["participation"]["per_gained"] == 10
+        assert cfg["participation"]["gained_step"] == 50_000
+        bad = epa.effective_points_config({"participation": {
+            "min_gained": -5, "per_gained": 1.5, "gained_step": 10_000_000_000}})
+        assert bad["participation"]["min_gained"] == 0
+        assert bad["participation"]["per_gained"] == 0
+        assert bad["participation"]["gained_step"] == 0
 
     def test_trailing_zero_places_trimmed(self):
         assert epa.effective_points_config({"placement": [10, 0, 5, 0, 0]})["placement"] == [10, 0, 5]
@@ -103,10 +118,19 @@ class TestNormalizeInput:
         {"participation": {"per_hour": 20_000}},
         {"participation": {"min_hours": -1}},
         {"participation": {"max": True}},
+        {"participation": {"min_gained": 1.5}},
+        {"participation": {"per_gained": -1}},
+        {"participation": {"gained_step": 6_000_000_000}},
     ])
     def test_rejects_invalid(self, body):
         with pytest.raises(epa.PointsConfigError):
             epa.normalize_points_input(body)
+
+    def test_gain_fields_accepted(self):
+        out = epa.normalize_points_input({"participation": {
+            "min_gained": 100_000, "per_gained": 10, "gained_step": 100_000}})
+        assert out["participation"] == {"min_gained": 100_000, "per_gained": 10,
+                                        "gained_step": 100_000}
 
     def test_error_message_names_the_field(self):
         with pytest.raises(epa.PointsConfigError, match="participation.per_hour"):
@@ -127,6 +151,11 @@ class TestConfigPredicates:
         assert epa.pays_anything(_cfg(enabled=True, placement=[0, 5]))
         assert epa.pays_anything(_cfg(enabled=True, participation={"flat": 1}))
         assert epa.pays_anything(_cfg(enabled=True, participation={"per_hour": 0.5}))
+        assert epa.pays_anything(_cfg(enabled=True, participation={
+            "per_gained": 5, "gained_step": 1000}))
+        # A rate with no step (or a step with no rate) pays nothing.
+        assert not epa.pays_anything(_cfg(enabled=True, participation={"per_gained": 5}))
+        assert not epa.pays_anything(_cfg(enabled=True, participation={"gained_step": 1000}))
 
     def test_needs_ehe_pricing(self):
         assert epa.needs_ehe_pricing(_cfg(participation={"per_hour": 1}))
@@ -203,6 +232,31 @@ class TestParticipationAmount:
         cfg = _cfg(participation={"flat": 7, "per_hour": 3, "min_hours": 5})
         assert epa.participation_amount(cfg, 0, True, ehe_supported=False) == 7
 
+    def test_competition_gain_floor(self):
+        cfg = _cfg(participation={"flat": 7, "min_gained": 100_000})
+        assert epa.participation_amount(cfg, 0, True, ehe_supported=False,
+                                        gained=99_999) == 0
+        assert epa.participation_amount(cfg, 0, True, ehe_supported=False,
+                                        gained=100_000) == 7
+
+    def test_competition_pays_per_whole_step(self):
+        cfg = _cfg(participation={"per_gained": 10, "gained_step": 100_000, "max": 45})
+        assert epa.participation_amount(cfg, 0, True, ehe_supported=False,
+                                        gained=150_000) == 10
+        assert epa.participation_amount(cfg, 0, True, ehe_supported=False,
+                                        gained=99_999) == 0
+        # The cap still applies.
+        assert epa.participation_amount(cfg, 0, True, ehe_supported=False,
+                                        gained=900_000) == 45
+        # No part taken, nothing paid, whatever the gain says.
+        assert epa.participation_amount(cfg, 0, False, ehe_supported=False,
+                                        gained=900_000) == 0
+
+    def test_gain_fields_ignored_where_ehe_is_tracked(self):
+        cfg = _cfg(participation={"flat": 3, "min_gained": 1_000,
+                                  "per_gained": 10, "gained_step": 1})
+        assert epa.participation_amount(cfg, 0, True, gained=0) == 3
+
 
 def _members():
     return [
@@ -262,6 +316,30 @@ class TestPlanAwards:
         assert by[2]["placement"] == by[3]["placement"] == 30
         assert by[1]["placement"] == 0 and by[1]["participation"] == 1
         assert by[1]["hours"] is None
+
+    def test_competition_prices_participation_from_gain(self):
+        cfg = _cfg(enabled=True, participation={
+            "flat": 5, "min_gained": 100_000, "per_gained": 1, "gained_step": 50_000})
+        members = [{"player_id": p, "player_name": f"P{p}", "team_id": 99}
+                   for p in (1, 2, 3)]
+        plan = epa.plan_awards(cfg, members=members, placements={},
+                               hours={}, took_part={1, 2, 3}, clan_member_ids={1, 2, 3},
+                               competition=True, ehe_supported=False,
+                               gained={1: 250_000, 2: 40_000, 3: 100_000})
+        by = {r["player_id"]: r for r in plan["rows"]}
+        assert by[1]["participation"] == 10 and by[1]["gained"] == 250_000
+        assert 2 not in by  # under the floor
+        assert by[3]["participation"] == 7
+
+    def test_competition_gains_keeps_the_larger_row(self):
+        gains = epa._competition_gains([
+            {"player_id": 1, "registered": True, "gained": 500},
+            {"player_id": 1, "registered": True, "gained": 900},
+            {"player_id": None, "registered": False, "gained": 10_000},
+            {"player_id": 2, "registered": False, "gained": 10_000},
+            {"player_id": 3, "registered": True, "gained": None},
+        ])
+        assert gains == {1: 900, 3: 0}
 
     def test_duplicate_roster_rows_counted_once(self):
         cfg = _cfg(enabled=True, placement=[10])

@@ -165,6 +165,7 @@ def _awarded_block(s, ev, group_id: int, *, team_names: dict, admin: bool,
                     continue
                 e["participation"] = None
                 e["hours"] = None
+                e["gained"] = None
                 e["total"] = e["placement"]
             if e["player_id"] in hidden:
                 e["player_id"] = None
