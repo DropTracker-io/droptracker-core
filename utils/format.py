@@ -683,9 +683,11 @@ def _replace_inside_code(text, placeholder, value, inline=False):
     return pattern.sub(lambda m: m.group(0).replace(placeholder, value), text)
 
 
-# Discord markdown that a line starts with: quote, small text, header, list.
-# ">>> " is left out on purpose: it already quotes everything after it.
-_LINE_MARKER_RE = re.compile(r"^\s*(?:>|-#|#{1,3}|[-*]|\d+\.)\s+$")
+# Discord markdown that a line starts with: quote, small text, header, list,
+# stacked in any order ("> ## ", "- **", ">>> ## "). A ">>> " is matched but
+# never repeated: it already quotes everything after it.
+_LINE_MARKER_RE = re.compile(r"^\s*(?:(?:>>>|>|-#|#{1,3}|[-*]|\d+\.)\s+)+$")
+_BLOCK_QUOTE_RE = re.compile(r"^\s*>>>\s+")
 # Markdown that wraps text, longest first so "**" is not read as "*".
 _LINE_WRAPPERS = ("***", "**", "__", "~~", "||", "*", "_", "`")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(<?https?://[^)\s>]*>?\)")
@@ -707,14 +709,24 @@ def _spread_multiline(text, placeholder, value):
     quotes the first item only, and "**{item_list}**" or "`{item_list}`"
     breaks at the first newline. So the markdown the template put around the
     placeholder is repeated per line: a line marker ("> ", "-# ", "- ") starts
-    every line, a wrapper ("**", "__", "||", "`") wraps every line. Inside code
-    (a fenced block, or the "`" wrapper) the lines go in as plain text, since
-    code shows links and emoji raw.
+    every line, a wrapper ("**", "__", "||", "`") wraps every line. Markers
+    and wrappers stack: ">>> ## {item_list}" makes every line a heading, and
+    "||**{item_list}**||" wraps every line in both (suggestion #292). Inside
+    code (a fenced block, or the "`" wrapper) the lines go in as plain text,
+    since code shows links and emoji raw.
+
+    A fence that follows other text on its line ("## ```{item_list}```")
+    cannot open a code block in Discord, which then shows the backticks, so
+    there each line becomes inline code instead.
     """
     def fence(match):
         block = match.group(0)
         if placeholder not in block:
             return block
+        line_start = match.string.rfind("\n", 0, match.start()) + 1
+        if (match.string[line_start:match.start()].strip()
+                and block[3:-3].strip() == placeholder):
+            return f"`{placeholder}`"
         plain = plain_markdown(value)
         inner = block[3:-3]
         if inner.startswith(placeholder):
@@ -735,15 +747,22 @@ def _spread_multiline(text, placeholder, value):
         while placeholder in line:
             idx = line.index(placeholder)
             before, line = line[:idx], line[idx + len(placeholder):]
-            wrapper = next((w for w in _LINE_WRAPPERS
-                            if before.endswith(w) and line.startswith(w)), "")
-            pieces = list(items)
-            if wrapper:
+            # Peel wrappers inside out: "||**{x}**||" -> "**", then "||".
+            wrappers = []
+            while True:
+                wrapper = next((w for w in _LINE_WRAPPERS
+                                if before.endswith(w) and line.startswith(w)), "")
+                if not wrapper:
+                    break
+                wrappers.append(wrapper)
                 before, line = before[:-len(wrapper)], line[len(wrapper):]
-                pieces = [plain_markdown(p) if wrapper == "`" else p for p in pieces]
+            pieces = list(items)
+            if "`" in wrappers:
+                pieces = [plain_markdown(p) for p in pieces]
+            for wrapper in wrappers:
                 pieces = [f"{wrapper}{p}{wrapper}" if p.strip() else p for p in pieces]
             prefix = done + before
-            marker = prefix if _LINE_MARKER_RE.match(prefix) else ""
+            marker = _BLOCK_QUOTE_RE.sub("", prefix) if _LINE_MARKER_RE.match(prefix) else ""
             done = prefix + ("\n" + marker).join(pieces)
         out.append(done + line)
     return "\n".join(out)

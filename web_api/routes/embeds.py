@@ -39,7 +39,7 @@ from quart import Blueprint, jsonify
 from db import AuditLog, GroupEmbed
 from db.models import Field as EmbedField
 from services import notification_text
-from web_api.common import abort_problem, db_session, private_no_store
+from web_api.common import _rc, abort_problem, db_session, private_no_store
 from web_api.deps import (
     assert_group_permission,
     assert_group_entitlement,
@@ -433,3 +433,64 @@ async def delete_group_embed(group_id: int, embed_type: str):
 
     await asyncio.to_thread(_apply)
     return private_no_store(jsonify({"ok": True}))
+
+
+@embeds_bp.post("/groups/<int:group_id>/embeds/<embed_type>/test")
+async def send_test_embed(group_id: int, embed_type: str):
+    """Post a sample of this notification to the group's Discord (suggestion #292).
+
+    Uses the SAVED design: the row goes through the real sender, so what lands
+    is exactly what a member's drop would look like (combined posts included).
+    Only queues the row; the core bot sends it within a few seconds.
+    """
+    user_id = current_user_id()
+    _validate_embed_type(embed_type)
+    if group_id == TEMPLATE_GROUP_ID:
+        abort_problem(422, "Not a clan", "The site-wide defaults have no Discord channel to test in.")
+
+    from services.test_notifications import COOLDOWN_SECONDS, TESTABLE_TYPES, queue_test
+
+    if embed_type not in TESTABLE_TYPES:
+        abort_problem(422, "No test for this type",
+                      "A test message is not available for this notification type.")
+
+    def _apply():
+        with db_session() as s:
+            user = load_user(s, user_id)
+            assert_group_permission(s, user_id, group_id, "settings.edit",
+                                    manageable_guild_ids(user_id), user=user)
+            conn = _rc()
+            if conn is not None:
+                try:
+                    key = f"embed_test:{group_id}"
+                    if not conn.set(key, "1", nx=True, ex=COOLDOWN_SECONDS):
+                        return {"ok": False, "reason": "cooldown",
+                                "retry_after": max(int(conn.ttl(key) or 0), 1)}
+                except Exception:
+                    pass
+            requested_by = str(getattr(user, "username", "") or "").strip()
+            result = queue_test(s, group_id=group_id, embed_type=embed_type,
+                                user_id=user_id, requested_by=requested_by)
+            if not result.get("ok") and conn is not None:
+                try:
+                    conn.delete(f"embed_test:{group_id}")  # nothing sent: no cooldown
+                except Exception:
+                    pass
+            return result
+
+    result = await asyncio.to_thread(_apply)
+    reason = result.get("reason")
+    if reason == "cooldown":
+        abort_problem(429, "Slow down",
+                      f"A test was just sent. Try again in {result.get('retry_after')} seconds.")
+    if reason == "no_channel":
+        abort_problem(422, "No channel set",
+                      "Set a Discord channel for this notification type first.")
+    if reason == "no_player":
+        abort_problem(422, "No account to use",
+                      "Claim your in-game name first; the test is posted as your account.")
+    if reason == "no_sample":
+        abort_problem(422, "No test for this type",
+                      "A test message is not available for this notification type right now.")
+    return private_no_store(jsonify({"ok": True, "combined": bool(result.get("combined")),
+                                     "player_name": result.get("player_name")}))

@@ -938,6 +938,33 @@ class TestMultiLineValuesKeepTheTemplatesMarkdown:
     def test_bare_list_is_unchanged(self):
         assert self._r("Loot:\n{item_list}") == "Loot:\n" + self.VALUE
 
+    # Suggestion #292: markdown stacked around the list reaches every line.
+    PLAIN = "Cowhide (104)\nBones (44)"
+
+    def _p(self, template):
+        from utils.format import replace_placeholders_in_text
+
+        return replace_placeholders_in_text(template, {"{item_list}": self.PLAIN})
+
+    def test_block_quote_then_heading_heads_every_line(self):
+        assert self._p(">>> ## {item_list}").splitlines() == [">>> ## Cowhide (104)", "## Bones (44)"]
+
+    def test_list_then_heading_repeats_both(self):
+        assert self._p("- ## {item_list}").splitlines() == ["- ## Cowhide (104)", "- ## Bones (44)"]
+
+    def test_nested_wrappers_wrap_every_line(self):
+        assert self._p("## **__{item_list}__**").splitlines() == [
+            "## **__Cowhide (104)__**", "## **__Bones (44)__**"]
+        assert self._p("||**{item_list}**||").splitlines() == [
+            "||**Cowhide (104)**||", "||**Bones (44)**||"]
+        assert self._p("**`{item_list}`**").splitlines() == ["**`Cowhide (104)`**", "**`Bones (44)`**"]
+
+    def test_fence_after_a_heading_becomes_inline_code(self):
+        assert self._p("## ```{item_list}```").splitlines() == ["## `Cowhide (104)`", "## `Bones (44)`"]
+
+    def test_block_quote_alone_is_not_repeated(self):
+        assert self._p(">>> {item_list}").splitlines() == [">>> Cowhide (104)", "Bones (44)"]
+
     def test_single_line_values_keep_the_old_rules(self):
         from utils.format import replace_placeholders_in_text
 

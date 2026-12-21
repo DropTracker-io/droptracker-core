@@ -182,6 +182,28 @@ class TestCombineDrops:
         assert "(https://oldschool.runescape.wiki/w/Ring_of_wealth_%285%29)" in line
 
 
+class TestSinglePostListValues:
+    """Suggestion #292: a design using {item_list} reads right on a lone post."""
+
+    def test_single_drop_lists_itself(self):
+        values = cn.list_values("drop", None, _drop("Cowhide", 104))
+        assert "[Cowhide]" in values["{item_list}"]
+        assert values["{item_count}"] == "1"
+        assert values["{combined_value}"] == "`104`"
+
+    def test_single_clog_and_ca(self):
+        assert "[Tanzanite fang]" in cn.list_values("clog", None, {"item_name": "Tanzanite fang"})["{item_list}"]
+        ca = cn.list_values("ca", None, {"task_name": "Noxious Foe", "tier": "Easy"})
+        assert "Noxious Foe" in ca["{task_list}"] and ca["{task_count}"] == "1"
+
+    def test_combined_post_uses_the_batch(self):
+        combined = cn.combine("drop", [_drop("A", 10), _drop("B", 20)])
+        assert cn.list_values("drop", combined, {})["{item_count}"] == "2"
+
+    def test_other_types_add_nothing(self):
+        assert cn.list_values("pb", None, {}) == {}
+
+
 class TestCombineAchievements:
     def test_ca_lead_is_the_tier_unlock_then_the_highest_tier(self):
         datas = [
@@ -481,3 +503,87 @@ class TestQueueEndToEnd:
         assert _run(queue.service, a) == 0
         status = queue.statuses()
         assert status[a][0] == "pending" and status[b][0] == "pending"
+
+
+# --- design-editor tests (suggestion #292) --------------------------------------------------------
+
+tn = _load("services.test_notifications", "services/test_notifications.py")
+
+
+class TestEditorTests:
+    def test_rows_are_marked_and_carry_a_batch_when_combined(self):
+        ntype, data = tn.build_rows("drop", group_id=5, player_id=1, player_name="Rinev",
+                                    requested_by="cammo", combine=True)
+        assert ntype == "drop"
+        assert data["test"] is True and data["test_source"] == "editor"
+        assert data["group_id"] == 5 and data["player_name"] == "Rinev"
+        assert len(data["test_batch"]) == 3
+        assert all(b["test"] and b["guid"] != data["guid"] for b in data["test_batch"])
+        assert data["test_loot_value"] > sum(b["total_value"] for b in data["test_batch"])
+
+    def test_no_batch_when_the_group_posts_one_at_a_time(self):
+        _, data = tn.build_rows("clog", group_id=5, player_id=1, player_name="R",
+                                requested_by="", combine=False)
+        assert "test_batch" not in data
+
+    def test_pet_dupe_renders_through_the_pet_sender(self):
+        ntype, data = tn.build_rows("pet_dupe", group_id=5, player_id=1, player_name="R",
+                                    requested_by="", combine=False)
+        assert ntype == "pet" and data["is_duplicate"] is True
+
+    @pytest.mark.parametrize("embed_type", sorted(tn.TESTABLE_TYPES))
+    def test_every_offered_type_has_a_sample(self, embed_type):
+        assert tn.sample_data(embed_type, {"Vorkath": 8061})
+
+    def test_label_names_who_sent_it(self):
+        assert "cammo" in tn.test_label({"test_requested_by": "cammo"})
+        assert "Test notification" in tn.test_label({})
+
+    def test_label_goes_on_the_message_text(self):
+        with_label = ns.NotificationService._with_test_label
+        args, kwargs = with_label("LABEL", ("hi",), {"embed": 1})
+        assert args == ("LABEL\nhi",) and kwargs == {"embed": 1}
+        args, kwargs = with_label("LABEL", (None,), {})
+        assert args == ("LABEL",)
+        args, kwargs = with_label("LABEL", (), {"embed": 1})
+        assert kwargs["content"] == "LABEL"
+
+    def test_scope_hands_out_the_label_once(self):
+        scope = ns._SendScope(1)
+        scope.test_label = "LABEL"
+        assert scope.take_test_label() == "LABEL"
+        assert scope.take_test_label() is None
+
+    def test_a_combined_test_is_combined_and_labelled(self, queue, monkeypatch):
+        monkeypatch.setitem(sys.modules, "services.test_notifications", tn)
+        _, data = tn.build_rows("drop", group_id=5, player_id=1, player_name="R",
+                                requested_by="cammo", combine=True)
+        labels = []
+
+        async def probe(notification, _session):
+            labels.append(ns._send_scope.get().test_label)
+            queue.sent.append((notification.id, ns._COMBINED.get()))
+            notification.status = "sent"
+            _session.commit()
+
+        queue.service.process_notification_with_session = probe
+        a = queue.add("drop", data, 0)
+        assert _run(queue.service, a) == 1
+        combined = queue.sent[0][1]
+        assert combined.count == 4 and combined.data["item_name"] == "Twisted bow"
+        assert labels and "cammo" in labels[0]
+
+    def test_a_dttest_row_is_neither_combined_nor_labelled(self, queue, monkeypatch):
+        monkeypatch.setitem(sys.modules, "services.test_notifications", tn)
+        labels = []
+
+        async def probe(notification, _session):
+            labels.append(ns._send_scope.get().test_label)
+            queue.sent.append((notification.id, ns._COMBINED.get()))
+            notification.status = "sent"
+            _session.commit()
+
+        queue.service.process_notification_with_session = probe
+        a = queue.add("drop", {**_drop("Twisted bow", 1), "test": True}, 0)
+        _run(queue.service, a)
+        assert queue.sent == [(a, None)] and labels == [None]

@@ -172,6 +172,17 @@ class _SendScope:
         self.notification_type = notification_type
         self._sends_per_channel = {}
         self._style = None
+        # A test sent from the website's design editor (suggestion #292): its
+        # first message says so. Set by _process_one_notification.
+        self.test_label = None
+        self.test_labelled = False
+
+    def take_test_label(self):
+        """The test label, once per row (a row can post several messages)."""
+        if not self.test_label or self.test_labelled:
+            return None
+        self.test_labelled = True
+        return self.test_label
 
     def style(self):
         """``(plain_text, member_pings)`` for this row's group, read once per row."""
@@ -1049,6 +1060,17 @@ class NotificationService:
             return None
         return candidate if os.path.exists(candidate) else None
 
+    @staticmethod
+    def _with_test_label(label, args, kwargs):
+        """The message text with the test label on top."""
+        if args:
+            if args[0] is None or isinstance(args[0], str):
+                args = (f"{label}\n{args[0] or ''}".rstrip(),) + tuple(args[1:])
+        elif isinstance(kwargs.get("content"), str) or kwargs.get("content") is None:
+            kwargs = dict(kwargs)
+            kwargs["content"] = f"{label}\n{kwargs.get('content') or ''}".rstrip()
+        return args, kwargs
+
     async def _send(self, channel, *args, **kwargs):
         """``channel.send`` that refuses to lie about having sent something.
 
@@ -1071,6 +1093,9 @@ class NotificationService:
         """
         scope = _send_scope.get()
         plain_text, member_pings = scope.style() if scope is not None else (False, True)
+        label = scope.take_test_label() if scope is not None else None
+        if label:
+            args, kwargs = self._with_test_label(label, args, kwargs)
         if plain_text:
             args, kwargs = self._without_embed(args, kwargs)
         has_text = (args and isinstance(args[0], str)) or isinstance(kwargs.get("content"), str)
@@ -1287,6 +1312,11 @@ class NotificationService:
             rendered = render_layout(layout, replacements)
             if rendered is None:
                 return None
+            scope = _send_scope.get()
+            label = scope.take_test_label() if scope is not None else None
+            if label:
+                # A Components V2 message has no text: the label is a block.
+                rendered["components"].insert(0, {"type": 10, "content": label})
             components = to_interactions_components(rendered)
             if not components:
                 return None
@@ -2170,11 +2200,13 @@ class NotificationService:
 
                 combined_token = _COMBINED.set(combined)
                 try:
-                    scope_token = _send_scope.set(_SendScope(
+                    scope = _SendScope(
                         notification_id,
                         group_id=getattr(locked_notification, "group_id", None),
                         notification_type=getattr(locked_notification, "notification_type", None),
-                    ))
+                    )
+                    scope.test_label = self._editor_test_label(locked_notification)
+                    scope_token = _send_scope.set(scope)
                     try:
                         await asyncio.wait_for(
                             self.process_notification_with_session(locked_notification, db_session),
@@ -2276,13 +2308,46 @@ class NotificationService:
             app_logger.log(log_type="error", data=f"Combine check failed for notification {notification_id}: {exc}", app_name="notification_service", description="combine")
             return None
 
+    @staticmethod
+    def _editor_test_label(notification):
+        """The label for a test sent from the design editor, else None."""
+        try:
+            data = json.loads(getattr(notification, "data", None) or "{}")
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(data, dict) or not data.get("test") or data.get("test_source") != "editor":
+            return None
+        from services.test_notifications import test_label
+
+        return test_label(data)
+
+    def _test_batch_combined(self, db_session, lead):
+        """A design-editor test of a combined post: its sample batch, combined.
+
+        Test rows never join a real batch (``row_can_combine``), so the sample
+        siblings ride along in the row's own data instead."""
+        cn = importlib.import_module("services.combined_notifications")
+        try:
+            data = json.loads(lead.data or "{}")
+            batch = data.get("test_batch") if isinstance(data, dict) else None
+            if not data.get("test") or not isinstance(batch, list) or not batch:
+                return None
+            datas = [data, *[d for d in batch if isinstance(d, dict)]]
+            combined = cn.combine(lead.notification_type, datas,
+                                  loot_value=data.get("test_loot_value"))
+            combined.image_mode = cn.image_mode(db_session, lead.group_id)
+            return combined
+        except Exception as exc:
+            print(f"Test batch for notification {getattr(lead, 'id', None)} failed: {exc}")
+            return None
+
     def _build_combined(self, db_session, lead, followers):
         """The :class:`Combined` for a claimed batch, None for a lone row.
 
         None also when a row's data cannot be read; the caller then sends
         every row on its own."""
         if not followers:
-            return None
+            return self._test_batch_combined(db_session, lead)
         cn = importlib.import_module("services.combined_notifications")
 
         try:
@@ -5082,9 +5147,9 @@ class NotificationService:
             values.update(self._group_points_placeholder_map(data))
             values.update(self._plugin_version_placeholder_map(data))
             combined = self._combined_for("drop")
+            from services.combined_notifications import list_values
+            values.update(list_values("drop", combined, data))
             if combined is not None:
-                from services.combined_notifications import combined_values
-                values.update(combined_values(combined))
                 total_value = combined.combined_value
             self._apply_account_icon(db_session, notification, data, values)
 
@@ -5138,8 +5203,9 @@ class NotificationService:
                                          custom_embeds=upgrade_active, loc=loc,
                                          line=drop_content_line or None,
                                          line_in_embed=drop_line_in_embed)
-            if data.get("test"):
+            if data.get("test") and data.get("test_source") != "editor":
                 # ::dttest (suggestion #221): the real embed, clearly labelled.
+                # (A design-editor test is labelled in _send, for every type.)
                 content = (tr("🧪 **Test notification** requested by {player} with `::dttest` "
                               "— nothing was recorded.", loc, player=formatted_name)
                            + f"\n{content or ''}").rstrip()
@@ -6027,9 +6093,8 @@ class NotificationService:
             value_dict.update(self._group_points_placeholder_map(data))
             value_dict.update(self._plugin_version_placeholder_map(data))
             combined = self._combined_for("ca")
-            if combined is not None:
-                from services.combined_notifications import combined_values
-                value_dict.update(combined_values(combined))
+            from services.combined_notifications import list_values
+            value_dict.update(list_values("ca", combined, data))
             self._apply_account_icon(db_session, notification, data, value_dict)
             video_url = self._maybe_get_video_url(db_session, data)
             value_dict["{video_url}"] = video_url or ""
@@ -6186,9 +6251,8 @@ class NotificationService:
             replacements.update(self._group_points_placeholder_map(data))
             replacements.update(self._plugin_version_placeholder_map(data))
             combined = self._combined_for("clog")
-            if combined is not None:
-                from services.combined_notifications import combined_values
-                replacements.update(combined_values(combined))
+            from services.combined_notifications import list_values
+            replacements.update(list_values("clog", combined, data))
             self._apply_account_icon(db_session, notification, data, replacements)
             video_url = self._maybe_get_video_url(db_session, data)
             replacements["{video_url}"] = video_url or ""

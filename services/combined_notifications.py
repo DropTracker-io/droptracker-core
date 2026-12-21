@@ -413,6 +413,38 @@ def combined_values(combined: Combined) -> dict:
     return values
 
 
+def single_values(notification_type: str, data: dict) -> dict:
+    """The list placeholders for a post that carries one row.
+
+    A design written for combined posts ("{item_list}") must still read right
+    when a kill drops one item, or the group has combining off: the list is
+    that one line, the count is 1 (suggestion #292). Without this the line
+    rendered empty, and adding {item_name} as a workaround doubled the item
+    on combined posts.
+    """
+    from utils.format import format_number
+
+    data = data if isinstance(data, dict) else {}
+    if notification_type == "drop":
+        return {
+            "{item_list}": _drop_line(data),
+            "{item_count}": "1",
+            "{combined_value}": f"`{format_number(_int(data.get('total_value')))}`",
+        }
+    if notification_type == "clog":
+        return {"{item_list}": _clog_line(data), "{item_count}": "1"}
+    if notification_type == "ca":
+        return {"{task_list}": _ca_line(data), "{task_count}": "1"}
+    return {}
+
+
+def list_values(notification_type: str, combined: Optional["Combined"], data: dict) -> dict:
+    """:func:`combined_values` for a combined post, else :func:`single_values`."""
+    if combined is not None:
+        return combined_values(combined)
+    return single_values(notification_type, data)
+
+
 LIST_TOKEN = {"drop": "{item_list}", "clog": "{item_list}", "ca": "{task_list}"}
 LIST_FIELD_NAME = {
     "drop": msg("Loot ({count})"),
