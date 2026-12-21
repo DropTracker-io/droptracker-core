@@ -32,9 +32,12 @@ def _wants():
 def test_plan_roles_creates_then_keeps():
     acts = esr.plan_roles(_wants(), [], {}, set())
     assert [(a.kind, a.key, a.name) for a in acts] == [
-        ("create", "7:base", "Realists"), ("create", "7:staff", "Realists - Staff")]
-    roles = [{"id": "10", "name": "Realists"}, {"id": "11", "name": "Realists - Staff"}]
-    acts = esr.plan_roles(_wants(), roles, {"7:base": "10", "7:staff": "11"}, set())
+        ("create", "7:base", "Realists"), ("create", "7:staff", "Realists - Staff"),
+        ("create", "all:staff", "Clan Staff")]
+    assert esr.plan_roles({}, [], {}, set()) == []  # no clans, no global role
+    roles = [{"id": "10", "name": "Realists"}, {"id": "11", "name": "Realists - Staff"},
+             {"id": "12", "name": "Clan Staff"}]
+    acts = esr.plan_roles(_wants(), roles, {"7:base": "10", "7:staff": "11", "all:staff": "12"}, set())
     assert {a.kind for a in acts} == {"keep"}
 
 
@@ -124,14 +127,14 @@ def test_sync_guild_end_to_end(monkeypatch):
         return [_m("1"), _m("3"), _m("8", ["99"])]
 
     stats = asyncio.run(esr.sync_guild(http, redis, "g", _wants(), {"99": "Realists"}, members))
-    assert stats["created"] == 2 and stats["added"] == 3 and stats["removed"] == 0
+    assert stats["created"] == 3 and stats["added"] == 4  # 1, 3 base; 3 staff + Clan Staff and stats["removed"] == 0
     creates = [c for c in http.calls if c[0] == "create"]
     assert all(c[2] == "0" for c in creates)  # no permissions on the new roles
     # The roster role 99 was never taken from anyone, only shown separately.
     assert not any(c[0] == "remove" for c in http.calls)
     assert ("modify", "99", {"hoist": True, "name": "Realists - Roster"}) in http.calls
     assert stats["roster_fixed"] == 1
-    assert set(redis.h[esr.ROLE_MAP_KEY.format("g")]) == {"7:base", "7:staff"}
+    assert set(redis.h[esr.ROLE_MAP_KEY.format("g")]) == {"7:base", "7:staff", "all:staff"}
 
 
 async def _no_sleep(*_a, **_k):
@@ -215,3 +218,19 @@ def test_sync_guild_writes_overwrites(monkeypatch):
     acc = esr.ChannelAccess(team_channels={7: [("600", "text")]})
     stats = asyncio.run(esr.sync_guild(http, redis, "g", _wants(), {}, members, acc))
     assert stats["overwrites"] == 1 and ("perm", "600", "11", esr.TEXT_ALLOW, 0) in http.calls
+
+
+def test_clan_staff_role_goes_to_every_clans_staff():
+    wants = {7: ClanWant(7, "Realists", base={"1", "3"}, staff={"3"}),
+             8: ClanWant(8, "Renatus", base={"4", "5"}, staff={"5"})}
+    rm = {"7:base": "10", "7:staff": "11", "8:base": "20", "8:staff": "21", "all:staff": "30"}
+    members = [_m("1"), _m("3"), _m("5"), _m("6", ["30"])]
+    plan = esr.plan_members(wants, rm, members, managed_role_ids=set(rm.values()))
+    assert ("3", "30") in plan.adds and ("5", "30") in plan.adds and ("1", "30") not in plan.adds
+    assert ("6", "30") in plan.removes  # no longer anyone's staff
+
+
+def test_clan_staff_role_sees_clan_staff_channel():
+    acc = esr.ChannelAccess(staff_channel_id="500")
+    plan = esr.plan_overwrites(acc, {"7:staff": "11", "all:staff": "30"}, [{"id": "500"}])
+    assert {r for _c, r, _a, _d in plan} == {"11", "30"}

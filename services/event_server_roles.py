@@ -8,10 +8,12 @@ in an event server, and the one that opens the clan's team channel):
 * **"{Clan}"**, the base role: everyone in the clan on DropTracker with a linked
   Discord, everyone on the clan's event roster, and the clan's staff.
 * **"{Clan} - Staff"**: the clan's owner, admins and event managers on the site.
+* **"Clan Staff"**: one role for every clan's staff together, to ping them all.
 
 Each Staff role also sees its own clan's team channels (text and voice), even
 when nobody on staff is rostered, and every Staff role plus Event Staff sees the
-server's #clan-staff channel (``event_servers.channels["clan_staff"]``). Those
+server's #clan-staff channel (``event_servers.channels["clan_staff"]``), as
+does "Clan Staff". Those
 overwrites are only ever added to, never taken away.
 
 Only the roster role is shown separately in the member list (hoisted, set here
@@ -42,6 +44,9 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 STAFF_SUFFIX = " - Staff"
+#: One role held by every clan's staff, so they can be pinged together.
+ALL_STAFF_KEY = "all:staff"
+ALL_STAFF_NAME = "Clan Staff"
 #: The core bot's per-team role in an event server (see team_role_name()).
 ROSTER_SUFFIX = " - Roster"
 REASON = "DropTracker event server clan roles"
@@ -329,6 +334,8 @@ def plan_roles(wants: Mapping[int, ClanWant], roles: List[Mapping[str, Any]],
         base, staff = role_names(wants[gid].name)
         wanted.append((f"{gid}:base", base, wants[gid].color))
         wanted.append((f"{gid}:staff", staff, 0))
+    if wants:
+        wanted.append((ALL_STAFF_KEY, ALL_STAFF_NAME, 0))
     resolved: Dict[str, Optional[str]] = {}
     for key, _name, _c in wanted:  # ids first, so a name never steals a recorded role
         rid = str(role_map.get(key) or "")
@@ -378,6 +385,11 @@ def plan_members(wants: Mapping[int, ClanWant], role_map: Mapping[str, str],
         if staff_id:
             for d in want.staff:
                 owed.setdefault(str(d), set()).add(str(staff_id))
+    all_staff_id = role_map.get(ALL_STAFF_KEY)
+    if all_staff_id:
+        for want in wants.values():
+            for d in want.staff:
+                owed.setdefault(str(d), set()).add(str(all_staff_id))
     plan = MemberPlan()
     for m in members:
         user = m.get("user") or {}
