@@ -173,18 +173,24 @@ def _block(bid: str, btype: str, **props) -> dict:
 
 def template_for(ev) -> dict:
     kind = (getattr(ev, "kind", None) or "standard").lower()
+    mode = (getattr(ev, "mode", None) or "").lower()
+    # Loot sweep's board is its item matrix: the most useful thing it has,
+    # and the only place visitors see what counts before the start.
     has_board = bool(getattr(ev, "has_bingo", False)) or kind in (
-        "bingo", "board_game", "conquest",
+        "bingo", "board_game", "conquest", "loot_sweep",
     )
-    blocks = [_block("hero", "event_hero")]
-    if kind in ("sotw", "botw", "loot_sweep", "loot_rush"):
+    blocks = [_block("hero", "event_hero"), _block("glance", "event_stats")]
+    # Races between players read best as a player leaderboard; anything
+    # fought between teams or clans as team standings.
+    if kind in ("sotw", "botw", "loot_sweep", "loot_rush") and mode != "clan_vs_clan":
         blocks.append(_block("leaderboard", "event_leaderboard", limit=25))
     else:
         blocks.append(_block("standings", "event_team_standings"))
     if has_board:
         blocks.append(_block("board", "event_board"))
     blocks.append(_block("feed", "event_feed", width="two_thirds"))
-    blocks.append(_block("rules", "event_rules", width="third"))
+    # The header already shows the description.
+    blocks.append(_block("rules", "event_rules", width="third", show_description=False))
     blocks.append(_block("signup", "event_signup"))
     return {
         "version": 1,

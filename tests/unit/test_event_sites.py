@@ -81,8 +81,37 @@ def test_every_kind_has_a_valid_template(kind, has_bingo):
     out = validate_layout(es.template_for(ev), "event")
     types = [b["type"] for b in out["blocks"]]
     assert types[0] == "event_hero"
-    assert ("event_board" in types) == (has_bingo or kind in ("bingo", "board_game", "conquest"))
+    assert ("event_board" in types) == (
+        has_bingo or kind in ("bingo", "board_game", "conquest", "loot_sweep")
+    )
+    assert "event_stats" in types
     assert out["theme"]["preset"] == "dusk"
+
+
+@pytest.mark.parametrize("mode,ranking", [
+    ("clan_vs_clan", "event_team_standings"),
+    ("solo", "event_leaderboard"),
+    (None, "event_leaderboard"),
+])
+def test_loot_sweep_template_ranks_clans_in_clan_vs_clan(mode, ranking):
+    out = validate_layout(es.template_for(SimpleNamespace(kind="loot_sweep", mode=mode)), "event")
+    types = [b["type"] for b in out["blocks"]]
+    assert ranking in types
+    assert {"event_team_standings", "event_leaderboard"} - {ranking} & set(types) == set()
+    rules = next(b for b in out["blocks"] if b["type"] == "event_rules")
+    assert rules["show_description"] is False  # the header already shows it
+
+
+def test_event_stats_keeps_known_keys_in_order():
+    out = validate_layout(
+        _layout({"id": "g", "type": "event_stats", "stats": ["sweep_sets", "bogus", "teams", "teams"]}),
+        "event",
+    )
+    assert out["blocks"][0]["stats"] == ["sweep_sets", "teams"]
+    out = validate_layout(_layout({"id": "g", "type": "event_stats"}), "event")
+    from web_api import page_layouts_shared as pls
+
+    assert out["blocks"][0]["stats"] == list(pls.EVENT_STATS_DEFAULT)
 
 
 # --- resolving an event address ----------------------------------------------

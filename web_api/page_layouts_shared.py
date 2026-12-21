@@ -208,6 +208,14 @@ PLAYER_STATS = (
 # What the stats block shows when someone adds it: the classic four.
 GROUP_STATS_DEFAULT = ("members", "rank", "monthly_loot", "top_player")
 PLAYER_STATS_DEFAULT = ("monthly_loot", "rank", "clan_points", "top_npc")
+# Event sites: the "at a glance" tiles (event_stats). The sweep_* keys only
+# show on loot sweep events, tasks only on the others; prize_pot only when the
+# event advertises its pot.
+EVENT_STATS = (
+    "teams", "players", "starts", "ends", "duration", "signups_close",
+    "roster_min", "tasks", "sweep_sets", "sweep_items", "prize_pot",
+)
+EVENT_STATS_DEFAULT = ("teams", "duration", "signups_close", "roster_min")
 STAT_COLUMNS = ("auto", "2", "3", "4")
 # How a stat tile is drawn. "auto" fills it on dark surfaces and outlines it
 # on the light ones (parchment, scroll), where a fill clashes with the art.
@@ -394,6 +402,11 @@ _EVENT: dict[str, tuple[str, tuple, str, dict[str, Spec]]] = {
         "show_dates": boolean(True),
         "show_countdown": boolean(True),
         "align": enum(ALIGNS, "center"),
+    }),
+    "event_stats": ("Event at a glance", ("event",), "plain", {
+        "stats": key_list(EVENT_STATS, EVENT_STATS_DEFAULT, 8),
+        "columns": enum(STAT_COLUMNS, "auto"),
+        "tile_style": enum(STAT_TILE_STYLES, "auto"),
     }),
     "event_team_standings": ("Team standings", ("event",), "card", {
         "limit": int_range(1, 50, 10),
