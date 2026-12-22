@@ -249,7 +249,8 @@ class StopLink(Exception):
     """Stop working on this link for now (names off, disconnected, no scope)."""
 
 
-def _push_one(session, client, link, discord_id: str, desired: Optional[Desired], stats: dict) -> None:
+def _push_one(session, client, link, discord_id: str, desired: Optional[Desired], stats: dict,
+              retry: bool = False) -> None:
     from services.guildtracker_link import mark_guild_disconnected
     from utils import guildtracker as gt
 
@@ -259,9 +260,12 @@ def _push_one(session, client, link, discord_id: str, desired: Optional[Desired]
             client.delete_ign(link.guild_id, discord_id)
             stats["deleted"] += 1
         else:
-            client.put_ign(link.guild_id, discord_id, desired.ign, list(desired.alts))
+            client.put_ign(link.guild_id, discord_id, desired.ign, list(desired.alts),
+                           **({"retry": True} if retry else {}))
             stats["put"] += 1
-        clear_issues(session, gid, discord_id, _PUSH_ISSUES)
+        # A nickname that still can't be changed comes back as a fresh event.
+        clear_issues(session, gid, discord_id, (*_PUSH_ISSUES, "nickname_failed") if retry or desired is None
+                     else _PUSH_ISSUES)
         _save_state(session, gid, discord_id, desired)
         if link.names_off_at is not None:
             link.names_off_at = None
@@ -398,11 +402,17 @@ def full_sync(session, client, link, stats: Optional[dict] = None, now: Optional
         if name and name.casefold() not in claimed.get(uid, set()):
             record_issue(session, gid, uid, "unclaimed_name", name)
 
+    # Nicknames Discord refused last time: try again, the server may have
+    # fixed the bot's role since.
+    failed = {str(d) for (d,) in session.query(GuildTrackerNameIssue.discord_user_id).filter(
+        GuildTrackerNameIssue.group_id == gid, GuildTrackerNameIssue.kind == "nickname_failed").all()}
     puts, deletes = diff(desired, remote)
+    putting = {uid for uid, _w in puts}
+    puts += [(uid, desired[uid]) for uid in sorted(failed) if uid in desired and uid not in putting]
     stats["unchanged"] += len(desired) - len(puts)
     try:
         for uid, want in puts:
-            _push_one(session, client, link, uid, want, stats)
+            _push_one(session, client, link, uid, want, stats, retry=uid in failed)
         for uid in deletes:
             _push_one(session, client, link, uid, None, stats)
     except StopLink:

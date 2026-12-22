@@ -33,6 +33,7 @@ from web_api.deps import (assert_group_permission, current_user_id, is_superadmi
 guildtracker_bp = Blueprint("v1_guildtracker", __name__)
 
 CONNECT_URL = "https://guildtracker.app/dashboard/{guild_id}/integrations"
+NAMES_URL = "https://guildtracker.app/dashboard/{guild_id}/m/ign"
 ISSUE_LIMIT = 50
 _ISSUE_KINDS = ("nickname_failed", "name_taken", "member_owned", "blocked_name", "unclaimed_name")
 
@@ -93,6 +94,12 @@ def _card(s, group, user) -> dict:
         "connected": False,
     }
     link = s.get(GuildTrackerLink, gid)
+    if link is None or not link.connected or (guild_id and link.guild_id != guild_id):
+        # An admin is probably connecting it right now: look at once.
+        from services.guildtracker_link import request_link_check
+
+        if guild_id:
+            request_link_check()
     if link is None or (guild_id and link.guild_id != guild_id):
         return out
     names_allowed = has_scope(link.scopes, SCOPE_NAMES_WRITE)
@@ -105,6 +112,7 @@ def _card(s, group, user) -> dict:
         "last_seen_at": _iso(link.last_seen_at),
         "names": {
             "allowed": names_allowed,
+            "settings_url": NAMES_URL.format(guild_id=link.guild_id),
             "this_clan": bool(link.names_source),
             "switched_off": link.names_off_at is not None,
             "last_full_sync_at": _iso(link.last_full_sync_at),

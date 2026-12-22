@@ -92,6 +92,11 @@ def handle_event(session, event: dict, links: _Links, voice_ctx, stats: dict) ->
         return
     gid = names_clan.group_id
     if etype == "ign.nickname_failed":
+        if data.get("reason") == "not_in_server":
+            # Clan members who aren't on the Discord server are normal, not a
+            # problem to list. GuildTracker names them if they join.
+            clear_issues(session, gid, uid, ("nickname_failed",))
+            return
         record_issue(session, gid, uid, "nickname_failed", str(data.get("reason") or "unknown"))
     elif etype == "ign.updated":
         if data.get("source") == "app":

@@ -1616,7 +1616,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "label": "Channels that don't count",
         "category": "guildtracker",
         "type": "csv",
-        "help": "Voice channels where time never earns points. Paste channel IDs, separated by commas.",
+        "help": "Voice channels where time never earns points.",
         "default": "",
     },
 

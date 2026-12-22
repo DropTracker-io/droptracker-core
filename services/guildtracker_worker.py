@@ -3,7 +3,8 @@
 
 Each pass (every ~30 s; immediately again while the event log has more):
 
-1. every 5 min: which clans are connected (services/guildtracker_link.py);
+1. every 5 min (or at once while an admin is waiting on the settings card):
+   which clans are connected (services/guildtracker_link.py);
 2. read the event log (services/guildtracker_events.py): voice points, name
    problems;
 3. members marked dirty (claims, hides, main picks) -> recompute mains, push
@@ -174,12 +175,13 @@ def run_pass(session, client, state: WorkerState, now: Optional[datetime] = None
     """One pass. Returns stats; ``stats["has_more"]`` means call again now."""
     from services import guildtracker_names as names
     from services.guildtracker_events import read_pass
-    from services.guildtracker_link import sync_links
+    from services.guildtracker_link import sync_links, take_link_check
 
     now = now or datetime.utcnow()
     mono = time.monotonic() if mono is None else mono
     out: dict = {}
-    if mono - state.last_link_sync >= LINK_SYNC_EVERY or not state.last_link_sync:
+    asked = take_link_check()
+    if asked or mono - state.last_link_sync >= LINK_SYNC_EVERY or not state.last_link_sync:
         plan = sync_links(session, client, now)
         session.commit()
         state.last_link_sync = mono

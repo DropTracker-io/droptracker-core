@@ -293,18 +293,17 @@ class GuildTrackerClient:
     def igns(self, guild_id) -> list[dict]:
         return list(self._pages(f"/guilds/{sid(guild_id)}/igns", {"limit": 1000}))
 
-    # No single-member GET /igns/<uid> helper on purpose: GuildTracker answers
-    # 404 "not_found" both for "no name for that member" and "server not
-    # connected", so a caller could not tell them apart (noted on t514). The
-    # list endpoint above has no such ambiguity.
-
     def lookup_igns(self, guild_id, names: list[str]) -> dict:
         names = [str(n) for n in names][:500]
         body = self.request("POST", f"/guilds/{sid(guild_id)}/igns/lookup", json={"names": names})
         return {k: str(v) for k, v in (body.get("matches") or {}).items()}
 
-    def put_ign(self, guild_id, user_id, ign: str, alts: Optional[list[str]] = None) -> dict:
+    def put_ign(self, guild_id, user_id, ign: str, alts: Optional[list[str]] = None,
+                retry: bool = False) -> dict:
+        """``retry``: try the nickname again even if the name is unchanged."""
         payload: dict = {"ign": ign}
+        if retry:
+            payload["retry"] = True
         if alts is not None:
             payload["alts"] = list(alts)
         return self.request("PUT", f"/guilds/{sid(guild_id)}/igns/{sid(user_id)}", json=payload)

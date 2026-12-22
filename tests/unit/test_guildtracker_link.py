@@ -79,8 +79,10 @@ class FakeClient:
         self.calls.append(("igns", guild_id))
         return list(self._igns.get(str(guild_id), []))
 
-    def put_ign(self, guild_id, uid, ign, alts=None):
+    def put_ign(self, guild_id, uid, ign, alts=None, retry=False):
         self.calls.append(("put", str(uid), ign, tuple(alts or ())))
+        if retry:
+            self.calls.append(("retried", str(uid)))
         err = self.errors.get(str(uid))
         if err:
             raise err
@@ -253,6 +255,49 @@ class TestNames:
         assert link.resync_requested_at is not None
         assert not [c for c in client.calls if c[0] == "put"]   # the sweep itself pushes nothing
 
+    def test_link_sync_follows_the_names_switch(self, mods, s):
+        L = mods["guildtracker_link"]
+        link = setup_names(mods, s)
+        link.resync_requested_at = None
+        L.sync_links(s, FakeClient([{**remote("900"), "names_enabled": False}]), NOW)
+        assert link.names_off_at == NOW and link.resync_requested_at is None
+        # On again: resumes at once, without waiting for the 30 minute probe.
+        L.sync_links(s, FakeClient([{**remote("900"), "names_enabled": True}]), NOW)
+        assert link.names_off_at is None and link.resync_requested_at == NOW
+
+    def test_link_check_wakes_the_worker_once(self, mods):
+        L = mods["guildtracker_link"]
+
+        class R(dict):
+            def set(self, k, v, ex=None):
+                self[k] = v
+
+            def delete(self, k):
+                return 1 if self.pop(k, None) else 0
+
+        r = R()
+        L.request_link_check(r)
+        assert L.take_link_check(r) and not L.take_link_check(r)
+
+    def test_full_sync_retries_refused_nicknames(self, mods, s):
+        N = mods["guildtracker_names"]
+        link = setup_names(mods, s)
+        N.record_issue(s, 10, "501", "nickname_failed", "missing_permission")
+        s.commit()
+        client = FakeClient(igns={"900": [{"user_id": "501", "ign": "One", "alts": [], "source": "app"}]})
+        N.full_sync(s, client, link, now=NOW)
+        s.commit()
+        assert ("retried", "501") in client.calls and ("retried", "500") not in client.calls
+        assert not s.execute(text("SELECT 1 FROM guildtracker_name_issues WHERE discord_user_id='501'")).fetchall()
+
+    def test_member_not_on_the_server_is_not_a_problem(self, mods, s):
+        E = mods["guildtracker_events"]
+        setup_names(mods, s)
+        E.read_pass(s, FakeClient(events=[{"data": [
+            {"id": "5", "type": "ign.nickname_failed", "guild_id": "900",
+             "data": {"user_id": "501", "reason": "not_in_server"}}], "next": "5", "has_more": False}]), NOW)
+        assert not s.execute(text("SELECT 1 FROM guildtracker_name_issues")).fetchall()
+
     def test_404_disconnects(self, mods, s):
         from utils import guildtracker as gt
 
@@ -406,6 +451,7 @@ class TestEvents:
         W = mods["guildtracker_worker"]
         N = mods["guildtracker_names"]
         monkeypatch.setattr(N, "pop_due_users", lambda: [])
+        monkeypatch.setattr(mods["guildtracker_link"], "take_link_check", lambda: False)
         setup_names(mods, s)
         client = FakeClient([remote("900")])
         out = W.run_pass(s, client, W.WorkerState(), now=NOW, mono=1000.0)
@@ -444,11 +490,14 @@ class TestCard:
         for word in ("api", "webhook", "developer"):
             assert word not in text_blob.replace("guildtracker.app", "")
 
-    def test_card_not_connected(self, mods, s):
+    def test_card_not_connected(self, mods, s, monkeypatch):
         from types import SimpleNamespace
 
         from web_api.routes import guildtracker as route
 
+        asked = []
+        monkeypatch.setattr(mods["guildtracker_link"], "request_link_check", lambda: asked.append(1))
         group = SimpleNamespace(group_id=20, guild_id="321", group_name="G20")
         card = route._card(s, group, None)
         assert card["connected"] is False and "321" in card["connect_url"]
+        assert asked   # the worker looks for the new connection on its next pass

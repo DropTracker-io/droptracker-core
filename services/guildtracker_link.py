@@ -57,6 +57,8 @@ class LinkPlan:
     disconnect: list = field(default_factory=list)       # group ids
     newly_connected: list = field(default_factory=list)  # group ids (full name sync)
     unmapped_guilds: list = field(default_factory=list)
+    # group_id -> is the server's nickname feature on? Absent = not told.
+    names_enabled: dict = field(default_factory=dict)
 
 
 def _norm_guild(value) -> Optional[str]:
@@ -117,6 +119,8 @@ def plan_links(remote: Iterable[dict], groups_by_guild: dict, existing: Iterable
                 "disconnected_at": None,
             }
             plan.upserts[group_id] = fields
+            if isinstance(g.get("names_enabled"), bool):
+                plan.names_enabled[group_id] = g["names_enabled"]
             if row is None or not row.connected or row.guild_id != gid:
                 plan.newly_connected.append(group_id)
 
@@ -179,6 +183,13 @@ def apply_plan(session, plan: LinkPlan, now: datetime) -> None:
         if group_id in plan.newly_connected:
             row.resync_requested_at = now
             row.names_off_at = None
+        names_on = plan.names_enabled.get(group_id)
+        if names_on is False and row.names_off_at is None:
+            row.names_off_at = now
+        elif names_on is True and row.names_off_at is not None:
+            # Switched back on: push everything now, not at the next probe.
+            row.names_off_at = None
+            row.resync_requested_at = now
     for group_id in plan.disconnect:
         mark_disconnected(session, group_id, now)
 
@@ -226,6 +237,35 @@ def sync_links(session, client=None, now: Optional[datetime] = None) -> LinkPlan
             log.info("guildtracker: server %s connected but no clan uses it", gid)
     apply_plan(session, plan, now)
     return plan
+
+
+CHECK_KEY = "gt:links:check"
+
+
+def request_link_check(r=None) -> None:
+    """Someone is looking at a "not connected" card: have the worker look for
+    new connections on its next pass instead of within five minutes. One
+    Redis write, never raises."""
+    try:
+        if r is None:
+            from utils.redis import redis_client
+
+            r = getattr(redis_client, "client", None)
+        if r is not None:
+            r.set(CHECK_KEY, "1", ex=300)
+    except Exception:
+        pass
+
+
+def take_link_check(r=None) -> bool:
+    try:
+        if r is None:
+            from utils.redis import redis_client
+
+            r = getattr(redis_client, "client", None)
+        return bool(r is not None and r.delete(CHECK_KEY))
+    except Exception:
+        return False
 
 
 def set_names_clan(session, group_id: int) -> Optional[int]:
