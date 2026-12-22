@@ -309,11 +309,6 @@ def check_edit_allowed(body_keys: Iterable[str], *, is_admin: bool, is_maintaine
         )
 
 
-def can_view_directory(*, is_admin: bool, maintains_any: bool) -> bool:
-    """While /tools is a staff preview, staff and maintainers can open it."""
-    return is_admin or maintains_any
-
-
 def visible_to(listing_visible: bool, *, is_admin: bool, is_maintainer: bool) -> bool:
     """Hidden listings show only to staff and that listing's own maintainers."""
     return listing_visible or is_admin or is_maintainer

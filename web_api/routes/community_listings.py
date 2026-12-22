@@ -1,10 +1,10 @@
 """Tools & communities directory (/tools on the site): staff and maintainer CRUD (web146a).
 
-The page is a staff preview for now, so even reads need a session: superadmins
-see everything, and a listing's maintainers can open the page and edit their
-own listings. Field rules live in web_api/community_listings.py.
+The directory is public, no session needed. Hidden listings, the edit flags and
+the maintainer lists only go to staff and to that listing's own maintainers.
+Field rules live in web_api/community_listings.py.
 
-  GET    /api/v1/tools/listings                          -> { listings, sections, can_admin }
+  GET    /api/v1/tools/listings                          public -> { listings, sections, can_admin }
   POST   /api/v1/tools/listings                          superadmin; full listing
   PATCH  /api/v1/tools/listings/{id}                     superadmin, or maintainer (content fields)
   DELETE /api/v1/tools/listings/{id}                     superadmin
@@ -25,7 +25,6 @@ from quart import Blueprint, jsonify
 from web_api.common import abort_problem, db_session, private_no_store
 from web_api.community_listings import (
     ListingError,
-    can_view_directory,
     check_edit_allowed,
     check_section_removable,
     parse_json_list,
@@ -33,7 +32,7 @@ from web_api.community_listings import (
     validate_section,
     visible_to,
 )
-from web_api.deps import current_user_id, is_superadmin, json_body, load_user
+from web_api.deps import current_user_id, is_superadmin, json_body, load_user, optional_user_id
 
 community_listings_bp = Blueprint("v1_community_listings", __name__)
 
@@ -148,16 +147,13 @@ def _get_listing(s, listing_id: int):
 
 @community_listings_bp.get("/tools/listings")
 async def list_listings():
-    actor = current_user_id()
+    actor = optional_user_id()  # None = signed out; 0 is a real account
 
     def _load():
         Listing, _ = _models()
         with db_session() as s:
-            admin = is_superadmin(load_user(s, actor))
-            mine = _maintained_ids(s, actor)
-            if not can_view_directory(is_admin=admin, maintains_any=bool(mine)):
-                abort_problem(403, "Forbidden", "This page is a staff preview.",
-                              extra={"code": "staff_required"})
+            admin = actor is not None and is_superadmin(load_user(s, actor))
+            mine = _maintained_ids(s, actor) if actor is not None else set()
             rows = s.query(Listing).order_by(Listing.sort_order, Listing.id).all()
             listings = []
             for row in rows:

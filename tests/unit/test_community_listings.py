@@ -8,7 +8,6 @@ from web_api.community_listings import (
     MAINTAINER_FIELDS,
     SECTIONS,
     ListingError,
-    can_view_directory,
     check_edit_allowed,
     check_section_removable,
     parse_json_list,
@@ -162,11 +161,6 @@ class TestPermissions:
         with pytest.raises(ListingError) as exc:
             check_edit_allowed(["summary"], is_admin=False, is_maintainer=False)
         assert exc.value.status == 403
-
-    def test_preview_page_open_to_staff_and_maintainers_only(self):
-        assert can_view_directory(is_admin=True, maintains_any=False)
-        assert can_view_directory(is_admin=False, maintains_any=True)
-        assert not can_view_directory(is_admin=False, maintains_any=False)
 
     def test_hidden_listing_visibility(self):
         assert visible_to(True, is_admin=False, is_maintainer=False)
