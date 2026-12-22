@@ -4,6 +4,8 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
 
+from utils.display_kc import display_kc_fields
+
 from .common import (
     is_side_world,
     get_world_model,
@@ -529,6 +531,7 @@ async def pet_processor(pet_data, external_session=None, world_type="main"):
                 "source": source,
                 "npc_name": npc_name,
                 "killcount": killcount,
+                **display_kc_fields(pet_data),
                 "milestone": milestone,
                 "duplicate": duplicate,
                 "previously_owned": previously_owned,
@@ -574,6 +577,7 @@ async def pet_processor(pet_data, external_session=None, world_type="main"):
                     "source": source,
                     "npc_name": npc_name,
                     "killcount": killcount,
+                    **display_kc_fields(pet_data),
                     "milestone": milestone,
                     "duplicate": duplicate,
                     "image_url": dl_path,

@@ -249,6 +249,15 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "help": "Show the member's game mode (ironman, hardcore, ultimate, group ironman) as an icon before their name in notifications. Only where Discord can draw it: the title, description, fields and message text, not an embed's author or footer line. Members on a normal account get no icon. To place the icon yourself instead, put {account_icon} in a custom design.",
         "default": False,
     },
+    # utils/display_kc.py
+    {
+        "key": "show_estimated_kc",
+        "label": "Show kill counts that may be inaccurate",
+        "category": "style",
+        "type": "boolean",
+        "help": "The game only announces a kill count for bosses. For other monsters we can show the count from the member's RuneLite Loot Tracker instead, marked with ~ (like ~6,262). It misses kills made on mobile or another computer, so it may be too low. Off: those posts leave the kill count out, unless the member has opened their Slayer log since logging in. Members need plugin version 6.1.35 or newer.",
+        "default": False,
+    },
     {
         "key": "notifications_plain_text",
         "label": "Send every notification as plain text",

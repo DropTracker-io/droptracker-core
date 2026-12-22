@@ -250,7 +250,10 @@ class NotificationService:
 
     @classmethod
     def _kc_text(cls, kill_count) -> str:
-        """A kill count for a message line: "1,204", or "" when unknown."""
+        """A kill count for a message line: "1,204", "~1,204" for a guess
+        (utils/display_kc), or "" when unknown."""
+        if str(kill_count).startswith("~"):
+            return str(kill_count)
         kc = cls._coerce_int(kill_count)
         return f"{kc:,}" if kc is not None and kc > 0 else ""
 
@@ -403,6 +406,29 @@ class NotificationService:
         if badge and name and str(player).startswith(f"{badge} "):
             return f"{badge} {name}"
         return name
+
+    @staticmethod
+    def _post_kc(db_session, group_id, kill_count, data: dict):
+        """The kill count a group's post shows (utils/display_kc), or None."""
+        from utils.display_kc import SHOW_ESTIMATED_KC_KEY, kc_for_post
+
+        def show_estimates():
+            from utils import group_config as gc
+
+            try:
+                return gc.is_truthy(gc.get(db_session, group_id, SHOW_ESTIMATED_KC_KEY))
+            except Exception as e:
+                print(f"Couldn't read {SHOW_ESTIMATED_KC_KEY}: {e}")
+                return False
+
+        return kc_for_post(kill_count, data, show_estimates)
+
+    @staticmethod
+    def _dm_kc(kill_count, data: dict):
+        """The kill count a member's own DM shows: never a guess."""
+        from utils.display_kc import kc_for_post
+
+        return kc_for_post(kill_count, data, lambda: False)
 
     def _apply_account_icon(self, db_session, notification, data: dict, values: dict) -> None:
         """``{account_icon}``: the member's game-mode badge (ironman helmets),
@@ -4976,7 +5002,7 @@ class NotificationService:
             # Get player name
             player_name = data.get('player_name')
             item_name = data.get('item_name')
-            kill_count = data.get('kill_count', None)
+            kill_count = self._post_kc(db_session, group_id, data.get('kill_count'), data)
             item_id = db_session.query(ItemList).filter(ItemList.item_name == item_name).first()
             if item_id:
                 item_id = item_id.item_id
@@ -5194,7 +5220,7 @@ class NotificationService:
             embed = self._finalize_group_points_embed(embed)
             if group_id == 2:
                 embed = await self.remove_group_field(embed)
-            if kill_count is None or int(kill_count) < 1:
+            if kill_count is None:
                 embed = await self.remove_kc_field(embed)
             drop_line_in_embed = self._place_custom_line(
                 embed, embed_template, "{drop_message}", drop_line, drop_line_as_embed
@@ -5430,8 +5456,9 @@ class NotificationService:
                                value=format_number(total_value)),
                 color="#FFD700",
             )
-            if data.get('kill_count'):
-                embed.add_field(name=tr("Kill count", loc), value=str(data['kill_count']), inline=True)
+            kc = self._dm_kc(data.get('kill_count'), data)
+            if kc:
+                embed.add_field(name=tr("Kill count", loc), value=str(kc), inline=True)
             item = db_session.query(ItemList).filter(ItemList.item_name == item_name).first()
             if item:
                 thumb = f"https://www.droptracker.io/img/itemdb/{item.item_id}.png"
@@ -5469,8 +5496,9 @@ class NotificationService:
                                source=data.get('npc_name') or tr('Unknown source', loc)),
                 color="#9B59B6",
             )
-            if data.get('kc_received'):
-                embed.add_field(name=tr("Kill count", loc), value=str(data['kc_received']), inline=True)
+            kc = self._dm_kc(data.get('kc_received'), data)
+            if kc:
+                embed.add_field(name=tr("Kill count", loc), value=str(kc), inline=True)
             if data.get('item_id'):
                 thumb = f"https://www.droptracker.io/img/itemdb/{data['item_id']}.png"
         elif ntype == 'dm_pet':
@@ -5481,8 +5509,9 @@ class NotificationService:
                                pet=data.get('pet_name') or tr('A pet', loc), source=source),
                 color="#2ECC71",
             )
-            if data.get('killcount'):
-                embed.add_field(name=tr("Kill count", loc), value=str(data['killcount']), inline=True)
+            kc = self._dm_kc(data.get('killcount'), data)
+            if kc:
+                embed.add_field(name=tr("Kill count", loc), value=str(kc), inline=True)
             if data.get('duplicate'):
                 embed.add_field(name=tr("Duplicate", loc), value=tr("Yes", loc), inline=True)
         elif ntype == 'dm_quest':
@@ -5893,7 +5922,7 @@ class NotificationService:
             notification.error_message = f"No channel configured for group {group_id}"
             db_session.commit()
             return
-        kc_received = milestone if milestone else killcount
+        kc_received = milestone if milestone else self._post_kc(db_session, group_id, killcount, data)
         
         value_dict = {
             "{player_name}": player_link(player_name, player_id),
@@ -6208,6 +6237,7 @@ class NotificationService:
             image_url = data.get('image_url')
             item_id = data.get('item_id')
             kc, npc_name = self._clog_kc_and_source(data.get('kc_received'), data.get('npc_name'))
+            kc = self._post_kc(db_session, group_id, kc, data)
             collection_name = data.get('collection_name')
             if not collection_name:
                 # No sender supplies it; derive it from the game's log layout.

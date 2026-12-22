@@ -40,6 +40,7 @@ from .common import (
     reraise_if_session_broken,
 )
 from utils.valuation_guard import sanitize_quantity, exceeds_value_sanity_limit
+from utils.display_kc import display_kc_fields
 
 
 redis_client = RedisClient()
@@ -1059,6 +1060,7 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
                     "quantity": quantity,
                     "total_value": drop_value,
                     "kill_count": kill_count,
+                    **display_kc_fields(drop_data),
                     "player_name": player_name,
                     "player_id": player_id,
                     "image_url": drop.image_url,
@@ -1130,6 +1132,7 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
                             "quantity": quantity,
                             "total_value": drop_value,
                             "kill_count": kill_count,
+                            **display_kc_fields(drop_data),
                             "player_name": player_name,
                             "player_id": player_id,
                             "image_url": drop.image_url,

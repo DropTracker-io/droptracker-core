@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy.exc import IntegrityError
 
 from utils import clog_slots
+from utils.display_kc import display_kc_fields
 
 from .common import (
     is_side_world,
@@ -459,6 +460,7 @@ async def clog_processor(clog_data, external_session=None, world_type="main"):
                     "image_url": clog_entry.image_url,
                     "video_key": video_key,
                     "kc_received": killcount,
+                    **display_kc_fields(clog_data),
                     "item_id": item_id,
                     "log_slots": slots_unlocked,
                     "log_total": slots_total,
@@ -500,6 +502,7 @@ async def clog_processor(clog_data, external_session=None, world_type="main"):
                         "image_url": clog_entry.image_url,
                         "video_key": video_key,
                         "kc_received": killcount,
+                        **display_kc_fields(clog_data),
                         "item_id": item_id,
                         "world_type": world_type,
                     },
