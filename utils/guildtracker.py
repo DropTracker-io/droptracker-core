@@ -268,6 +268,21 @@ class GuildTrackerClient:
             params["after"] = str(nxt)
 
     # -- endpoints --------------------------------------------------------- #
+    def server_settings(self, guild_id, acting_user) -> dict:
+        """The server's features and their settings, as ``acting_user`` (a
+        Discord id) may see them. GuildTracker checks with Discord that they
+        have Manage Server right now (403 ``not_manager`` if not)."""
+        return self.request("GET", f"/guilds/{sid(guild_id)}/settings",
+                            params={"acting_user": sid(acting_user)})
+
+    def save_server_settings(self, guild_id, module: str, acting_user, *, data: Optional[dict] = None,
+                             enabled: Optional[bool] = None, version: Optional[int] = None) -> dict:
+        payload: dict = {"acting_user": sid(acting_user)}
+        for key, value in (("data", data), ("enabled", enabled), ("version", version)):
+            if value is not None:
+                payload[key] = value
+        return self.request("PATCH", f"/guilds/{sid(guild_id)}/settings/{module}", json=payload)
+
     def whoami(self) -> dict:
         return self.request("GET", "/app")
 
@@ -346,6 +361,20 @@ def client() -> GuildTrackerClient:
         if _shared is None:
             _shared = GuildTrackerClient()
         return _shared
+
+
+_interactive: Optional[GuildTrackerClient] = None
+
+
+def interactive_client() -> GuildTrackerClient:
+    """For calls a person is waiting on: one attempt, so a page never hangs
+    through the background client's retries, and a save is never sent twice.
+    Its own limiter and breaker, so it can't be starved by the workers' loop."""
+    global _interactive
+    with _shared_lock:
+        if _interactive is None:
+            _interactive = GuildTrackerClient(max_attempts=1)
+        return _interactive
 
 
 async def acall(fn, *args, **kwargs):
