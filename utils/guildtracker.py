@@ -283,6 +283,27 @@ class GuildTrackerClient:
                 payload[key] = value
         return self.request("PATCH", f"/guilds/{sid(guild_id)}/settings/{module}", json=payload)
 
+    # Ticket panels: same permission check as the settings, on every call.
+    def ticket_panels(self, guild_id, acting_user) -> dict:
+        return self.request("GET", f"/guilds/{sid(guild_id)}/ticket-panels",
+                            params={"acting_user": sid(acting_user)})
+
+    def save_ticket_panel(self, guild_id, acting_user, panel: dict, panel_id=None) -> dict:
+        """Create a panel, or with ``panel_id`` replace it. ``types`` is the whole list."""
+        path = f"/guilds/{sid(guild_id)}/ticket-panels"
+        return self.request("POST" if panel_id is None else "PUT",
+                            path if panel_id is None else f"{path}/{sid(panel_id)}",
+                            json={"acting_user": sid(acting_user), "panel": panel})
+
+    def ticket_panel_action(self, guild_id, acting_user, panel_id, action: str) -> dict:
+        """``publish`` (post or update its message) or ``delete``."""
+        return self.request("POST", f"/guilds/{sid(guild_id)}/ticket-panels/{sid(panel_id)}/{action}",
+                            json={"acting_user": sid(acting_user)})
+
+    def set_tickets_enabled(self, guild_id, acting_user, enabled: bool) -> dict:
+        return self.request("PUT", f"/guilds/{sid(guild_id)}/ticket-panels/enabled",
+                            json={"acting_user": sid(acting_user), "enabled": bool(enabled)})
+
     def whoami(self) -> dict:
         return self.request("GET", "/app")
 

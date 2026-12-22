@@ -66,6 +66,11 @@ FLAGS: dict[str, Flag] = {f.key: f for f in [
          "admin pages. Needs Manage Server on Discord, checked live. Being tried "
          "out by staff; evaluated by the backend.",
          default=False, client=False),
+    Flag("guildtracker_tickets",
+         "Applications tab: set up GuildTracker's tickets and applications from the "
+         "clan's admin pages. Needs Manage Server on Discord, checked live. Being "
+         "tried out by staff; evaluated by the backend.",
+         default=False, client=False),
     Flag("event_sites",
          "Event sites (web186a): groups may claim an osrs.site address for an "
          "event and design it in the page builder. Target pilot groups; the "
