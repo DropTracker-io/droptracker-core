@@ -614,7 +614,11 @@ TOKEN_DOCS: Dict[str, Dict[str, Any]] = {
     "total_tracked": {"help": "Tracked members in the group", "sample": "86"},
     # Personal best
     "personal_best": {"help": "The new best time", "sample": "14:23.40"},
-    "team_size": {"help": "Team size for the kill", "sample": "4"},
+    "team_size": {
+        "help": "Team size for the kill. On drops: raids and group bosses only, blank elsewhere; ~ means counted from the players nearby",
+        "sample": "4",
+        "optional": True,
+    },
     "speed_tier": {
         "help": "The hardest combat achievement speed tier the time meets (Elite, Master or Grandmaster)",
         "sample": "Grandmaster",
@@ -826,7 +830,7 @@ TYPE_META: Dict[str, Dict[str, Any]] = {
         "group": "Loot",
         "description": "Posted when a member receives a drop worth announcing.",
         "tokens": ("drop_message", "item_name", "item_link", "item_emoji", "item_id", "item_value", "quantity", "item_rarity",
-                   "total_value", "npc_name", "npc_link", "npc_id", "kill_count", "month_name", "player_total_month",
+                   "total_value", "npc_name", "npc_link", "npc_id", "kill_count", "team_size", "month_name", "player_total_month",
                    "group_total_month", "group_total", "global_rank", "group_rank",
                    "group_to_group_rank", "user_count", "item_list", "item_count", "combined_value",
                    "loot_value") + _POINTS_TOKENS + _MEDIA_TOKENS,

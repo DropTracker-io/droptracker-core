@@ -50,7 +50,7 @@ def test_label(data: dict) -> str:
 
 def _drop(name, item_id, value, quantity=1, npc="Chambers of Xeric", kc=1337):
     return {"item_name": name, "item_id": item_id, "npc_name": npc, "value": value // max(quantity, 1),
-            "quantity": quantity, "total_value": value, "kill_count": kc}
+            "quantity": quantity, "total_value": value, "kill_count": kc, "team_size": "3"}
 
 
 def _clog(name, item_id, npc="Zulrah", kc=412, slots=812, total=1_568):

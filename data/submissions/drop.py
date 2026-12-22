@@ -868,6 +868,22 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
         # allows_split() only ever returns False once an admin sets the policy
         # to "enforce" — until then it just counts what enforcement would stop.
         split_source_allowed = True
+        # Team size for the posts, from the same list: it doubles as the record
+        # of which bosses can be done in a group. Display only.
+        team_size = None
+        try:
+            from services.split_observer import pv_capable
+            from utils.drop_team_size import drop_team_size
+            from utils.split_policy import get_eligible
+
+            team_size = drop_team_size(
+                get_eligible(session).get(int(npc_id)) if npc_id else None, npc_name,
+                players=players_included, split_size=split_size,
+                raid_party_size=raid_party_size, roster_source=roster_source,
+                reports_nearby=intake_source != "manual" and pv_capable(plugin_version),
+            )
+        except Exception as e:
+            print(f"Couldn't work out the team size for {npc_name}: {e}")
         try:
             from utils import split_policy
 
@@ -1061,6 +1077,7 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
                     "total_value": drop_value,
                     "kill_count": kill_count,
                     **display_kc_fields(drop_data),
+                    "team_size": team_size,
                     "player_name": player_name,
                     "player_id": player_id,
                     "image_url": drop.image_url,

@@ -343,6 +343,7 @@ async def _rebuild_notification_embed(drop, player, item, npc, group_id, db):
         "{npc_id}": str(npc_id_val),
         "{npc_name}": npc_name,
         "{kill_count}": str(kill_count),
+        "{team_size}": None,  # not stored on the drop
         "{item_value}": f"`{format_number(total_value)}`",
         "{quantity}": f"`{quantity}`",
         "{total_value}": f"`{format_exact_value(total_value)}`",

@@ -5160,6 +5160,8 @@ class NotificationService:
                 "{npc_id}": str(npc_id),
                 "{npc_name}": npc_name,
                 "{kill_count}": str(kill_count),
+                # None off group content, which drops a line written for it.
+                "{team_size}": data.get("team_size"),
                 "{item_value}": item_value_text,
                 "{quantity}": "`" + str(quantity) + "`",
                 "{total_value}": "`" + format_exact_value(total_value) + "`",
