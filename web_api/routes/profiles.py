@@ -427,6 +427,22 @@ def _account_type_for(s, player_id: int):
         return None
 
 
+def _previous_names(s, player_id: int, current_name, limit: int = 10) -> list:
+    """Names this account used to have, newest first: one entry per name with
+    the date the account last left it (``player_name_changes``, web170a)."""
+    from utils.name_changes import previous_names
+
+    rows = s.execute(
+        text("SELECT old_name, new_name, created_at FROM player_name_changes "
+             "WHERE player_id = :pid ORDER BY created_at DESC LIMIT 500"),
+        {"pid": player_id},
+    ).fetchall()
+    return [
+        {"name": entry["name"], "changed_at": entry["last_changed_at"].isoformat() + "Z"}
+        for entry in previous_names(rows, current_name)[:limit]
+    ]
+
+
 @profiles_bp.get("/players/<int:player_id>/visibility")
 async def player_visibility(player_id: int):
     """Is this player's public profile viewable? Always 200.
@@ -596,6 +612,12 @@ async def player_profile(player_id: int):
             top_npc = _player_top_npc(s, player, partition)
             if top_npc:
                 payload["top_npc"] = top_npc
+            try:
+                names = _previous_names(s, player_id, player.player_name)
+                if names:
+                    payload["previous_names"] = names
+            except Exception:
+                pass
             # Best-effort: badge failures must never break profiles.
             try:
                 from web_api.routes.badges import player_awards

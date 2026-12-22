@@ -80,6 +80,12 @@ FLAGS: dict[str, Flag] = {f.key: f for f in [
          "'{Clan}' role and its owner/admins/event managers a '{Clan} - Staff' role "
          "(services/event_server_roles.py). On by default; turn off to stop it.",
          default=True, client=False),
+    Flag("wom_name_change_submit",
+         "Name changes: when a plugin submission proves an account was renamed "
+         "(same account hash, new name), submit the change to Wise Old Man's "
+         "review queue so its record catches up (utils/name_changes.py). A few "
+         "requests a day. Off: renames still apply here at once, WOM is not told.",
+         default=False, client=False),
 ]}
 
 

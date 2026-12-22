@@ -625,7 +625,7 @@ async def stat_derivations_loop():
     The WOM-shaped API reads the results; nothing here credits anything."""
     from services import stat_derivations as derive
 
-    last_report = last_hourly = 0.0
+    last_report = last_hourly = last_names = 0.0
     totals = {}
     seeded = False
     while not shutdown_event.is_set():
@@ -648,11 +648,33 @@ async def stat_derivations_loop():
                 last_report, totals = time.time(), {}
             busy = bool(stats.get("waiting"))
             deadman.beat("stat_derivations")
+            if time.time() - last_names >= 60:
+                last_names = time.time()
+                await _send_name_changes_to_wom()
         except Exception as e:
             deadman.beat("stat_derivations", error=e)
             print(f"Error in stat derivations loop: {e}")
             busy = False
         await sleep_with_watchdog_heartbeats(1 if busy else 15)
+
+
+async def _send_name_changes_to_wom() -> None:
+    """Renames the plugin proved, submitted to WOM's review queue so its record
+    catches up (utils/name_changes.py). Only while the wom_name_change_submit
+    flag is on. A few a minute at most; its failures are its own and never the
+    derivations loop's."""
+    try:
+        from services import feature_flags
+        from utils import name_changes
+        from utils.wiseoldman import submit_name_change
+
+        if not await asyncio.to_thread(feature_flags.is_enabled, "wom_name_change_submit"):
+            return
+        stats = await name_changes.drain_wom_queue(submit_name_change)
+        if any(stats.values()):
+            print(f"name changes to WOM: {stats}")
+    except Exception as e:
+        print(f"name changes to WOM failed: {e}")
 
 
 def _seed_stat_derivations() -> int:

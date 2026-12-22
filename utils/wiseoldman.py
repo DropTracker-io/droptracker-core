@@ -782,6 +782,7 @@ async def fetch_group_members(
             # mode no plugin has reported).
             type_map = {}
             roster_names = []
+            roster_players = {m.player_id: getattr(m, "player", None) for m in members}
             for member in members:
                 player_obj = getattr(member, "player", None)
                 player_name = getattr(player_obj, "display_name", None)
@@ -825,8 +826,17 @@ async def fetch_group_members(
                     # spelling in hand every hour discarded it as "the same name"
                     # (ticket #441). Most affected rows are on a linked roster, so
                     # this heals them on the next sync without a backfill.
+                    #
+                    # One exception: a name this account has already left. The
+                    # plugin proves a rename the moment it happens; WOM's record
+                    # keeps the old name until its own review approves the
+                    # change, and copying that back made rows flip between two
+                    # names on every sync (utils/name_changes.py).
                     old_name = existing_player.player_name or ""
                     restored = better_spelling(old_name, player_name, authoritative=True)
+                    if restored is not None and _wom_name_is_stale(
+                            existing_player, player_name, player_obj):
+                        restored = None
                     if restored is not None:
                         print(f"Updated player name for {old_name} to {restored}")
                         existing_player.player_name = restored
@@ -844,7 +854,22 @@ async def fetch_group_members(
                         # duplicate wom_temp twin. Reusing the existing real row
                         # here is what prevents the split-identity bug.
                         player_by_name = _find_real_player_by_normalized_name(session, player_name)
-                        if player_by_name is not None and player_by_name.wom_id != member_wom_id:
+                        own_record = (roster_players.get(player_by_name.wom_id)
+                                      if player_by_name is not None else None)
+                        if (player_by_name is not None
+                                and player_by_name.wom_id != member_wom_id
+                                and own_record is not None
+                                and _wom_name_is_stale(
+                                    player_by_name,
+                                    getattr(own_record, "display_name", None), own_record)):
+                            # The row's own WOM record is on this roster too,
+                            # still under the name the plugin proved it left.
+                            # This entry is the second record WOM holds for the
+                            # account while the name change waits for approval
+                            # (WOM archives it then); moving the row onto it
+                            # would orphan the real one.
+                            pass
+                        elif player_by_name is not None and player_by_name.wom_id != member_wom_id:
                             logger.info(
                                 "Correcting stale WOM ID for player '%s': %s -> %s",
                                 player_name, player_by_name.wom_id, member_wom_id,
@@ -858,7 +883,16 @@ async def fetch_group_members(
                                     player_name, commit_err,
                                 )
                                 session.rollback()
-                    if player_by_name is None and provision_missing:
+                    if (player_by_name is None and provision_missing
+                            and _name_left_by(player_name, player_obj) is not None):
+                        # WOM's stale record of an account we already hold
+                        # under its new name: a row for it would be a second
+                        # copy of the same member.
+                        logger.info(
+                            "Not provisioning WOM member '%s' (wom_id=%s): a tracked "
+                            "account left that name and WOM has not caught up",
+                            player_name, member_wom_id)
+                    elif player_by_name is None and provision_missing:
                         # Player has never used the plugin — create a stub with a temporary
                         # account hash so they can be tracked in groups right away.
                         _create_player_from_wom_member(session, member_wom_id, player_name, player_obj)
@@ -899,6 +933,28 @@ async def fetch_group_members(
     except Exception as e:
         print("Couldn't find WOM group members... Error:", e)
         return []
+
+def _wom_name_is_stale(player, wom_name, player_obj) -> bool:
+    """Whether WOM's name for this row is one the plugin has proven it left
+    (utils/name_changes.py). Any failure answers False: WOM wins, as before."""
+    try:
+        from utils.name_changes import wom_name_is_stale
+
+        return wom_name_is_stale(player, wom_name, getattr(player_obj, "updated_at", None))
+    except Exception:
+        return False
+
+
+def _name_left_by(wom_name, player_obj):
+    """The player that left ``wom_name`` by a plugin-proven rename WOM has not
+    caught up with, or None."""
+    try:
+        from utils.name_changes import name_left_by
+
+        return name_left_by(wom_name, getattr(player_obj, "updated_at", None))
+    except Exception:
+        return None
+
 
 def _find_real_player_by_normalized_name(db_session, player_name: Optional[str]) -> Optional[Player]:
     """Return the single non-ghost Player whose display name is OSRS-equivalent
@@ -2034,6 +2090,33 @@ async def get_ehb_rates(account_type: str = "main") -> Dict[str, float]:
     logger.info("WOM EHB rates refreshed: %d bosses (type=%s)", len(rates), key)
     _shadow_ehb_rates(key, rates)
     return rates
+
+
+async def submit_name_change(old_name: str, new_name: str) -> str:
+    """Submit a name change to WOM's review queue (``POST /names``).
+
+    Returns ``"ok"`` (WOM took it and will review it), ``"rejected"`` (WOM
+    answered and will not take it: the same change is already pending, or the
+    old name is not one it tracks) or ``"retry"`` (throttled, or no answer).
+    """
+    if not old_name or not new_name or not await limiter.wait():
+        return "retry"
+    await client.start()
+    try:
+        _log_wom_call("names.submit_name_change", old_name=old_name, new_name=new_name)
+        result = await client.names.submit_name_change(old_name, new_name)
+        if result.is_ok:
+            return "ok"
+        error = result.unwrap_err()
+        status = getattr(error, "status", None)
+        logger.info("WOM did not take name change %r -> %r (status=%s, message=%r)",
+                    old_name, new_name, status, getattr(error, "message", None))
+        if status in (400, 403, 404, 409, 422):
+            return "rejected"
+        return "retry"
+    except Exception as e:
+        logger.warning("WOM submit_name_change failed for %r -> %r: %s", old_name, new_name, e)
+        return "retry"
 
 
 async def request_player_update(username: str) -> bool:
