@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import datetime
 import logging
-import os
 import re
 import uuid
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -39,20 +38,18 @@ from db.models import (
 )
 from services.hof_layout import HofEntry, Row, Scope
 from utils.doom_delve import DOOM_NPC_ID, format_level
-from utils.format import NPC_IMG_DIR, convert_from_ms, format_number
+from utils.format import convert_from_ms, format_number
+from utils.npc_images import fallback_npc_id, npc_art_url, npc_image_exists
 from utils.hof import (
     AWAKENED_MODE,
     DOOM_CANONICAL,
     RAID_GROUPS,
     SEPULCHRE_CANONICAL,
     awakened_parent,
-    canonical_display_name,
     doom_mode_name,
     doom_mode_rank,
     is_awakened_parent,
-    is_doom_variant,
     merge_kill_counts,
-    npc_name_candidates,
 )
 from utils.pb_time import board_sort_key
 from utils.site_urls import WEBSITE_URL, npc_url
@@ -175,30 +172,17 @@ def group_thumbnail_npc(canonical_name: str, npcs: List[NpcList]) -> NpcList:
     return npcs[0]
 
 
-def _image_exists(npc_id) -> bool:
-    return os.path.exists(f"{NPC_IMG_DIR}/{npc_id}.png")
-
-
 def npc_image_url(session, npc: NpcList) -> str:
-    """The boss's picture, falling back to another mode of the same raid when
-    this mode's art is missing, so a thumbnail is never a broken image."""
-    if _image_exists(npc.npc_id):
-        return f"https://www.droptracker.io/img/npcdb/{npc.npc_id}.png"
-    canonical = canonical_display_name(npc.npc_name)
-    # An awakened boss without its own art borrows its parent's.
-    parent = awakened_parent(npc.npc_name)
-    if parent:
-        fallbacks = [parent]
-    elif is_doom_variant(npc.npc_name):
-        fallbacks = [DOOM_CANONICAL]
-    else:
-        fallbacks = RAID_GROUPS.get(canonical) or []
-    for variant_name in fallbacks:
-        for candidate in npc_name_candidates(variant_name):
-            other = session.query(NpcList).filter(NpcList.npc_name == candidate).first()
-            if other and other.npc_id != npc.npc_id and _image_exists(other.npc_id):
-                return f"https://www.droptracker.io/img/npcdb/{other.npc_id}.png"
-    return f"https://www.droptracker.io/img/npcdb/{npc.npc_id}.png"
+    """The boss's picture, falling back to a sibling row's art (another mode of
+    the same raid, the awakened boss's parent, a Doom level's boss) when this
+    row has none, so a thumbnail is never the placeholder logo. The rules live
+    in utils/npc_images.py, shared with the image server."""
+    if npc_image_exists(npc.npc_id):
+        return npc_art_url(npc.npc_id)
+    other = fallback_npc_id(session, npc.npc_id, npc.npc_name)
+    if other is not None:
+        return npc_art_url(other)
+    return npc_art_url(npc.npc_id)
 
 
 def mode_npcs(canonical_name: str, npcs: List[NpcList]) -> List[Tuple[str, NpcList]]:

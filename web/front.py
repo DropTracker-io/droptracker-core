@@ -276,6 +276,19 @@ def create_frontend(bot: interactions.Client):
                 # discovered the gap. Repeat misses are a dict lookup, not
                 # another round trip — see item_images._negative_cache.
                 return _missing_item_icon()
+            # NPC art: fetch it from the wiki on the first miss, or borrow a
+            # sibling row's art (awakened boss -> parent, raid mode -> raid,
+            # Sepulchre floor -> Sepulchre). Without this a boss added after
+            # the last backfill showed the logo everywhere (ticket 610). The
+            # wiki lookup is negatively cached, so repeat misses stay cheap.
+            npc_match = re.fullmatch(r'npcdb/(\d+)\.png', filename)
+            if npc_match:
+                try:
+                    from utils.npc_images import ensure_npc_image
+                    if await ensure_npc_image(int(npc_match.group(1))):
+                        return await send_from_directory('static/assets/img', filename)
+                except Exception as e:
+                    print(f"On-demand NPC art fetch failed for {filename}: {e}")
             if ".png" in filename or ".jpeg" in filename or ".jpg" in filename or ".gif" in filename:
                 # Strip the directory prefix and extension to recover the bare
                 # npc id (e.g. "npcdb/12345.png" -> "12345"). Each step must

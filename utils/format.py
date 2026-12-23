@@ -204,55 +204,25 @@ def get_extension_from_content_type(content_type):
     return 'jpg'  # Default to jpg if content type is not provided
 
 
-NPC_IMG_DIR = '/store/droptracker/disc/static/assets/img/npcdb'
-# All HOF thumbnails are contain-fit onto a square canvas of this size so
-# wildly different wiki thumbnail aspect ratios (174px-688px tall, all at a
-# fixed 280px width) don't render as inconsistently-sized boss icons.
-NPC_IMG_CANONICAL_SIZE = (280, 280)
-
-
-def normalize_npc_image(image: Image.Image) -> Image.Image:
-    """Contain-fit `image` onto a transparent NPC_IMG_CANONICAL_SIZE canvas, centered."""
-    image = image.convert("RGBA")
-    fitted = image.copy()
-    fitted.thumbnail(NPC_IMG_CANONICAL_SIZE, Image.LANCZOS)
-    canvas = Image.new("RGBA", NPC_IMG_CANONICAL_SIZE, (0, 0, 0, 0))
-    offset = (
-        (NPC_IMG_CANONICAL_SIZE[0] - fitted.width) // 2,
-        (NPC_IMG_CANONICAL_SIZE[1] - fitted.height) // 2,
-    )
-    canvas.paste(fitted, offset, fitted)
-    return canvas
+# NPC art lives in utils/npc_images.py; these names stay importable from here.
+from utils.npc_images import (  # noqa: E402
+    NPC_IMG_CANONICAL_SIZE,
+    NPC_IMG_DIR,
+    ensure_npc_image,
+    normalize_npc_image,
+)
 
 
 async def get_npc_image_url(npc_name, npc_id):
+    """The CDN URL of an NPC's art, fetching it first if it is not on disk.
+
+    Finds the picture through the wiki's page images (not a guessed file name)
+    and falls back to a sibling row's art; see utils/npc_images.py. Returns
+    None if there is no art to show.
     """
-        Requires the EXACT npc name be passed, and may (oftentimes) fail due to different pathing on the RS wiki.
-        Downloads the wiki thumbnail (if not already cached on disk), normalizes it to
-        NPC_IMG_CANONICAL_SIZE, and returns the CDN URL. Returns None if the image
-        could not be fetched.
-    """
-    os.makedirs(NPC_IMG_DIR, exist_ok=True)
-    file_path = f"{NPC_IMG_DIR}/{npc_id}.png"
-    cdn_url = f"https://www.droptracker.io/img/npcdb/{npc_id}.png"
-    if os.path.exists(file_path):
-        return cdn_url
-    try:
-        normalized_name = normalize_npc_name(npc_name)
-        url = f"https://oldschool.runescape.wiki/images/thumb/{normalized_name}.png/280px-{normalized_name}.png"
-        async with aiohttp.ClientSession() as http_session:
-            async with http_session.get(url) as response:
-                if response.status != 200:
-                    print(f"Failed to fetch image for npc {npc_name}. HTTP status: {response.status}")
-                    return None
-                image_data = await response.read()
-        image = Image.open(BytesIO(image_data))
-        normalized_image = normalize_npc_image(image)
-        normalized_image.save(file_path, "PNG")
-        return cdn_url
-    except Exception as e:
-        print("We were unable to load the npc image:", e)
-        return None
+    if await ensure_npc_image(npc_id, npc_name):
+        return f"https://www.droptracker.io/img/npcdb/{npc_id}.png"
+    return None
 
 
 # Discord renders an embed *title* as plain text — masked links, bold, code

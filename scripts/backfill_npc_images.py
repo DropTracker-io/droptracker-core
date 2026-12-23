@@ -1,181 +1,124 @@
-"""Backfill missing/inconsistent Hall of Fame boss (NPC) icons.
+"""Backfill missing NPC art (``static/assets/img/npcdb/{npc_id}.png``).
 
-Ensures every row in `npc_list` has an on-disk icon at
-``static/assets/img/npcdb/{npc_id}.png``, and that every *existing* icon is
-normalized to the same canonical proportions the Hall of Fame renderer now
-expects (see `utils.format.NPC_IMG_CANONICAL_SIZE`), in three idempotent
-stages:
+For every ``npc_list`` row with no file on disk: the OSRS Wiki's picture for
+the page (``utils.npc_images.fetch_npc_image``, which asks the wiki which
+picture a page shows instead of guessing a file name), else a sibling row's
+art (awakened boss -> parent, raid mode -> raid, Sepulchre floor ->
+Sepulchre, "Leviathan" -> "The Leviathan").
 
-  1. Re-normalize every already-downloaded icon in place (contain-fit onto a
-     transparent NPC_IMG_CANONICAL_SIZE canvas) — old icons were saved at
-     native wiki aspect ratio (280px wide, 174-688px+ tall) and render as
-     inconsistently-sized HOF thumbnails.
-  2. Direct download: fetch the OSRS Wiki thumbnail for any npc_id still
-     missing an icon (`utils.format.get_npc_image_url`, which already
-     normalizes on save).
-  3. Raid-mode fallback: for any npc still missing after stage 2 (uncommon —
-     usually a raid-mode variant whose wiki page has no distinct thumbnail),
-     copy the icon of another mode of the same raid, preferring the
-     base/normal mode (`utils.hof.RAID_GROUPS`).
-
-Safe to re-run: stage 1 is idempotent (re-normalizing an already-canonical
-image is a no-op fit), stage 2 skips ids that already have a file, stage 3
-only touches ids still missing after stage 2.
+The image server fetches art on a miss since ticket 610, so this is for
+filling the gap in one go and for checking what the wiki gives us.
 
 Usage:
-    ./venv/bin/python3 -m scripts.backfill_npc_images [--dry-run] [--concurrency N] [--skip-renormalize]
+    ./venv/bin/python -m scripts.backfill_npc_images                  # dry run: resolve, write nothing
+    ./venv/bin/python -m scripts.backfill_npc_images --apply
+    ./venv/bin/python -m scripts.backfill_npc_images --apply --ids 900006 15576
+    ./venv/bin/python -m scripts.backfill_npc_images --apply --sheet /path/sheet.png
+
+``--sheet`` draws everything this run saved onto one contact sheet, to check
+by eye (the wiki's picture for a page is occasionally scenery or an item).
 """
+from __future__ import annotations
 
 import argparse
 import asyncio
 import os
 import sys
 
-import pymysql
-from dotenv import load_dotenv
-from PIL import Image
-
-load_dotenv()
-
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import db  # noqa: E402,F401  (import before utils.format to avoid a circular-import ordering issue)
-from utils.format import NPC_IMG_DIR, get_npc_image_url, normalize_npc_image  # noqa: E402
-from utils.hof import RAID_GROUPS, canonical_display_name, npc_name_candidates  # noqa: E402
+import aiohttp  # noqa: E402
+
+from db.models import NpcList, Session  # noqa: E402
+from utils.npc_images import (  # noqa: E402
+    WIKI_USER_AGENT,
+    ensure_npc_images,
+    npc_image_exists,
+    npc_image_path,
+    resolve_wiki_image,
+)
 
 
-def _npc_image_path(npc_id: int) -> str:
-    return f"{NPC_IMG_DIR}/{npc_id}.png"
+def _targets(session, ids: list[int] | None) -> dict[int, str]:
+    query = session.query(NpcList.npc_id, NpcList.npc_name)
+    if ids:
+        query = query.filter(NpcList.npc_id.in_(ids))
+    return {
+        int(i): n for i, n in query.all()
+        if i is not None and n and not npc_image_exists(i)
+    }
 
 
-def _all_npcs() -> dict[int, str]:
-    conn = pymysql.connect(
-        host="localhost",
-        port=3306,
-        user=os.environ["DB_USER"],
-        password=os.environ["DB_PASS"],
-        database="data",
-    )
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT npc_id, npc_name FROM npc_list")
-        return {i: n for i, n in cur.fetchall() if i is not None}
-    finally:
-        conn.close()
-
-
-def _missing(byid: dict[int, str]) -> list[int]:
-    return sorted(i for i in byid if not os.path.exists(_npc_image_path(i)))
-
-
-def _renormalize_existing(byid: dict[int, str]) -> tuple[int, int]:
-    """Stage 1: re-fit every on-disk icon onto the canonical canvas."""
-    fixed = 0
-    failed = 0
-    for npc_id in byid:
-        path = _npc_image_path(npc_id)
-        if not os.path.exists(path):
-            continue
-        try:
-            with Image.open(path) as image:
-                normalized = normalize_npc_image(image)
-            tmp = f"{path}.tmp.{os.getpid()}"
-            normalized.save(tmp, "PNG")
-            os.replace(tmp, path)
-            fixed += 1
-        except Exception as e:  # noqa: BLE001
-            print(f"  {npc_id}: renormalize failed ({type(e).__name__}: {e})")
-            failed += 1
-    return fixed, failed
-
-
-async def _download_one(npc_id: int, npc_name: str, sem: asyncio.Semaphore) -> tuple[int, str]:
-    async with sem:
-        try:
-            url = await get_npc_image_url(npc_name, npc_id)
-            return npc_id, "ok" if url else "not_found"
-        except Exception as e:  # noqa: BLE001
-            return npc_id, f"error:{type(e).__name__}"
-
-
-async def _run_downloads(byid: dict[int, str], missing: list[int], concurrency: int) -> dict[str, int]:
+async def _dry_run(targets: dict[int, str], concurrency: int) -> None:
     sem = asyncio.Semaphore(concurrency)
-    stats: dict[str, int] = {}
-    results = await asyncio.gather(*(_download_one(i, byid[i], sem) for i in missing))
-    for npc_id, status in results:
-        stats[status] = stats.get(status, 0) + 1
-        if status != "ok":
-            print(f"  {npc_id} {byid[npc_id]!r}: {status}")
-    return stats
+    found = 0
+    async with aiohttp.ClientSession(headers={"User-Agent": WIKI_USER_AGENT}) as http:
+        async def one(npc_id, name):
+            nonlocal found
+            async with sem:
+                try:
+                    url = await resolve_wiki_image(name, http)
+                except Exception as exc:  # noqa: BLE001
+                    url = f"(wiki error: {exc})"
+            if url and url.startswith("http"):
+                found += 1
+            print(f"  {npc_id} {name!r}: {url or '-'}")
+
+        await asyncio.gather(*(one(i, n) for i, n in sorted(targets.items())))
+    print(f"wiki art found for {found} of {len(targets)}; the rest would try a sibling's art")
 
 
-def _raid_fallback_link(byid: dict[int, str], ids: list[int]) -> int:
-    """Stage 3: copy another mode's icon (base/normal mode preferred) onto a
-    still-missing raid-mode variant."""
-    name_to_id = {name: npc_id for npc_id, name in byid.items()}
-    linked = 0
-    for npc_id in ids:
-        npc_name = byid[npc_id]
-        canonical = canonical_display_name(npc_name)
-        variants = RAID_GROUPS.get(canonical)
-        if not variants:
-            continue
-        source_path = None
-        for variant_name in variants:
-            for candidate in npc_name_candidates(variant_name):
-                cand_id = name_to_id.get(candidate)
-                if cand_id is None or cand_id == npc_id:
-                    continue
-                cand_path = _npc_image_path(cand_id)
-                if os.path.exists(cand_path):
-                    source_path = cand_path
-                    break
-            if source_path:
-                break
-        if source_path:
-            dest = _npc_image_path(npc_id)
-            with open(source_path, "rb") as src_f, open(f"{dest}.tmp.{os.getpid()}", "wb") as dst_f:
-                dst_f.write(src_f.read())
-            os.replace(f"{dest}.tmp.{os.getpid()}", dest)
-            linked += 1
-        else:
-            print(f"  {npc_id} {npc_name!r}: no sibling raid-mode icon available either")
-    return linked
+def _contact_sheet(entries: list[tuple[int, str, str]], path: str) -> None:
+    from PIL import Image, ImageDraw
+
+    cell, cols = 160, 8
+    rows = max(1, (len(entries) + cols - 1) // cols)
+    sheet = Image.new("RGBA", (cell * cols, (cell + 28) * rows), (54, 57, 63, 255))
+    draw = ImageDraw.Draw(sheet)
+    for index, (npc_id, name, how) in enumerate(entries):
+        x, y = (index % cols) * cell, (index // cols) * (cell + 28)
+        with Image.open(npc_image_path(npc_id)) as im:
+            im = im.convert("RGBA")
+            im.thumbnail((cell - 10, cell - 10))
+            sheet.paste(im, (x + 5, y + 5), im)
+        draw.text((x + 4, y + cell - 4), f"{npc_id} {how}", fill=(255, 255, 255, 255))
+        draw.text((x + 4, y + cell + 10), name[:24], fill=(200, 200, 200, 255))
+    sheet.save(path)
+    print(f"contact sheet: {path}")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--concurrency", type=int, default=8)
-    ap.add_argument("--skip-renormalize", action="store_true", help="skip stage 1 (re-fit existing icons)")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--apply", action="store_true", help="save art (default: dry run)")
+    ap.add_argument("--ids", type=int, nargs="*", help="only these npc ids")
+    ap.add_argument("--concurrency", type=int, default=3, help="wiki requests in flight")
+    ap.add_argument("--sheet", help="write a contact sheet of the art saved by this run")
     args = ap.parse_args()
 
-    byid = _all_npcs()
-    missing = _missing(byid)
-    print(f"NPCs tracked: {len(byid)}, missing an on-disk icon: {len(missing)}")
-    if args.dry_run:
-        print("dry-run: sample missing", missing[:20])
-        return
-
-    if not args.skip_renormalize:
-        fixed, failed = _renormalize_existing(byid)
-        print(f"Stage 1 (re-normalize existing icons): {fixed} fixed, {failed} failed")
-
-    if missing:
-        stats = asyncio.run(_run_downloads(byid, missing, args.concurrency))
-        print(f"Stage 2 (direct wiki download): {stats.get('ok', 0)} ok, "
-              f"{sum(v for k, v in stats.items() if k != 'ok')} failed")
-
-    remaining = _missing(byid)
-    if remaining:
-        linked = _raid_fallback_link(byid, remaining)
-        print(f"Stage 3 (raid-mode fallback link): {linked} linked")
-
-    final = _missing(byid)
-    print(f"Still missing after all stages: {len(final)}")
-    if final:
-        for npc_id in final:
-            print(f"  {npc_id}: {byid[npc_id]!r}")
+    session = Session()
+    try:
+        targets = _targets(session, args.ids)
+        print(f"NPC rows without art: {len(targets)}")
+        if not targets:
+            return
+        if not args.apply:
+            asyncio.run(_dry_run(targets, args.concurrency))
+            return
+        result = asyncio.run(ensure_npc_images(targets.items(), session, args.concurrency))
+        for bucket in ("fetched", "fallback", "missing", "unavailable"):
+            ids = result[bucket]
+            print(f"{bucket}: {len(ids)}")
+            if bucket in ("missing", "unavailable"):
+                for npc_id in sorted(ids):
+                    print(f"  {npc_id} {targets[npc_id]!r}")
+        if args.sheet:
+            saved = [(i, targets[i], "wiki") for i in sorted(result["fetched"])]
+            saved += [(i, targets[i], "sibling") for i in sorted(result["fallback"])]
+            if saved:
+                _contact_sheet(saved, args.sheet)
+    finally:
+        session.rollback()
+        session.close()
 
 
 if __name__ == "__main__":

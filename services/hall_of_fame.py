@@ -75,7 +75,7 @@ from db.models import (
     session,
 )
 from db.ops import get_formatted_name
-from utils.format import NPC_IMG_DIR, get_npc_image_url
+from utils.npc_images import ensure_npc_image
 from utils.hof import (
     DIRECTORY_BOTTOM_KEY,
     DIRECTORY_KEY,
@@ -1139,15 +1139,10 @@ class HallOfFame(Extension):
         return resolved
 
     async def _ensure_npc_image(self, npc: NpcList) -> None:
-        """Best-effort on-demand fetch of a boss's HOF thumbnail if it's not cached
-        on disk yet (e.g. a newly-minted NpcList row). Failures are non-fatal —
-        `hof_data.npc_image_url` falls back to a same-raid image if one is missing."""
-        if os.path.exists(f"{NPC_IMG_DIR}/{npc.npc_id}.png"):
-            return
-        try:
-            await get_npc_image_url(npc.npc_name, npc.npc_id)
-        except Exception:
-            log.warning("HOF: failed to fetch image for npc '%s' (%d)", npc.npc_name, npc.npc_id, exc_info=True)
+        """Best-effort on-demand fetch of a boss's HOF thumbnail if it's not on
+        disk yet (e.g. a newly-minted NpcList row). Never raises; when there is
+        no art, `hof_data.npc_image_url` borrows a sibling row's."""
+        await ensure_npc_image(npc.npc_id, npc.npc_name, self._db)
 
     async def _reconcile_group(self, group_id: int, stats: CycleStats):
         self._begin_fresh_read()
