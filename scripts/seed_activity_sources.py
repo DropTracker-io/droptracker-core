@@ -6,7 +6,7 @@ Two kinds: plugin "activity" sources (below) and RuneLite loot-tracker events
 
 The plugin (>= 5.5.0) submits synthetic type=drop events for activities that
 never fire a RuneLite loot event — MTA reward-shop purchases, Agility Pyramid
-tops, deep sea trawling catches, Pharaoh's sceptres. `ensure_npc_id_for_player` rejects any drop
+tops, deep sea trawling catches, Pharaoh's sceptres, finished treasure trails. `ensure_npc_id_for_player` rejects any drop
 whose source has no npc_list row (these aren't monsters, so the semantic wiki
 lookup can't mint one), and event task-builder validation 422s on the names —
 so the rows must exist before the plugin ships.
@@ -110,6 +110,15 @@ TIMED_ACTIVITY_SOURCES = [
     ])
 ]
 
+# Treasure trail COMPLETIONS: plugin >= 6.1.36 submits the reward casket as a
+# drop from here when the final step hands it over (ClueCompletionHandler),
+# which a banked casket can never fake. Distinct from the "Clue Scroll (Tier)"
+# rows, which record caskets as they are OPENED. Own id block; APPEND only.
+CLUE_COMPLETION_SOURCES = [
+    (f"Treasure Trail ({tier})", 900401 + i)
+    for i, tier in enumerate(["Beginner", "Easy", "Medium", "Hard", "Elite", "Master"])
+]
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Seed npc_list rows for plugin activity sources.")
@@ -118,7 +127,8 @@ def main() -> int:
                         help="Seed only these names (repeatable; default: all)")
     args = parser.parse_args()
 
-    sources = ACTIVITY_SOURCES + RUNELITE_EVENT_SOURCES + BOSS_VARIANT_SOURCES + TIMED_ACTIVITY_SOURCES
+    sources = (ACTIVITY_SOURCES + RUNELITE_EVENT_SOURCES + BOSS_VARIANT_SOURCES
+               + TIMED_ACTIVITY_SOURCES + CLUE_COMPLETION_SOURCES)
     if args.only:
         wanted = {name.casefold() for name in args.only}
         sources = [(name, npc_id) for name, npc_id in sources if name.casefold() in wanted]
