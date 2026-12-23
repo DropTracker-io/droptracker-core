@@ -252,3 +252,62 @@ def test_served_clan_story_carries_its_design_and_track(monkeypatch):
     monkeypatch.setattr(design, "load", lambda s, gid, year: None)
     assert route._with_design({"slides": []}, 7, 2026)["music"]["slug"] == music.DEFAULT_TRACK
     assert route._with_design(None, 7, 2026) is None
+
+
+# --------------------------------------------------------------------------- #
+# Teaser: what a profile or clan page reads to link to a story
+# --------------------------------------------------------------------------- #
+
+def test_teaser_shape():
+    payload = {"year": 2026, "subject": {"id": 7, "name": "Realists"},
+               "facts": {"loot": {"total": 113_000_000_000}, "persona": {"title": "The Event Clan"}},
+               "media": {"gif": {"url": "https://cdn/g.gif"}}, "luck_lines": [1]}
+    assert route.teaser(payload) == {"exists": True, "year": 2026, "name": "Realists",
+                                     "total_loot": 113_000_000_000, "persona": "The Event Clan",
+                                     "gif_url": "https://cdn/g.gif"}
+    assert route.teaser(None) == {"exists": False}
+    assert route.teaser({"year": 2026})["persona"] is None
+
+
+def _teaser(monkeypatch, *, public=True, staff=False, hidden=(), story=None, hidden_check=True):
+    import asyncio
+    import web_api
+    import web_api.common as common
+
+    monkeypatch.setattr(route, "wrapped_public", lambda year: public)
+    monkeypatch.setattr(route, "_can_view", lambda year: public or staff)
+    monkeypatch.setattr(common, "hidden_player_ids", lambda: set(hidden))
+    reads = []
+
+    def read(sid, year):
+        reads.append(sid)
+        return story
+
+    async def go():
+        async with web_api.create_app().app_context():
+            resp = await route._serve_teaser(2026, 6959, read, hidden_check=hidden_check)
+            return await resp.get_json(), resp.headers.get("Cache-Control", ""), reads
+
+    return asyncio.run(go())
+
+
+STORY = {"year": 2026, "subject": {"id": 6959, "name": "Zofad"}, "facts": {"loot": {"total": 5}}}
+
+
+def test_teaser_reads_the_stored_story_and_never_builds_one(monkeypatch):
+    body, cache, reads = _teaser(monkeypatch, story=STORY)
+    assert body["exists"] is True and body["name"] == "Zofad" and reads == [6959]
+    assert "private" not in cache
+    body, _c, _r = _teaser(monkeypatch, story=None)
+    assert body == {"exists": False}           # no story: nothing is generated
+
+
+def test_teaser_hides_before_launch_and_for_hidden_players(monkeypatch):
+    body, cache, reads = _teaser(monkeypatch, public=False, story=STORY)
+    assert body == {"exists": False} and reads == [] and "no-store" in cache
+    body, cache, _r = _teaser(monkeypatch, public=False, staff=True, story=STORY)
+    assert body["exists"] is True and "no-store" in cache      # staff preview, never shared-cached
+    body, _c, reads = _teaser(monkeypatch, hidden={6959}, story=STORY)
+    assert body == {"exists": False} and reads == []
+    body, _c, _r = _teaser(monkeypatch, hidden={6959}, story=STORY, hidden_check=False)
+    assert body["exists"] is True                               # clans have no hidden list

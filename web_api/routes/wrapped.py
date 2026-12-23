@@ -207,6 +207,61 @@ async def get_group_wrapped(year: int, group_id: int):
     return await _serve(year, group_id, "group", _read_group_designed, _generate_group_designed)
 
 
+def teaser(payload: dict | None) -> dict:
+    """What a profile or clan page needs to point at a story: whether there is
+    one, and a line or two from it. Pure, for tests."""
+    if not payload:
+        return {"exists": False}
+    facts = payload.get("facts") or {}
+    loot = facts.get("loot") or {}
+    media = payload.get("media") or {}
+    return {
+        "exists": True,
+        "year": payload.get("year"),
+        "name": (payload.get("subject") or {}).get("name"),
+        "total_loot": int(loot.get("total") or 0),
+        "persona": (facts.get("persona") or {}).get("title"),
+        "gif_url": (media.get("gif") or {}).get("url"),
+    }
+
+
+async def _serve_teaser(year: int, subject_id: int, read, *, hidden_check: bool):
+    """Read-only, never builds a story (a profile view must not start a
+    multi-second compute). No story, or not visible yet = ``exists: false``."""
+    if not _valid_year(year):
+        return jsonify({"exists": False})
+    public = await asyncio.to_thread(wrapped_public, year)
+    if not public and not await asyncio.to_thread(_can_view, year):
+        resp = jsonify({"exists": False})
+        resp.headers["Cache-Control"] = "private, no-store"
+        return resp
+    if hidden_check:
+        from web_api.common import hidden_player_ids
+
+        try:
+            hidden = await asyncio.to_thread(hidden_player_ids)
+        except Exception:
+            hidden = None
+        if hidden is None or subject_id in hidden:
+            return jsonify({"exists": False})
+    payload = await asyncio.to_thread(read, subject_id, year)
+    resp = jsonify(teaser(payload))
+    if public:
+        return with_cache_headers(resp, _PUBLIC_CACHE_SECONDS)
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@wrapped_bp.get("/wrapped/<int:year>/players/<int:player_id>/teaser")
+async def get_player_wrapped_teaser(year: int, player_id: int):
+    return await _serve_teaser(year, player_id, _read, hidden_check=True)
+
+
+@wrapped_bp.get("/wrapped/<int:year>/groups/<int:group_id>/teaser")
+async def get_group_wrapped_teaser(year: int, group_id: int):
+    return await _serve_teaser(year, group_id, _read_group, hidden_check=False)
+
+
 async def _serve(year: int, subject_id: int, kind: str, read, generate):
     """Stored story, or generated on first view under a lock. ``kind`` keys
     the lock and miss markers so a clan and a player never share one."""
