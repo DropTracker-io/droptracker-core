@@ -16,7 +16,7 @@ def safe_name(value):
     return re.sub(r"([\x5c*_`~|\[\]#])", r"\\\1", name)
 
 
-def _summary(rules, pending, loc):
+def _summary(rules, pending, loc, paused=False):
     parts = [
         tr("Jackpot · largest drop", loc)
         if rules["ranking"] == "largest_drop"
@@ -25,7 +25,7 @@ def _summary(rules, pending, loc):
         tr("Recorded shares", loc)
         if rules["credit"] == "recorded_shares"
         else tr("Full value to looter", loc),
-        tr("All tracked sources", loc)
+        tr("Scoring paused", loc) if paused else tr("All tracked sources", loc)
         if rules["sources"]["mode"] == "all"
         else tr("Selected bosses", loc),
     ]
@@ -46,7 +46,7 @@ def board_view(session, event, loc="en", *, offset=0, limit=10):
         return summary, [{"loot_rush_line": tr("Standings unavailable.", loc)}], 0
     rules = snapshot["rules"]
     count = sum(row["rank"] is not None for row in snapshot["standings"])
-    summary = _summary(rules, snapshot["pending_count"], loc)
+    summary = _summary(rules, snapshot["pending_count"], loc, snapshot.get("paused"))
     rows = []
     for row in snapshot["standings"][offset : offset + limit]:
         rank = row["rank"]

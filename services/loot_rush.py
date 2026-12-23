@@ -146,3 +146,37 @@ def score(rules: Rules, roster: Mapping[int, Entrant], drops: Iterable[Drop]) ->
         rank = rows[-1].rank if rows and rows[-1].gp == gp else index
         rows.append(Standing(key, gp, rank if gp else None))
     return Result(tuple(rows), tuple(sorted(pending)))
+
+
+def source_at(config, timestamp):
+    """Score by drop time, including delayed submissions and later replays."""
+    state = config.get("_tracking")
+    if not state:
+        return config["sources"]
+    for past in state["history"]:
+        if timestamp < past["until"]:
+            state = past
+            break
+    if not state["slots"]:
+        return state["sources"]
+    for slot in state["slots"]:
+        if slot["start"] <= timestamp < slot["end"]:
+            return slot["sources"]
+    return None
+
+
+def public_tracking(config, timestamp, starts_at):
+    """Never serialize history or unrevealed IDs into a public snapshot."""
+    state = config.get("_tracking")
+    if not state:
+        return {"rules": config}
+    started = timestamp >= starts_at
+    current = source_at(config, timestamp) if started else None
+    rules = {k: v for k, v in config.items() if k != "_tracking"}
+    # A gap has no active NPCs. Keep the version-one rules shape for old clients.
+    rules["sources"] = current or {"mode": "all"}
+    slots = [
+        slot for slot in state["slots"]
+        if started and (state["reveal"] == "event" or slot["start"] <= timestamp)
+    ]
+    return {"rules": rules, "rotation": slots, "paused": current is None}

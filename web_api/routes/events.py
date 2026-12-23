@@ -4004,6 +4004,12 @@ def _loot_rush_config_payload(s, event_id, config):
     """Rules plus the selected bosses' names (the editor groups variant IDs
     under one name)."""
     names = {}
+    from services.loot_rush_setup import tracking_config
+
+    tracking = tracking_config(config)
+    if config and "_tracking" in config:
+        config = dict(config)
+        config["sources"] = config.pop("_tracking")["sources"]
     ids = ((config or {}).get("sources") or {}).get("npc_ids") or []
     if ids:
         from db.models import NpcList
@@ -4011,7 +4017,7 @@ def _loot_rush_config_payload(s, event_id, config):
         for npc_id, name in (s.query(NpcList.npc_id, NpcList.npc_name)
                              .filter(NpcList.npc_id.in_(ids)).all()):
             names[str(npc_id)] = name
-    return {"event_id": event_id, "config": config, "npc_names": names}
+    return {"event_id": event_id, "config": config, "npc_names": names, "tracking": tracking}
 
 
 def _load_loot_rush_admin(s, user_id, event_id):
@@ -4061,6 +4067,30 @@ async def put_loot_rush_config(event_id: int):
             payload = _loot_rush_config_payload(s, event_id, s.get(EventLootRush, event_id).config)
             s.commit()
             return payload
+
+    return private_no_store(jsonify(await asyncio.to_thread(_save)))
+
+
+@events_bp.post("/events/<int:event_id>/loot-rush/tracking")
+async def edit_loot_rush_tracking(event_id: int):
+    actor = current_user_id()
+    body = await request.get_json(silent=True)
+
+    def _save():
+        from services.loot_rush_setup import save_tracking
+
+        with db_session() as s:
+            ev = _load_loot_rush_admin(s, actor, event_id)
+            s.refresh(ev, with_for_update=True)
+            _assert_event_admin(s, actor, ev)
+            try:
+                config = save_tracking(s, ev, actor, body, datetime.now())
+            except ValueError as exc:
+                abort_problem(422, "Invalid Loot Rush tracking", str(exc))
+            result = _loot_rush_config_payload(s, event_id, config)
+            s.commit()
+            _bump(event_id)
+            return result
 
     return private_no_store(jsonify(await asyncio.to_thread(_save)))
 
