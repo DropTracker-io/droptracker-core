@@ -365,3 +365,142 @@ def test_pending_count_follows_moderation_without_gp_moving(pilot, db):
     db.execute(sa.text("UPDATE drop_group_moderation SET status='rejected'"))
     r.mark_drops_changed(db, [100])
     assert settle(r, db, e)["pending_count"] == 0
+
+
+def tracking_edit(db, e, scope="all", revision=0, slots=None, reveal="slot", at=600):  # noqa: F811
+    from services.loot_rush_setup import save_tracking
+
+    e.ended_at = None
+    return save_tracking(
+        db,
+        e,
+        1,
+        {
+            "scope": scope,
+            "revision": revision,
+            "reveal": reveal,
+            "slots": slots or [],
+            "rules": {
+                **CONFIG,
+                "competitors": "individual",
+                "sources": {"mode": "selected", "npc_ids": [13]},
+            },
+        },
+        START + timedelta(seconds=at),
+    )
+
+
+def slot(start, end, npc):
+    origin = int(START.timestamp())
+    return {
+        "start": origin + start,
+        "end": origin + end,
+        "sources": {"mode": "selected", "npc_ids": [npc]},
+    }
+
+
+def test_rotation_reveal_gaps_and_final_replay(pilot, db):
+    from services.loot_rush import public_tracking
+
+    r, e = pilot
+    configure(db, credit="full_value")
+    e.allow_live_edits = True
+    slots = [slot(0, 600, 11), slot(900, 3600, 13)]
+    config = tracking_edit(db, e, slots=slots)
+    start = int(START.timestamp())
+    assert public_tracking(config, start, start)["rules"]["sources"]["npc_ids"] == [
+        11,
+        12,
+    ]
+    assert len(public_tracking(config, start, start)["rotation"]) == 1
+    assert public_tracking(config, start + 600, start)["paused"]
+    assert len(public_tracking(config, start + 900, start)["rotation"]) == 2
+    db.execute(
+        sa.text(
+            "INSERT INTO drops VALUES "
+            "(101,1,12,222,1,'2026-01-01 00:10:00',NULL,0),"
+            "(102,2,13,333,1,'2026-01-01 00:14:59',NULL,0),"
+            "(103,2,13,444,1,'2026-01-01 00:15:00',NULL,0)"
+        )
+    )
+    first = r.tick(db, e, START + timedelta(seconds=301))
+    assert "_tracking" not in first["rules"] and len(first["rotation"]) == 1
+    assert r.tick(db, e, START + timedelta(seconds=600))["paused"]
+    assert len(r.tick(db, e, START + timedelta(seconds=900))["rotation"]) == 2
+    assert gp(r.finalize(db, e, END)) == {"One": 1000, "Two": 444, "Three": 0}
+
+
+def test_live_changes_preserve_or_recalculate_by_drop_time(pilot, db):
+    r, e = pilot
+    configure(db, credit="full_value")
+    e.allow_live_edits = True
+    db.execute(
+        sa.text(
+            "INSERT INTO drops VALUES "
+            "(101,2,13,200,1,'2026-01-01 00:09:59',NULL,0),"
+            "(102,2,13,300,1,'2026-01-01 00:10:00',NULL,0)"
+        )
+    )
+    tracking_edit(db, e, scope="future")
+    assert gp(settle(r, db, e)) == {"One": 1000, "Two": 300, "Three": 0}
+    with pytest.raises(ValueError, match="Reload"):
+        tracking_edit(db, e)
+    tracking_edit(db, e, revision=1)
+    assert gp(settle(r, db, e)) == {"One": 0, "Two": 500, "Three": 0}
+    assert gp(r.finalize(db, e, END)) == {"One": 0, "Two": 500, "Three": 0}
+    assert db.scalar(sa.text("SELECT COUNT(*) FROM audit_log")) == 2
+
+
+def test_rotation_validation_and_event_reveal(pilot, db):
+    from services.loot_rush import public_tracking
+
+    _, e = pilot
+    configure(db, credit="full_value")
+    e.allow_live_edits = False
+    with pytest.raises(ValueError, match="locked"):
+        tracking_edit(db, e)
+    e.allow_live_edits = True
+    with pytest.raises(ValueError, match="locked"):
+        tracking_edit(db, e, at=3600)
+    for slots in [
+        [slot(0, 800, 11), slot(750, 900, 13)],
+        [slot(0, 3601, 11)],
+        [slot(0, 1, 99)],
+    ]:
+        with pytest.raises(ValueError):
+            tracking_edit(db, e, slots=slots)
+    config = tracking_edit(db, e, slots=[slot(1800, 3600, 13)], reveal="event")
+    start = int(START.timestamp())
+    hidden = public_tracking(config, start - 1, start)
+    assert hidden["rotation"] == [] and "npc_ids" not in hidden["rules"]["sources"]
+    view = public_tracking(config, start, start)
+    assert view["paused"] and len(view["rotation"]) == 1
+
+
+def test_draft_rotation_round_trip_and_activation_guard(pilot, db):
+    from services.loot_rush_setup import tracking_config
+
+    r, e = pilot
+    db.execute(sa.text("UPDATE web_events SET status='draft' WHERE id=6"))
+    e.status = "draft"
+    config = tracking_edit(db, e, scope="draft", slots=[slot(0, 600, 11), slot(600, 3600, 13)])
+    assert tracking_config(config)["slots"][0]["sources"]["npc_ids"] == [11, 12]
+    assert r.standings(db, e) is None
+    r.validate_activation(db, e)
+    e.ends_at -= timedelta(seconds=1)
+    with pytest.raises(ValueError, match="rotation"):
+        r.validate_activation(db, e)
+
+
+def test_late_submission_across_multiple_edits(pilot, db):
+    r, e = pilot
+    configure(db, credit="full_value")
+    e.allow_live_edits = True
+    tracking_edit(db, e, scope="future")
+    tracking_edit(db, e, scope="future", revision=1, slots=[slot(0, 3600, 11)], at=1200)
+    # All arrived late, but only the drop between the two cutoffs qualifies.
+    db.execute(sa.text("INSERT INTO drops VALUES "
+                       "(101,2,13,200,1,'2026-01-01 00:09:59',NULL,0),"
+                       "(102,2,13,300,1,'2026-01-01 00:10:00',NULL,0),"
+                       "(103,2,13,400,1,'2026-01-01 00:20:00',NULL,0)"))
+    assert gp(r.finalize(db, e, END)) == {"One": 1000, "Two": 300, "Three": 0}

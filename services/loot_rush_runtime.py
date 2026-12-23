@@ -61,7 +61,7 @@ from db.models import (
 )
 from db.models import EventLootRushCredit as Credit
 from db.models import EventLootRushDrop as Decision
-from services.loot_rush import Entrant, Rules
+from services.loot_rush import Entrant, Rules, public_tracking, source_at
 from services.split_credits import group_has_split_tracking
 from utils.event_window import effective_window_start
 
@@ -174,7 +174,12 @@ def _rules(event, row):
 
 
 def validate_activation(s, event):
-    rules = _rules(event, s.get(EventLootRush, event.id))
+    row = s.get(EventLootRush, event.id)
+    rules = _rules(event, row)
+    slots = row.config.get("_tracking", {}).get("slots", [])
+    if slots and (not event.starts_at or slots[0]["start"] < int(event.starts_at.timestamp())
+                  or slots[-1]["end"] > rules.end):
+        raise ValueError("Update the boss rotation to fit the event dates.")
     if rules.credit == "recorded_shares" and not group_has_split_tracking(s, event.group_id):
         raise ValueError("Turn on clan split tracking before starting.")
 
@@ -265,9 +270,15 @@ def _context(s, event, now, row=None):
     roster, changed, added = _roster(s, event.id, row.roster, now)
     # Everything outside the drop itself that decides its outcome. Part of
     # each drop's fingerprint, so a settings change re-resolves on reconcile.
+    # Keep existing reviews for unchanged evidence. Source eligibility is
+    # independently checked on every resolution, including staff approvals.
+    evidence = dict(row.config)
+    tracking = evidence.pop("_tracking", None)
+    if tracking:
+        evidence["sources"] = tracking["original"]
     settings = json.dumps(
         [
-            row.config,
+            evidence,
             getattr(event, "submission_policy", None) or "all",
             bool(getattr(event, "requires_confirmation", False)),
             [[str(a), str(b)] for a, b in windows or []],
@@ -339,7 +350,8 @@ def _in_scope(ctx, d):
         return False
     if ctx.windows is not None and not any(a <= d.date_added < b for a, b in ctx.windows):
         return False
-    return ctx.rules.npc_ids is None or d.npc_id in ctx.rules.npc_ids
+    source = source_at(ctx.row.config, int(d.date_added.timestamp()))
+    return source is not None and (source["mode"] == "all" or d.npc_id in source["npc_ids"])
 
 
 def _resolve(ctx, d, shares, mod, review):
@@ -543,6 +555,21 @@ def _reconcile(s, ctx, until):
     """Full safety net: every in-window drop of every entrant, plus split
     shares, compared with the stored fingerprint. Anything new or changed is
     marked dirty for :func:`_drain`. Reads, and writes only the differences."""
+    if "_tracking" in ctx.row.config:
+        # A removed boss is invisible to the new discovery query. Recheck
+        # membership independently of evidence, including outside split drops.
+        changed = []
+        for d in s.execute(
+            select(Drop.drop_id, Drop.date_added, Drop.npc_id, Decision.outcome, Decision.reason)
+            .join(Decision, Decision.drop_id == Drop.drop_id)
+            .where(Decision.event_id == ctx.event.id, Decision.dirty == False)
+        ):
+            if _in_scope(ctx, d):
+                if d.reason == "outside the event's window or sources":
+                    changed.append(d.drop_id)
+            elif d.outcome != "excluded":
+                changed.append(d.drop_id)
+        _mark_dirty(s, ctx.event.id, changed)
     _discover_splits(s, ctx, until, None)
     for players in _batches(sorted(ctx.entrants), 25):
         found = {
@@ -693,7 +720,7 @@ def _pending_count(s, event_id):
     )
 
 
-def _payload(ctx, tallies, pending, status, ends_at):
+def _payload(ctx, tallies, pending, status, ends_at, as_of):
     names = {}
     for pid, v in ctx.roster_json.items():
         if ctx.team:
@@ -717,7 +744,7 @@ def _payload(ctx, tallies, pending, status, ends_at):
         )
     return {
         "event_id": ctx.event.id,
-        "rules": ctx.row.config,
+        **public_tracking(ctx.row.config, as_of, ctx.rules.start),
         "starts_at": int(ctx.start.timestamp()),
         "ends_at": ends_at,
         "status": status,
@@ -729,9 +756,12 @@ def _payload(ctx, tallies, pending, status, ends_at):
 def _publish(s, ctx, changes, now, *, rebuild=False, final=False, until=None, stamps=None):
     """Apply deltas to the tallies and republish standings, under a short lock
     on the settings row (the last writes of the transaction)."""
+    expected = ctx.row.config
     row = s.get(EventLootRush, ctx.event.id, with_for_update=True, populate_existing=True)
     if row is None or row.finalized_at is not None:
         return None
+    if row.config != expected:
+        raise ValueError("Tracking changed during scoring. Retry with the new rules.")
     ctx.row = row
     # Another writer may have merged roster changes since we read it.
     if ctx.roster_changed:
@@ -758,6 +788,7 @@ def _publish(s, ctx, changes, now, *, rebuild=False, final=False, until=None, st
         _pending_count(s, ctx.event.id),
         "final" if final else "provisional",
         int((until or ctx.end).timestamp()) if final else int(ctx.end.timestamp()),
+        int((until or now).timestamp()) - int(final),
     )
     previous = dict(row.live_standings or {})
     revision = previous.pop("revision", 0)
@@ -798,9 +829,15 @@ def tick(s, event, now):
         _discover_splits(s, ctx, until, since)
         stamps["scanned_at"] = now
     changes = _drain(s, ctx, now)
-    if not (changes or ctx.touched or rebuild or ctx.roster_changed or row.live_standings is None):
+    # Slot transitions must publish even if nobody has had a drop.
+    display = public_tracking(row.config, int(now.timestamp()), ctx.rules.start)
+    transition = any((row.live_standings or {}).get(k) != v for k, v in display.items())
+    if not (changes or ctx.touched or rebuild or ctx.roster_changed or transition):
         if stamps:
+            ctx_config = row.config
             locked = s.get(EventLootRush, event.id, with_for_update=True, populate_existing=True)
+            if locked.config != ctx_config:
+                raise ValueError("Tracking changed during scoring.")
             for attr, value in stamps.items():
                 setattr(locked, attr, value)
             s.flush()
