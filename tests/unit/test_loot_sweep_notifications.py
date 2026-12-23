@@ -85,7 +85,7 @@ def _apply(config, prev_counts, curr_counts, matched, message_config=None):
     engine._loot_sweep_score = lambda s, t, tid, include=None, exclude_id=None: (
         curr_b if include is not None else prev_b)
     engine._current_leader = lambda s, eid, strict=False: None
-    engine._task_contributors = lambda s, tid, team_id: [
+    engine._task_contributors = lambda s, tid, team_id, task=None: [
         {"player_name": "Zezima", "quantity": 12}]
     engine._award_contribution_points = lambda *a, **k: None
     engine._publish = lambda *a, **k: None

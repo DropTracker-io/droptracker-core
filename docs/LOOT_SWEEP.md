@@ -135,6 +135,36 @@ services/event_engine.py.
 Unknown item/NPC names are rejected `422`. `target`/`target_value` are unused.
 (v1 flat `{items:[…]}` configs still parse — wrapped into a single group.)
 
+### XP and kill-count entries (`source: "xp"` / `"kc"`)
+
+An entry can score from a running amount instead of a drop: every `per` XP
+gained in `skill`, or every `per` kills of its NPCs, is one receipt. From there
+it is an ordinary entry: it decays, caps at `max_awards`, and gates the group
+bonus unless `counts_for_group: false`.
+
+```jsonc
+{ "item_name": "Zulrah kills", "source": "kc", "per": 25, "points": 5 }
+// npcs omitted = the group's NPCs; give "npcs": [...] to count others
+{ "item_name": "Slayer XP", "source": "xp", "skill": "Slayer", "per": 500000,
+  "points": 4, "counts_for_group": false }
+```
+
+- `item_name` is a label, unique across the task: the ledger row's
+  `matched_target` carries it and routes the row to the entry.
+- Ledger rows hold the raw amount (XP gained, kills), and receipts are
+  `floor(total / per)` at scoring time (`score_counts`,
+  `receipt_points_by_row`), so a row between steps is recorded but scores 0.
+  `_row_advances_progress` keeps such rows until the entry is capped.
+- Matching (`_loot_sweep_metric_matches`): `experience` → `xp` mode (the
+  shared per-player XP baseline), a `drop` from one of the NPCs → `kc` mode,
+  `wom_kc` → `kc_abs`. KC watermarks are scoped per (task, entry, NPC)
+  (`{task}:m{idx}:{npc}`), and the ledger guid gets `#m{idx}`, so one drop
+  can credit an item and a kill at once. The WOM reconciler plans hiscores
+  XP/KC for these entries (`loot_sweep_skills`, `wom_metrics`), which matters
+  for kills that drop nothing (a banked Doom delve).
+- Contributor shares weigh these rows in receipts (`qty / per`), and a row
+  that crosses no step sends no in-game popup.
+
 ### Decay math (batched)
 
 Receipts are grouped into decay **tiers** of `awards_per_tier` each. The tier of

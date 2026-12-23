@@ -179,6 +179,10 @@ LOOT_SWEEP_MAX_NPCS = 30
 LOOT_SWEEP_MAX_ITEM_POINTS = 1_000_000
 LOOT_SWEEP_MAX_BONUS_POINTS = 10_000_000
 LOOT_SWEEP_MAX_BONUS_MAX = 100
+# XP / KC entries: every ``per`` XP or kills is one receipt. Must match
+# services.loot_sweep.METRIC_SOURCES / MAX_METRIC_PER.
+LOOT_SWEEP_METRIC_SOURCES = ("xp", "kc")
+LOOT_SWEEP_MAX_METRIC_PER = 1_000_000_000
 
 # any_path progress is tracked as a percentage of the closest-to-done path
 # (paths differ in size, so a raw item count would be meaningless).
@@ -886,14 +890,24 @@ def _validated_paths(s, paths, *, pet_names: set[str] | None = None,
 
 
 def _claim_ls_name(seen: dict, key: str, display: str, group_index: int,
-                   group_label: str, pet: bool) -> None:
+                   group_label: str, pet: bool, fixed: bool = False) -> None:
     """Record that ``key`` credits an entry in group ``group_index``. The
     cross-group rules are checked once every group is read
     (:func:`_check_ls_shared_names`), so a typo'd NPC is reported as unknown
     rather than as a sharing conflict."""
-    slot = seen.setdefault(key, {}).setdefault(
-        group_index, {"label": group_label, "name": display, "pet": False})
+    by_group = seen.setdefault(key, {})
+    if fixed and group_index in by_group:
+        abort_problem(422, "Invalid config",
+                      f"'{display}' is used twice in '{group_label}'. Give each XP or "
+                      f"kill-count entry its own name, different from every item.")
+    if not fixed and group_index in by_group and by_group[group_index].get("fixed"):
+        abort_problem(422, "Invalid config",
+                      f"'{display}' in '{group_label}' is already the name of an XP or "
+                      f"kill-count entry. Rename that entry.")
+    slot = by_group.setdefault(
+        group_index, {"label": group_label, "name": display, "pet": False, "fixed": False})
     slot["pet"] = slot["pet"] or pet
+    slot["fixed"] = slot["fixed"] or fixed
 
 
 def _check_ls_shared_names(seen: dict, group_npcs: dict) -> None:
@@ -909,6 +923,10 @@ def _check_ls_shared_names(seen: dict, group_npcs: dict) -> None:
         name = slots[0][1]["name"]
         labels = [f"'{v['label']}'" for _gi, v in slots]
         where = " and ".join(labels) if len(labels) == 2 else ", ".join(labels)
+        if any(v.get("fixed") for _gi, v in slots):
+            abort_problem(422, "Invalid config",
+                          f"'{name}' is used in {where}. An XP or kill-count entry's name "
+                          f"must be unique across the whole task.")
         if any(v["pet"] for _gi, v in slots):
             abort_problem(422, "Invalid config",
                           f"'{name}' is a pet, so it can only be listed in one group "
@@ -932,6 +950,73 @@ def _check_ls_shared_names(seen: dict, group_npcs: dict) -> None:
                 owner[npc.lower()] = v["label"]
 
 
+def _validated_ls_metric(s, name, entry: dict, *, unknown: list, seen: dict,
+                         group_index: int, group_label: str) -> dict:
+    """Validate one loot_sweep XP / KC entry: every ``per`` XP gained in
+    ``skill`` (source "xp") or every ``per`` kills of ``npcs`` (source "kc";
+    empty = the group's NPCs, checked by the caller) is one receipt, decaying
+    and capped like an item. ``item_name`` is a display label, unique across
+    the task (the ledger row's matched_target routes by it)."""
+    source = entry["source"]
+    label = " ".join(str(name or "").split())[:80]
+    if not label:
+        label = "XP" if source == "xp" else "Kills"
+    per = entry.get("per")
+    if (not isinstance(per, (int, float)) or isinstance(per, bool) or per < 1
+            or per != int(per) or per > LOOT_SWEEP_MAX_METRIC_PER):
+        what = "XP" if source == "xp" else "kills"
+        abort_problem(422, "Invalid config",
+                      f"'{label}': how much {what} makes one receipt must be a whole "
+                      f"number from 1 to {LOOT_SWEEP_MAX_METRIC_PER:,}.")
+    try:
+        pts = int(round(float(entry.get("points", 1) or 1)))
+    except (TypeError, ValueError):
+        abort_problem(422, "Invalid config", f"'{label}' points must be a number.")
+    item: dict = {"item_name": label, "source": source, "per": int(per),
+                  "points": min(max(pts, 1), LOOT_SWEEP_MAX_ITEM_POINTS)}
+    if source == "xp":
+        skill = _SKILL_BY_NORM.get(str(entry.get("skill") or "").strip().lower())
+        if not skill:
+            abort_problem(422, "Unknown skill",
+                          f"'{label}': '{entry.get('skill') or '(empty)'}' is not an OSRS skill.")
+        item["skill"] = skill
+    else:
+        npcs_raw = entry.get("npcs") or []
+        if isinstance(npcs_raw, str):
+            npcs_raw = [npcs_raw]
+        if not isinstance(npcs_raw, list) or len(npcs_raw) > LOOT_SWEEP_MAX_NPCS:
+            abort_problem(422, "Invalid config",
+                          f"'{label}': 'npcs' must be a list of at most {LOOT_SWEEP_MAX_NPCS} NPCs.")
+        _reject_shallow_doom_kc([str(n) for n in npcs_raw], prefix=f"'{label}': ")
+        npcs: list[str] = []
+        for n in npcs_raw:
+            for real in expand_source_names(str(n)):
+                canon = _canonical_npc(s, real)
+                if not canon:
+                    unknown.append(f"{str(real).strip() or '(empty)'} (NPC on {label})")
+                elif canon not in npcs:
+                    npcs.append(canon)
+        if npcs:
+            item["npcs"] = npcs
+    if entry.get("max_awards") is not None:
+        item["max_awards"] = _clamp_int(entry.get("max_awards"),
+                                        default=LOOT_SWEEP_DEFAULT_TIERS, lo=1,
+                                        hi=LOOT_SWEEP_MAX_TOTAL_AWARDS)
+    apt = _clamp_int(entry.get("awards_per_tier"), default=LOOT_SWEEP_DEFAULT_AWARDS_PER_TIER,
+                     lo=1, hi=LOOT_SWEEP_MAX_AWARDS_PER_TIER)
+    if apt != LOOT_SWEEP_DEFAULT_AWARDS_PER_TIER:
+        item["awards_per_tier"] = apt
+    if entry.get("counts_for_group") is False:
+        item["counts_for_group"] = False
+    required = _clamp_int(entry.get("required"), default=1, lo=1, hi=LOOT_SWEEP_MAX_REQUIRED)
+    if required != 1:
+        item["required"] = required
+    # A label credits by name, so it may appear only once in the whole task
+    # (claimed as "fixed": the cross-group check refuses a repeat).
+    _claim_ls_name(seen, label.lower(), label, group_index, group_label, False, fixed=True)
+    return item
+
+
 def _validated_ls_item(s, raw, *, default_apt: int, unknown: list, seen: dict,
                        group_index: int, group_label: str) -> dict | None:
     """Validate one loot_sweep item; None if its name is unknown (collected in
@@ -944,6 +1029,9 @@ def _validated_ls_item(s, raw, *, default_apt: int, unknown: list, seen: dict,
         name, entry = (raw.get("item_name") or raw.get("name") or ""), raw
     else:
         abort_problem(422, "Invalid config", "Each Loot Sweep item must be a name or object.")
+    if entry.get("source") in LOOT_SWEEP_METRIC_SOURCES:
+        return _validated_ls_metric(s, name, entry, unknown=unknown, seen=seen,
+                                    group_index=group_index, group_label=group_label)
     source = entry.get("source") if entry.get("source") in ("drop", "pet") else "drop"
     # A "virtual" entry's name is a custom label ("Any ancestral piece"), not a
     # droppable item — its real items live entirely in match_names. Requested
@@ -1130,6 +1218,13 @@ def _validated_loot_sweep(s, config: dict | None) -> dict:
                                    seen=seen_items, group_index=gi, group_label=gl)
             if v is not None:
                 items.append(v)
+        for v in items:
+            if v.get("source") == "kc" and not v.get("npcs"):
+                if not npcs and not unknown_npcs:
+                    abort_problem(422, "Invalid config",
+                                  f"'{v['item_name']}' in {gl} counts kills, so it needs "
+                                  f"NPCs: add them to the entry or to the group.")
+                _reject_shallow_doom_kc(npcs, prefix=f"'{v['item_name']}': ")
         total_items += len(items_raw)
         if total_items > LOOT_SWEEP_MAX_ITEMS:
             abort_problem(422, "Invalid config", f"At most {LOOT_SWEEP_MAX_ITEMS} items per task.")

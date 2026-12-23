@@ -38,7 +38,8 @@ from typing import Optional
 
 log = logging.getLogger("event_wom_reconciler")
 
-RELEVANT_TASK_TYPES = ("xp_target", "skill_target", "kc_target", "competition")
+RELEVANT_TASK_TYPES = ("xp_target", "skill_target", "kc_target", "competition",
+                       "loot_sweep")
 
 # 30 min, down from 5 (2026-11-07): WOM asked us to cut bulk-gained, their
 # most expensive route, and a clan's rows only change when its members get
@@ -207,6 +208,16 @@ def _relevant_metrics(state, event_id) -> tuple[dict, set, set]:
                              "(plugin-only)", event_id, task.get("id"),
                              comp.get("npcs"))
         else:
+            if ttype == "loot_sweep":
+                # Loot Sweep XP entries (every N XP in a skill = a receipt).
+                # KC entries fall through to the wom_metrics merge below.
+                for key in task.get("loot_sweep_skills") or ():
+                    slug = wom_skill_metric(key)
+                    if slug:
+                        skills[key] = slug
+                    else:
+                        log.warning("Event %s task %s: no WOM metric for skill %r",
+                                    event_id, task.get("id"), key)
             # any_path metric paths (item_collection): KC paths resolve their
             # NPCs to boss metrics at state load, merged into ``wom_metrics``
             # (services.event_engine._task_to_dict). Target is empty here.

@@ -450,6 +450,12 @@ def _loot_sweep_spec(task: dict, config: dict, out: dict) -> dict:
                      if it.get("max_awards") is not None else _SWEEP_TIERS * apt)
             pets = pets or it.get("source") == "pet"
             per_drop = per_drop or it.get("per_drop") is True
+            if it.get("source") in ("xp", "kc"):
+                # XP / kill-count entry: every `per` is one receipt.
+                per = _as_int(it.get("per"), 1, 1)
+                unit = (f"{it.get('skill') or ''} XP".strip() if it.get("source") == "xp"
+                        else ("kill" if per == 1 else "kills"))
+                name = f"{name} (every {_fmt_num(per)} {unit})"
             entry = {"name": name, "required": _as_int(it.get("required"), 1, 1),
                      "points": it.get("points") if it.get("points") is not None else 1}
             (extras if it.get("counts_for_group") is False else gating).append(entry)

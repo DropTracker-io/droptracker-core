@@ -147,13 +147,20 @@ def item_points(base: float, count: int, max_awards: int, decay_percent: int,
 # --------------------------------------------------------------------------- #
 # Config parsing
 # --------------------------------------------------------------------------- #
-ITEM_SOURCES = ("drop", "pet")
+ITEM_SOURCES = ("drop", "pet", "xp", "kc")
+# Metric entries score from a running amount instead of item receipts: every
+# ``per`` XP gained in ``skill`` ("xp") or every ``per`` kills of the entry's
+# NPCs ("kc") is one receipt, decaying and capped exactly like an item. The
+# ledger rows hold the raw amount (XP / kills); receipts are floor(total/per).
+METRIC_SOURCES = ("xp", "kc")
+MAX_METRIC_PER = 1_000_000_000
 
 
 class LootSweepItem:
     __slots__ = ("key", "name", "item_id", "points", "awards_per_tier",
                  "max_awards", "counts_for_group", "source",
-                 "match_names", "match_keys", "required", "virtual", "per_drop")
+                 "match_names", "match_keys", "required", "virtual", "per_drop",
+                 "per", "skill", "kc_npcs")
 
     def __init__(self, raw, cfg: "LootSweepConfig"):
         if isinstance(raw, str):
@@ -182,6 +189,21 @@ class LootSweepItem:
         # "pet" (a `pet` submission matched by name — a pet only comes from its
         # boss, so no NPC scoping is needed).
         self.source = entry.get("source") if entry.get("source") in ITEM_SOURCES else "drop"
+        # Metric entries (xp / kc): ``per`` raw units make one receipt; the
+        # name is a display label ("Slayer XP", "Zulrah kills"), never an item.
+        self.per = 1
+        self.skill = None
+        self.kc_npcs: tuple = ()
+        if self.source in METRIC_SOURCES:
+            self.per = _clamp(entry.get("per"), 1, 1, MAX_METRIC_PER)
+            if self.source == "xp":
+                self.skill = _norm(entry.get("skill")) or None
+            else:
+                raw_npcs = entry.get("npcs") or []
+                if isinstance(raw_npcs, str):
+                    raw_npcs = [raw_npcs]
+                self.kc_npcs = tuple(str(n).strip() for n in raw_npcs
+                                     if isinstance(n, str) and str(n).strip())
         # "Count each drop once": a stack (3 Hueycoatl hides, a pile of echo
         # crystals) is one receipt instead of one per unit (utils.per_drop).
         self.per_drop = entry.get("per_drop") is True
@@ -199,6 +221,10 @@ class LootSweepItem:
             if ak and ak not in keys:
                 keys.append(ak)
                 names.append(str(a).strip())
+        if self.source in METRIC_SOURCES:
+            names, keys = [], [self.key]
+            self.virtual = False
+            self.per_drop = False
         self.match_names = names
         self.match_keys = tuple(keys)
         # Receipts (across ALL match names) the group demands before this entry
@@ -234,6 +260,11 @@ class LootSweepGroup:
                 continue
             self.items.append(item)
             self.by_key[item.key] = item
+
+    def metric_npcs(self, item: "LootSweepItem") -> list[str]:
+        """The NPC names a ``kc`` entry counts kills of: its own ``npcs`` when
+        set, else its group's."""
+        return list(item.kc_npcs) if item.kc_npcs else list(self.npcs)
 
     @property
     def set_item_keys(self) -> list[str]:
@@ -322,6 +353,26 @@ class LootSweepConfig:
                         return gi
         return cands[0]
 
+    def metric_entries(self) -> list[dict]:
+        """Every xp/kc entry as plain data for the engine matcher, in config
+        order. ``idx`` is the entry's ordinal among metric entries: it scopes
+        the KC watermark and suffixes the ledger guid, so one submission can
+        credit an item AND several metric entries of the same task. ``name``
+        is the label the ledger row's ``matched_target`` carries."""
+        out: list[dict] = []
+        for gi, g in enumerate(self.groups):
+            for it in g.items:
+                if it.source not in METRIC_SOURCES:
+                    continue
+                entry = {"idx": len(out), "group": gi, "source": it.source,
+                         "name": it.name, "key": it.key, "per": it.per}
+                if it.source == "xp":
+                    entry["skill"] = it.skill
+                else:
+                    entry["npcs"] = sorted({_norm(n) for n in g.metric_npcs(it) if _norm(n)})
+                out.append(entry)
+        return out
+
     def is_shared(self, matched_target) -> bool:
         """Does this name credit entries in more than one group?"""
         return len(self._groups_by_key.get(_norm(matched_target)) or ()) > 1
@@ -342,6 +393,8 @@ class LootSweepConfig:
         out: dict[str, dict] = {}
         for g in self.groups:
             for it in g.items:
+                if it.source in METRIC_SOURCES:
+                    continue  # credited by metric_entries(), never by name
                 for key in it.match_keys:
                     cur = out.get(key)
                     if cur is None:
@@ -421,7 +474,9 @@ def score_counts(counts: dict[str, int], config: LootSweepConfig) -> dict:
         item_completions: list[int] = []
         for it in g.items:
             # An entry's receipts pool across ALL of its match names (aliases).
-            count = sum(_count(counts, gi, k) for k in it.match_keys)
+            # A metric entry's rows hold raw XP / kills: every ``per`` is one.
+            raw = sum(_count(counts, gi, k) for k in it.match_keys)
+            count = raw // it.per if it.source in METRIC_SOURCES else raw
             pts = item_points(it.points, count, it.max_awards, config.decay_percent,
                               it.awards_per_tier, config.decay_mode)
             g_item_total = _round2(g_item_total + pts)
@@ -437,6 +492,10 @@ def score_counts(counts: dict[str, int], config: LootSweepConfig) -> dict:
                 "counts_for_group": it.counts_for_group, "source": it.source,
                 "required": it.required, "match_names": it.match_names,
                 "virtual": it.virtual, "per_drop": it.per_drop,
+                **({"progress": raw, "per": it.per,
+                    **({"skill": it.skill} if it.skill else {}),
+                    **({"npcs": g.metric_npcs(it)} if it.source == "kc" else {})}
+                   if it.source in METRIC_SOURCES else {}),
             })
         completions = min(item_completions, default=0)
         has_gating = bool(item_completions)
@@ -547,9 +606,11 @@ def receipt_points_by_row(rows: Iterable, config: LootSweepConfig) -> dict:
             continue
         qty = max(_int(getattr(r, "quantity", 1), 1), 1)
         ck = (team_id, gi, it.key)
-        before = cum.get(ck, 0)
-        after = before + qty
-        cum[ck] = after
+        raw_before = cum.get(ck, 0)
+        cum[ck] = raw_before + qty
+        before, after = raw_before, raw_before + qty
+        if it.source in METRIC_SOURCES:
+            before, after = before // it.per, after // it.per
         out[rid] = _round2(
             item_points(it.points, after, it.max_awards, config.decay_percent,
                         it.awards_per_tier, config.decay_mode)
@@ -668,6 +729,10 @@ def receipt_detail(curr: dict, prev: dict, config: LootSweepConfig,
         "set_completions": _int(curr.get("set_completions"), 0),
         "set_awarded": _int(curr.get("set_awarded"), 0),
         "set_bonus_points": config.set_bonus_points,
+        # Metric entries (xp / kc): the running raw amount and the step size,
+        # so a message can say "1.25M / 500k per receipt".
+        **({"metric": item.source, "progress": _int(ci.get("progress"), 0),
+            "per": item.per} if item.source in METRIC_SOURCES else {}),
     }
 
 

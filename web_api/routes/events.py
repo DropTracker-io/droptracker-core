@@ -2940,7 +2940,12 @@ async def get_loot_sweep_board(event_id: int):
                              "counts_for_group": it.counts_for_group, "source": it.source,
                              "required": it.required, "match_names": it.match_names,
                              "virtual": it.virtual, "per_drop": it.per_drop,
-                             "icon_ids": icon_ids_for(it, item_id_by_name)}
+                             "icon_ids": icon_ids_for(it, item_id_by_name),
+                             # XP / KC entries: every `per` XP or kills is a
+                             # receipt (services.loot_sweep.METRIC_SOURCES).
+                             **({"per": it.per, "skill": it.skill,
+                                 "metric_npcs": g.metric_npcs(it)}
+                                if it.source in ("xp", "kc") else {})}
                             for it in g.items
                         ],
                     }
@@ -2963,7 +2968,9 @@ async def get_loot_sweep_board(event_id: int):
                                 "item_total": score_num(gb["item_total"]),
                                 "items": [
                                     {"count": bi["count"], "scored": bi["scored"],
-                                     "points": score_num(bi["points"])}
+                                     "points": score_num(bi["points"]),
+                                     **({"progress": bi["progress"]}
+                                        if "progress" in bi else {})}
                                     for bi in gb["items"]
                                 ],
                             }
@@ -3195,6 +3202,7 @@ async def get_loot_sweep_receipts(event_id: int):
                 )
             teams: dict[int, dict] = {}
             cum: dict[int, int] = {}
+            metric = item.source in ("xp", "kc")
             for r, player_name in rows:
                 if (r.source_type or "") == "bonus":
                     continue
@@ -3204,9 +3212,18 @@ async def get_loot_sweep_receipts(event_id: int):
                 if cfg.route(r.matched_target, r.matched_npc) != group_idx:
                     continue
                 qty = max(int(r.quantity or 1), 1)
-                before = cum.get(r.team_id, 0)
-                after = before + qty
-                cum[r.team_id] = after
+                raw_before = cum.get(r.team_id, 0)
+                cum[r.team_id] = raw_before + qty
+                before, after = raw_before, raw_before + qty
+                if metric:
+                    # An XP / KC entry: rows hold raw XP or kills; only a row
+                    # that crossed a step is a receipt worth listing.
+                    before, after = before // item.per, after // item.per
+                    teams.setdefault(r.team_id, {"team_id": r.team_id, "receipts": []})[
+                        "progress"] = raw_before + qty
+                    if after == before:
+                        continue
+                    qty = after - before
                 pts = (
                     item_points(item.points, after, item.max_awards,
                                 cfg.decay_percent, item.awards_per_tier, cfg.decay_mode)
@@ -3246,6 +3263,9 @@ async def get_loot_sweep_receipts(event_id: int):
                 "match_names": item.match_names,
                 "icon_ids": icon_ids,
                 "teams": list(teams.values()),
+                **({"source": item.source, "per": item.per, "skill": item.skill,
+                    "metric_npcs": cfg.groups[group_idx].metric_npcs(item)}
+                   if metric else {}),
             }
 
     payload = await asyncio.to_thread(_load)

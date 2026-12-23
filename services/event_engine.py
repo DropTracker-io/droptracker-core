@@ -553,6 +553,10 @@ def _match_kc_scope(task: dict, match: dict, npc_norm: str):
     kc_target tasks keep their legacy shapes (:func:`_kc_state_scope`); a
     metric-path match scopes per (task, path, NPC) — each path is its own
     counter and each NPC keeps its own independent watermark."""
+    ls_entry = match.get("ls_entry")
+    if ls_entry is not None:
+        # A loot_sweep KC entry: its own counter per (task, entry, NPC).
+        return f"{task['id']}:m{int(ls_entry)}:{npc_norm.replace(' ', '_')}"
     path_idx = match.get("path")
     if path_idx is None:
         return _kc_state_scope(task, npc_norm)
@@ -562,6 +566,9 @@ def _match_kc_scope(task: dict, match: dict, npc_norm: str):
 def _match_wom_npc(task: dict, match: dict, metric: str) -> str:
     """Normalized NPC name behind a ``wom_kc`` envelope's boss metric, resolved
     against the matched scope (the task's map, or the matched path's)."""
+    if match.get("ls_entry") is not None:
+        m = _ls_metric(task, match["ls_entry"]) or {}
+        return (m.get("wom_metrics") or {}).get(metric) or ""
     path_idx = match.get("path")
     if path_idx is None:
         return _kc_wom_metrics(task).get(metric) or ""
@@ -1532,6 +1539,60 @@ def match_task(task: dict, envelope: dict) -> Optional[dict]:
     return None
 
 
+def _loot_sweep_metric_matches(task: dict, envelope: dict) -> list:
+    """Matches for a loot_sweep task's XP / KC entries (pure). Each carries
+    ``ls_entry`` (the entry's metric ordinal) so the apply layer scopes its
+    KC watermark and suffixes its ledger guid per entry, and
+    ``matched_target`` = the entry's label, which routes the row to it.
+
+    - ``experience``: the entry's skill → ``xp`` mode (the shared per-player
+      XP baseline turns the report into a gain).
+    - ``drop`` from one of a kc entry's NPCs → ``kc`` mode (absolute-KC
+      watermark per entry and NPC, so the several items of one kill count it
+      once).
+    - ``wom_kc`` for one of its boss metrics → ``kc_abs`` mode (hiscores KC,
+      sharing the same watermark)."""
+    metrics = task.get("loot_sweep_metrics") or ()
+    if not metrics:
+        return []
+    kind = envelope.get("kind")
+    data = envelope.get("data") or {}
+    out = []
+    if kind == "experience":
+        skill = _norm(data.get("skill"))
+        if not skill:
+            return []
+        for m in metrics:
+            if m["source"] == "xp" and m.get("skill") == skill:
+                out.append({"mode": "xp", "quantity": 0, "ls_entry": m["idx"],
+                            "matched_target": m["name"]})
+    elif kind == "drop":
+        npc = _norm(data.get("npc_name"))
+        if not npc:
+            return []
+        for m in metrics:
+            if m["source"] == "kc" and npc in (m.get("npcs") or ()):
+                out.append({"mode": "kc", "quantity": 1, "ls_entry": m["idx"],
+                            "matched_target": m["name"],
+                            "matched_npc": str(data.get("npc_name") or "").strip()[:64] or None})
+    elif kind == "wom_kc":
+        metric = str(data.get("boss_metric") or "").strip().lower()
+        if not metric:
+            return []
+        for m in metrics:
+            if m["source"] == "kc" and metric in (m.get("wom_metrics") or {}):
+                out.append({"mode": "kc_abs", "quantity": 0, "ls_entry": m["idx"],
+                            "matched_target": m["name"]})
+    return out
+
+
+def _ls_metric(task: dict, idx) -> Optional[dict]:
+    for m in task.get("loot_sweep_metrics") or ():
+        if m["idx"] == idx:
+            return m
+    return None
+
+
 def match_task_all(task: dict, envelope: dict) -> list:
     """Every match one envelope produces against one task (pure; no I/O).
 
@@ -1613,6 +1674,9 @@ def match_task_all(task: dict, envelope: dict) -> list:
                 # see _reached_level_during_event.
                 bonus_match["reach_level"] = _safe_level(embedded.get("target_value"))
             matches.append(bonus_match)
+        return matches
+    if task.get("type") == "loot_sweep":
+        matches.extend(_loot_sweep_metric_matches(task, envelope))
         return matches
     metric_paths = _metric_paths(task)
     if not metric_paths:
@@ -1951,9 +2015,28 @@ def _task_to_dict(task) -> dict:
         # conftest stubs services.loot_sweep.
         try:
             from services.loot_sweep import LootSweepConfig
-            d["loot_sweep_index"] = LootSweepConfig(d["config"]).matcher_index()
+            ls_cfg = LootSweepConfig(d["config"])
+            d["loot_sweep_index"] = ls_cfg.matcher_index()
+            metrics = ls_cfg.metric_entries()
         except Exception:
             d["loot_sweep_index"] = {}
+            metrics = []
+        # XP / KC entries (every N XP or kills = one receipt). KC entries get
+        # their WOM boss metrics resolved like kc_target's, merged into
+        # ``wom_metrics`` so the reconciler plans hiscores KC for them (a
+        # kill that drops nothing — a Doom delve banked deeper — never
+        # reaches us as a drop); XP entries' skills ride in
+        # ``loot_sweep_skills`` for the same reason.
+        merged_wom: dict = {}
+        for m in metrics:
+            if m["source"] == "kc":
+                m["wom_metrics"] = _task_wom_metrics("kc_target", m["npcs"])
+                merged_wom.update(m["wom_metrics"])
+        d["loot_sweep_metrics"] = metrics
+        d["loot_sweep_skills"] = sorted({m["skill"] for m in metrics
+                                         if m["source"] == "xp" and m.get("skill")})
+        if merged_wom:
+            d["wom_metrics"] = merged_wom
     if task.type in ("ca_target", "slayer_target"):
         _enrich_matcher_precompute(d)
     if task.type == "competition":
@@ -4125,11 +4208,15 @@ def _complete_bingo_cells(session, event: dict, task: dict, team_id: int,
     return newly
 
 
-def _task_contributors(session, task_id, team_id) -> list:
+def _task_contributors(session, task_id, team_id, task: Optional[dict] = None) -> list:
     """Per-player net quantity contributed to one (task, team), from the
     applied ledger (``auto``/``confirmed``/``manual``, bonus rows excluded).
     Powers the ``event_completion`` notification's "who completed it" list —
-    largest contribution first, ties broken by player id for stability."""
+    largest contribution first, ties broken by player id for stability.
+
+    ``task`` (a loot_sweep with XP/KC entries) weighs those rows in receipts
+    (raw XP or kills / ``per``) instead of raw units, so 500k Slayer XP
+    counts as one receipt, not as half a million items."""
     from db.models import EventCompletion, Player
 
     rows = (
@@ -4139,11 +4226,19 @@ def _task_contributors(session, task_id, team_id) -> list:
                 EventCompletion.status.in_(APPLIED_BONUS_STATUSES))
         .all()
     )
+    per_by_key: dict = {}
+    if task is not None and task.get("loot_sweep_metrics"):
+        per_by_key = {_norm(m["name"]): max(int(m.get("per") or 1), 1)
+                      for m in task["loot_sweep_metrics"]}
     totals: dict = {}
     for r in rows:
         if (r.source_type or "") == "bonus" or r.player_id is None:
             continue
-        totals[r.player_id] = totals.get(r.player_id, 0) + max(int(r.quantity or 1), 1)
+        weight = max(int(r.quantity or 1), 1)
+        per = per_by_key.get(_norm(r.matched_target)) if per_by_key else None
+        if per:
+            weight = round(weight / per, 2)
+        totals[r.player_id] = totals.get(r.player_id, 0) + weight
     if not totals:
         return []
     names = {
@@ -4623,6 +4718,31 @@ def _loot_sweep_score(session, task: dict, team_id, *, include=None, exclude_id=
     return score_rows(rows, LootSweepConfig(task.get("config") or {}))
 
 
+def _ls_metric_row_entry(task: dict, row):
+    """The loot_sweep XP/KC config entry a ledger row credits, else None."""
+    if task.get("type") != "loot_sweep" or not task.get("loot_sweep_metrics"):
+        return None
+    from services.loot_sweep import METRIC_SOURCES, LootSweepConfig, _locate_entry
+
+    located = _locate_entry(LootSweepConfig(task.get("config") or {}),
+                            getattr(row, "matched_target", None),
+                            getattr(row, "matched_npc", None))
+    if located is None or located[2].source not in METRIC_SOURCES:
+        return None
+    return located
+
+
+def _ls_metric_room(session, task: dict, team_id, located) -> bool:
+    """Can this XP/KC entry still score for the team (receipts below cap)?"""
+    gi, ii, item, _group = located
+    breakdown = _loot_sweep_score(session, task, team_id)
+    try:
+        count = int(breakdown["groups"][gi]["items"][ii]["count"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return True
+    return count < item.max_awards
+
+
 def _loot_sweep_rank(session, event_id: int, team_id) -> tuple:
     """``(rank, team_count)`` for one team in an event's standings — rank is
     1-based by score (desc, id tiebreak), ``None`` when the team isn't found.
@@ -4698,7 +4818,7 @@ def _apply_loot_sweep(session, redis_conn, event: dict, task: dict, completion,
 
     # Contribution split over the whole running total (by receipt share), so
     # end-of-event player points track who fed the sweep — rewritten each time.
-    contributors = _task_contributors(session, task["id"], team_id)
+    contributors = _task_contributors(session, task["id"], team_id, task)
     _award_contribution_points(session, event, task, team_id, contributors, new_total)
 
     # A "milestone" = a group or the whole set just completed (a bonus was
@@ -4740,26 +4860,29 @@ def _apply_loot_sweep(session, redis_conn, event: dict, task: dict, completion,
     _publish(event["id"], frame)
 
     # In-game plugin inbox: "received X (+N)". Best-effort; unit-test stubs
-    # lack the plugin module.
-    try:
-        from services.plugin_notifications import (
-            fan_out_event_notification, resolve_item_icon_id,
-        )
-        plugin_payload = {
-            "task_id": task["id"], "task_label": task.get("label"),
-            "team_id": team_id, "player_id": player_id, "player_name": player_name,
-            "points": delta, "team_score": team_score, "progress": new_total,
-            "received_item": completion.matched_target,
-        }
-        if completion.matched_target:
-            icon = resolve_item_icon_id(session, completion.matched_target)
-            if icon:
-                plugin_payload["icon_item_id"] = icon
-        fan_out_event_notification(session, "event_task_progress", event, plugin_payload)
-    except ImportError:
-        pass
-    except Exception as plugin_err:
-        print(f"loot_sweep plugin fan-out failed: {plugin_err}")
+    # lack the plugin module. An XP/KC row that didn't cross a step (one kill
+    # of 25) scores nothing and says nothing.
+    metric_row = _ls_metric_row_entry(task, completion) is not None
+    if delta or not metric_row:
+        try:
+            from services.plugin_notifications import (
+                fan_out_event_notification, resolve_item_icon_id,
+            )
+            plugin_payload = {
+                "task_id": task["id"], "task_label": task.get("label"),
+                "team_id": team_id, "player_id": player_id, "player_name": player_name,
+                "points": delta, "team_score": team_score, "progress": new_total,
+                "received_item": completion.matched_target,
+            }
+            if completion.matched_target and not metric_row:
+                icon = resolve_item_icon_id(session, completion.matched_target)
+                if icon:
+                    plugin_payload["icon_item_id"] = icon
+            fan_out_event_notification(session, "event_task_progress", event, plugin_payload)
+        except ImportError:
+            pass
+        except Exception as plugin_err:
+            print(f"loot_sweep plugin fan-out failed: {plugin_err}")
 
     # Discord: three independently-toggleable loot_sweep verbosity levels
     # (services.event_notifications DEFAULT_MESSAGE_TOGGLES / message_config),
@@ -4894,7 +5017,7 @@ def _revoke_loot_sweep(session, event: dict, task: dict, team_id, completion) ->
             team.score = round(float(team.score or 0) + delta, 2)
             team_score = team.score
 
-    contributors = _task_contributors(session, task["id"], team_id)
+    contributors = _task_contributors(session, task["id"], team_id, task)
     _award_contribution_points(session, event, task, team_id, contributors, new_total)
 
     session.flush()
@@ -6028,6 +6151,12 @@ def _row_advances_progress(session, task: dict, team_id, candidate) -> bool:
                 > _distinct_player_progress(session, task, team_id, threshold))
     kind = _list_kind(task)
     if kind == "loot_sweep":
+        metric = _ls_metric_row_entry(task, candidate)
+        if metric is not None:
+            # An XP / KC row usually lands between receipts (1 kill of 25), so
+            # it advances while the entry can still score: dead weight only
+            # once its receipts are capped.
+            return _ls_metric_room(session, task, team_id, metric)
         # Dead weight once the item is capped AND no new set completes — the
         # running total wouldn't move, so don't record another popup.
         return (_loot_sweep_score(session, task, team_id, include=candidate)["total"]
@@ -6229,7 +6358,8 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
                  matched_target: Optional[str] = None,
                  path_idx: Optional[int] = None,
                  bonus: Optional[dict] = None,
-                 matched_npc: Optional[str] = None) -> Optional[dict]:
+                 matched_npc: Optional[str] = None,
+                 ls_entry: Optional[int] = None) -> Optional[dict]:
     """Insert the ledger row for a match (idempotent on
     (task, team, submission_guid)); apply effects unless it needs
     confirmation. Returns a result dict, or None on duplicate replay.
@@ -6261,15 +6391,18 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
         return None
 
     chain_note = None
-    if task.get("type") == "loot_sweep" and bonus is None:
+    if task.get("type") == "loot_sweep" and bonus is None and ls_entry is None:
         chain_ok, chain_note = _loot_sweep_vestige_gate(session, task, player_id, envelope)
         if not chain_ok:
             return None
-    quantity = _dedupe_clog_echo(session, task, team_id, player_id,
-                                 envelope.get("kind"), matched_target, quantity,
-                                 bonus=bonus)
-    if quantity is None:
-        return None
+    if ls_entry is None:
+        # (A loot_sweep XP/KC row's matched_target is the entry's label, not
+        # an item, so there is no clog echo to fold.)
+        quantity = _dedupe_clog_echo(session, task, team_id, player_id,
+                                     envelope.get("kind"), matched_target, quantity,
+                                     bonus=bonus)
+        if quantity is None:
+            return None
 
     data = envelope.get("data") or {}
     status = completion_status(event, task, envelope, path_idx)
@@ -6281,6 +6414,10 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
     elif guid and bonus is not None:
         # Same truncate-before-suffix rule for bonus awards.
         guid = f"{str(guid)[:60]}#b{int(bonus.get('rule_id') or 0)}"
+    elif guid and ls_entry is not None:
+        # A loot_sweep XP/KC entry: the drop that credits an item may also be
+        # a kill for one or more KC entries of the same task.
+        guid = f"{str(guid)[:60]}#m{int(ls_entry)}"
     note = chain_note
     if path_idx is not None:
         note = _path_note(path_idx)
@@ -6629,7 +6766,11 @@ def handle_envelope(session, redis_conn, state: MatcherState, envelope: dict,
                     matched_target=match.get("matched_target"),
                     path_idx=match.get("path"),
                     bonus=match.get("bonus"),
-                    matched_npc=match.get("matched_npc"))
+                    matched_npc=match.get("matched_npc"),
+                    # Only loot_sweep XP/KC matches carry it (kept out of
+                    # the call otherwise, so stand-in recorders stay valid).
+                    **({"ls_entry": match["ls_entry"]}
+                       if match.get("ls_entry") is not None else {}))
                 if outcome is not None:
                     results.append(outcome)
                     if (party_info is not None and match.get("bonus") is None
@@ -7370,7 +7511,7 @@ def _recompute_task_rollups(session, event_row, task_row, *,
                     team_score = team.score
             _award_contribution_points(
                 session, event, task, team_id,
-                _task_contributors(session, task["id"], team_id), new_total)
+                _task_contributors(session, task["id"], team_id, task), new_total)
             teams_summary[team_id] = {
                 "progress": new_total, "completed": False,
                 "was_completed": was_completed, "score_delta": delta,
