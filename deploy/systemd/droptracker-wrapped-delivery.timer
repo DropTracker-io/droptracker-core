@@ -1,0 +1,19 @@
+# Fires droptracker-wrapped-delivery.service every 15 minutes through January 2027,
+# so each recipient is sent their Wrapped as soon as its media is rendered.
+#
+# Install:  sudo cp deploy/systemd/droptracker-wrapped-delivery.{service,timer} /etc/systemd/system/
+#           sudo systemctl daemon-reload
+#           sudo systemctl enable --now droptracker-wrapped-delivery.timer
+
+[Unit]
+Description=DropTracker Wrapped delivery trigger (every 15 min)
+
+[Timer]
+OnCalendar=2026-12-* *:00/15 UTC
+OnCalendar=2027-01-* *:00/15 UTC
+RandomizedDelaySec=60
+Persistent=true
+Unit=droptracker-wrapped-delivery.service
+
+[Install]
+WantedBy=timers.target

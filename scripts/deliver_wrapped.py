@@ -12,22 +12,21 @@ Who gets what (owner's rules, 2026-12-21):
   ``channel_id_to_post_recaps``, else the lootboard channel, exactly as the
   monthly post picks it).
 
-TEST MODE IS THE DEFAULT. ``--to-user`` re-addresses every message, DMs and
-channel posts alike, to one staff account, with a footer naming who would
-have received it. ``--live`` sends to the real recipients and refuses unless
-the year is public (``wrapped:public:{year}``, the switch the site reads).
-Each live send is recorded in Redis per recipient and never repeated.
+Sending starts once the year is public (``wrapped:public:{year}``, the switch
+the site reads); before that ``--apply`` refuses. A recipient waits while its
+story still has a GIF or video queued or rendering, so nobody gets a message
+whose media lands later. Each send is recorded in Redis per recipient and is
+never repeated, so every run picks up whoever has become ready since.
 
-Dry run by default; ``--apply`` queues the messages.
+``droptracker-wrapped-delivery.timer`` runs ``--apply --unattended`` every 15
+minutes; each run queues at most ``--limit`` messages (default 300 unattended)
+so the outbox drains them at a steady pace.
 
-    # what would go out, to whom (no sends)
-    python -m scripts.deliver_wrapped --live-preview
+Dry run by default: lists who would get what, and who is still waiting.
 
-    # preview two players and one clan, all delivered to staff user 2
-    python -m scripts.deliver_wrapped --to-user 2 --player 6959 --group 7 --apply
-
-    # launch day (after the year is public)
-    python -m scripts.deliver_wrapped --live --apply
+    python -m scripts.deliver_wrapped                    # who, no sends
+    python -m scripts.deliver_wrapped --group 7          # one clan
+    python -m scripts.deliver_wrapped --apply            # send what is ready
 """
 from __future__ import annotations
 
@@ -141,10 +140,13 @@ def build_clan_message(payload: dict, site: str, *, to_owner: bool) -> dict:
     return {"content": video or None, "embed": embed, "components": components}
 
 
-def with_test_footer(message: dict, would_go_to: str) -> dict:
-    embed = dict(message["embed"])
-    embed["footer"] = {"text": f"TEST. Would go to {would_go_to}"[:2048]}
-    return {**message, "embed": embed}
+def media_pending(status: dict) -> bool:
+    """True while any render of the story is still queued or rendering
+    (``wrapped_media.status`` shape). Done, failed or never asked for = ready."""
+    return any((v or {}).get("status") in ("queued", "rendering") for v in (status or {}).values())
+
+
+UNATTENDED_LIMIT = 300
 
 
 # --------------------------------------------------------------------------- #
@@ -160,6 +162,11 @@ class Send:
     message: dict
     ref_type: str
     ref_id: int
+
+    @property
+    def subject(self):
+        """The story's media subject: a player id, or "g{group_id}"."""
+        return self.ref_id if self.ref_type == "wrapped" else f"g{self.ref_id}"
 
 
 def choose_player_accounts(users: dict, prefs: dict) -> list[tuple[int, int, str]]:
@@ -283,33 +290,27 @@ def clan_sends(s, year: int, site: str, only: list[int]) -> list[Send]:
 def main(argv=None) -> int:
     from db import Session
     from services import discord_outbox
+    from services import wrapped_media as wm
     from utils.site_urls import WEBSITE_URL
     from web_api.common import _rc
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--year", type=int, default=date.today().year)
-    ap.add_argument("--to-user", type=int, default=None,
-                    help="TEST MODE: staff user id who receives every message")
-    ap.add_argument("--live", action="store_true", help="send to the real recipients")
-    ap.add_argument("--live-preview", action="store_true",
-                    help="list the real recipients; sends nothing")
     ap.add_argument("--player", type=int, action="append", default=[])
     ap.add_argument("--group", type=int, action="append", default=[])
     ap.add_argument("--only", choices=("players", "clans"), default=None)
-    ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--limit", type=int, default=None, help="messages queued this run")
+    ap.add_argument("--unattended", action="store_true",
+                    help="timer mode: exit 2 while the year is not public; default --limit 300")
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args(argv)
 
-    modes = sum([args.live, args.to_user is not None, args.live_preview])
-    if modes != 1:
-        raise SystemExit("choose one: --to-user USER_ID (test), --live, or --live-preview")
-    if args.live_preview and args.apply:
-        raise SystemExit("--live-preview never sends")
     conn = _rc()
-    if args.live:
-        public = (conn.get(f"wrapped:public:{args.year}") or b"") in (b"1", "1")
-        if not public:
-            raise SystemExit(f"refusing --live: Wrapped {args.year} is not public yet")
+    public = (conn.get(f"wrapped:public:{args.year}") or b"") in (b"1", "1")
+    if args.apply and not public:
+        print(f"not sending: Wrapped {args.year} is not public (wrapped:public:{args.year})")
+        return 2
+    limit = args.limit or (UNATTENDED_LIMIT if args.unattended else None)
 
     # Naming only players (or only clans) means just those.
     want_players = args.only != "clans" and not (args.group and not args.player)
@@ -317,49 +318,42 @@ def main(argv=None) -> int:
 
     s = Session()
     try:
-        tester = None
-        if args.to_user is not None:
-            row = s.execute(text("SELECT discord_id, is_superadmin FROM users WHERE user_id = :u"),
-                            {"u": args.to_user}).fetchone()
-            if row is None or not row[1] or not _real_discord_id(row[0]):
-                raise SystemExit(f"user {args.to_user} is not a staff account with a Discord id")
-            tester = str(row[0])
-
         sends: list[Send] = []
         if want_players:
             sends += player_sends(s, args.year, WEBSITE_URL, args.player)
         if want_clans:
             sends += clan_sends(s, args.year, WEBSITE_URL, args.group)
 
-        tally = {"dm": 0, "message": 0, "already_sent": 0}
+        tally = {"dm": 0, "message": 0, "already_sent": 0, "waiting_on_media": 0, "over_limit": 0}
         for send in sends:
-            if args.limit and tally["dm"] + tally["message"] >= args.limit:
-                break
-            if args.live and conn.get(send.sent_key):
+            if conn.get(send.sent_key):
                 tally["already_sent"] += 1
                 continue
-            kind, to, msg = send.kind, send.to, send.message
-            if tester:
-                msg = with_test_footer(msg, send.label)
-                kind, to = "dm", tester
-            print(f"  {send.kind:7} {send.label} -> {to}: {msg['embed']['title']}")
+            if media_pending(wm.status(conn, args.year, send.subject)):
+                tally["waiting_on_media"] += 1
+                continue
+            if limit and tally["dm"] + tally["message"] >= limit:
+                tally["over_limit"] += 1
+                continue
+            msg = send.message
+            if not args.unattended:
+                print(f"  {send.kind:7} {send.label} -> {send.to}: {msg['embed']['title']}")
             if args.apply:
-                discord_outbox.enqueue(s, channel_id=to, kind=kind, content=msg.get("content"),
-                                       embed=msg["embed"], components=msg["components"],
-                                       ref_type=send.ref_type, ref_id=send.ref_id, commit=True)
-                if args.live:
-                    conn.set(send.sent_key, "1", ex=SENT_TTL)
+                discord_outbox.enqueue(s, channel_id=send.to, kind=send.kind,
+                                       content=msg.get("content"), embed=msg["embed"],
+                                       components=msg["components"], ref_type=send.ref_type,
+                                       ref_id=send.ref_id, commit=True)
+                conn.set(send.sent_key, "1", ex=SENT_TTL)
             tally[send.kind] += 1
-        mode = ("LIVE" if args.live else "PREVIEW of live recipients" if args.live_preview
-                else f"TEST (all to user {args.to_user})")
-        print(f"{mode}: {tally['dm']} DMs + {tally['message']} channel posts "
-              f"{'queued' if args.apply else 'would be queued'}, "
-              f"{tally['already_sent']} already sent")
+        print(f"{'SENT' if args.apply else 'DRY RUN'}: {tally['dm']} DMs + {tally['message']} "
+              f"channel posts {'queued' if args.apply else 'would be queued'}; "
+              f"{tally['waiting_on_media']} waiting on media, {tally['over_limit']} left for "
+              f"the next run, {tally['already_sent']} already sent"
+              f"{'' if public else f' (year not public yet: --apply refuses)'}")
     finally:
         s.rollback()
         s.close()
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

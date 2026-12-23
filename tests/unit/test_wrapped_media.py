@@ -367,12 +367,19 @@ def test_clan_card_for_owner_and_channel():
     assert bare["content"] is None and "thumbnail" not in bare["embed"]
 
 
-def test_test_footer_names_the_real_recipient():
+def test_media_pending_waits_only_for_unfinished_renders():
     deliver = _load("_deliver_wrapped_under_test", "scripts/deliver_wrapped.py")
-    msg = deliver.build_clan_message(CLAN_PAYLOAD, "https://x", to_owner=False)
-    tagged = deliver.with_test_footer(msg, "Realists (7) recap channel 123")
-    assert tagged["embed"]["footer"]["text"] == "TEST. Would go to Realists (7) recap channel 123"
-    assert "footer" not in msg["embed"]          # the original is untouched
+    assert deliver.media_pending({"video": {"status": "queued"}})
+    assert deliver.media_pending({"gif": {"status": "done"}, "video": {"status": "rendering"}})
+    assert not deliver.media_pending({"gif": {"status": "done"}, "video": {"status": "failed"}})
+    assert not deliver.media_pending({})                 # nothing was ever asked for
+
+
+def test_send_subject_is_the_media_subject():
+    deliver = _load("_deliver_wrapped_under_test", "scripts/deliver_wrapped.py")
+    mk = lambda ref_type, ref_id: deliver.Send("dm", "1", "x", "k", {}, ref_type, ref_id)  # noqa: E731
+    assert mk("wrapped", 6959).subject == 6959
+    assert mk("wrapped_group", 7).subject == "g7"
 
 
 def _real_recap_delivery(monkeypatch):

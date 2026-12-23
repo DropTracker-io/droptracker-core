@@ -1,0 +1,29 @@
+# Year-end Wrapped delivery: player DMs (by their monthly recap settings), clan
+# owner DMs and clan recap-channel posts. scripts/deliver_wrapped.py has the rules.
+# Triggered by droptracker-wrapped-delivery.timer; do not enable the service itself.
+#
+# Safe to repeat: every recipient is recorded in Redis (wrapped:delivered:*) once
+# queued and never sent again. A recipient whose GIF/video is still rendering
+# waits for a later run. Each run queues at most 300 messages (--unattended).
+#
+# Exits 2 while wrapped:public:{year} is not set, which counts as success below.
+#
+# Dry run:   cd /store/droptracker/disc && venv/bin/python -m scripts.deliver_wrapped
+# Run now:   sudo systemctl start droptracker-wrapped-delivery.service
+# Watch it:  journalctl -u droptracker-wrapped-delivery.service -f
+# Stop:      sudo systemctl disable --now droptracker-wrapped-delivery.timer
+
+[Unit]
+Description=DropTracker Wrapped delivery (player DMs, clan owner DMs, clan recap posts)
+Wants=network-online.target
+After=network-online.target mariadb.service mysql.service redis-server.service
+
+[Service]
+Type=oneshot
+User=user
+WorkingDirectory=/store/droptracker/disc
+ExecStart=/store/droptracker/disc/venv/bin/python -m scripts.deliver_wrapped --apply --unattended --year 2026
+SuccessExitStatus=0 2
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle
