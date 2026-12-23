@@ -126,6 +126,19 @@ class TestRead:
         admin = _role(body, "Admin")
         assert admin["locked"] is True and admin["can_assign"] is False
 
+    async def test_first_read_saves_the_system_roles(self, client, env):
+        # A group that has never had roles: the ids the page shows must be
+        # real rows, or granting one 404s ("That role doesn't exist").
+        fresh = 9
+        with env.factory() as s:
+            s.add(GroupAdmin(group_id=fresh, user_id=OWNER, role="owner"))
+            s.commit()
+        body = await (await client.get(f"/api/v1/groups/{fresh}/roles")).get_json()
+        em = _role(body, "Event manager")["id"]
+        r = await client.post(f"/api/v1/groups/{fresh}/roles/{em}/members", json={"identifier": "bob"})
+        assert r.status_code == 200
+        assert _holders(await r.get_json(), "Event manager") == ["bob"]
+
     async def test_needs_roles_manage(self, client, env):
         env.user = ALICE
         assert (await client.get(URL)).status_code == 403

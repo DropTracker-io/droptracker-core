@@ -282,6 +282,11 @@ def _run(group_id: int, fn):
 
     def _go():
         with db_session() as s:
+            # Seed the system roles inside the committed part. _payload also
+            # seeds them, but after the commit, so on a group that never had
+            # them the page showed role ids that were rolled back and every
+            # later action on them 404'd.
+            gr.ensure_system_roles(s, group_id)
             actor = _Actor(s, user_id, group_id)
             fn(s, actor)
             s.commit()
