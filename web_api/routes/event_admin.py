@@ -1472,7 +1472,8 @@ async def put_bingo_board(event_id: int):
     identical task row instead of inserting a clone next to it — deletes
     auto-created tasks the new board no longer references, sets
     has_bingo/board_size, and — when the event is already live (implicit
-    lifecycle) — grants free cells to every team immediately.
+    lifecycle) — re-marks the tiles teams had already completed and grants
+    free cells to every team immediately.
     """
     user_id = current_user_id()
     body = await json_body()
@@ -1540,8 +1541,13 @@ async def put_bingo_board(event_id: int):
                 candidates = reuse_pool.get(identity)
                 return candidates.pop(0) if candidates else None
 
-            # Tear down the old board (pre-start boards have no earned
-            # completions; free-cell grants are simply re-granted below).
+            live_now = (_effective_status(ev) == "active"
+                        and (ev.starts_at is None or ev.starts_at <= datetime.now()))
+
+            # Tear down the old board. Pre-start boards have no earned
+            # completions; on a live one the marks are rebuilt below from the
+            # teams' progress, so only who earned each has to be carried over.
+            cell_players = {}
             old_cells = s.query(EventBingoCell).filter(
                 EventBingoCell.event_id == event_id).all()
             old_auto_task_ids = set()
@@ -1552,6 +1558,13 @@ async def put_bingo_board(event_id: int):
                     for t in s.query(EventTask).filter(EventTask.id.in_(old_task_ids)).all():
                         if _is_auto_created(t):
                             old_auto_task_ids.add(t.id)
+                if live_now:
+                    task_by_cell = {c.id: c.task_id for c in old_cells}
+                    cell_players = {
+                        (task_by_cell[comp.cell_id], comp.team_id): comp.player_id
+                        for comp in s.query(EventBingoCompletion)
+                        .filter(EventBingoCompletion.cell_id.in_(old_cell_ids)).all()
+                    }
                 (s.query(EventBingoCompletion)
                  .filter(EventBingoCompletion.cell_id.in_(old_cell_ids))
                  .delete(synchronize_session=False))
@@ -1659,9 +1672,10 @@ async def put_bingo_board(event_id: int):
             # implicit lifecycle an event without a future start is already
             # live the moment its board is saved — grant right away. Task 21
             # moves this to the explicit activation action.
-            live_now = (_effective_status(ev) == "active"
-                        and (ev.starts_at is None or ev.starts_at <= datetime.now()))
             if live_now:
+                # Before anything evaluates bonuses: an unmarked tile reads
+                # as a broken line and would take its points back (bug #296).
+                _engine().restore_completed_cells(s, ev, cell_players)
                 _engine().grant_free_cells(s, ev)
                 # A live replace can invalidate previously-awarded bonuses
                 # (or instantly satisfy new all-free lines) — re-derive them.

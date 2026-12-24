@@ -4138,6 +4138,58 @@ def grant_free_cells(session, event) -> int:
     return inserted
 
 
+def restore_completed_cells(session, event, players: Optional[dict] = None) -> list:
+    """Mark every board cell whose task a team has already completed.
+
+    ``EventProgress.completed`` is the record of what a team finished; a cell
+    completion is only its mark on the board, written once at the moment the
+    task completes. A live board replace recreates every cell, so the marks
+    have to be rebuilt from the record or the tiles stay unticked for good
+    (bug #296).
+
+    ``players`` optionally maps (task_id, team_id) to the player the old mark
+    credited. Call before the bonuses are evaluated: a missing mark reads as a
+    broken line. Idempotent, awards no points and announces nothing. Returns
+    the (cell_id, team_id) pairs inserted; caller owns the commit.
+    """
+    from db.models import EventBingoCell, EventBingoCompletion, EventProgress
+
+    ev = event if isinstance(event, dict) else _event_to_dict(event)
+    if not ev.get("has_bingo"):
+        return []
+    cells_by_task: dict = {}
+    for cell in session.query(EventBingoCell).filter(
+            EventBingoCell.event_id == ev["id"],
+            EventBingoCell.task_id.isnot(None)).all():
+        cells_by_task.setdefault(cell.task_id, []).append(cell.id)
+    if not cells_by_task:
+        return []
+    done = session.query(EventProgress).filter(
+        EventProgress.event_id == ev["id"],
+        EventProgress.task_id.in_(list(cells_by_task)),
+        EventProgress.completed.is_(True)).all()
+    if not done:
+        return []
+    cell_ids = [cid for ids in cells_by_task.values() for cid in ids]
+    existing = {
+        (row.cell_id, row.team_id)
+        for row in session.query(EventBingoCompletion).filter(
+            EventBingoCompletion.cell_id.in_(cell_ids)).all()
+    }
+    inserted = []
+    for row in done:
+        for cell_id in cells_by_task[row.task_id]:
+            if (cell_id, row.team_id) in existing:
+                continue
+            session.add(EventBingoCompletion(
+                cell_id=cell_id, team_id=row.team_id,
+                player_id=(players or {}).get((row.task_id, row.team_id))))
+            inserted.append((cell_id, row.team_id))
+    if inserted:
+        session.flush()
+    return inserted
+
+
 def reconcile_bingo_bonuses(session, event, *, announce_lead: bool = True) -> dict:
     """Re-derive every team's bonus set from the current board state.
 
