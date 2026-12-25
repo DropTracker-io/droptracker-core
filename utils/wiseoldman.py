@@ -228,6 +228,9 @@ def _is_not_found(result) -> bool:
 # This one stays in-process: it's only read within the same request that populates it
 # (update_group_members runs in the single-process Discord bot, not the API workers).
 _group_member_count: Dict[int, int] = {}
+# WOM's createdAt per member (wom player id) from the last roster fetch, for
+# db.member_join_dates: the sync moves our join dates back where WOM's are older.
+_group_member_joined: Dict[int, Dict[int, object]] = {}
 
 
 def _extract_group_metadata(details: Any) -> Tuple[Optional[str], Optional[int]]:
@@ -786,6 +789,8 @@ async def fetch_group_members(
             group_name, wom_expected_count = _extract_group_metadata(details)
             if wom_expected_count is not None:
                 _group_member_count[wom_group_id] = wom_expected_count
+            _group_member_joined[wom_group_id] = {
+                m.player_id: getattr(m, "created_at", None) for m in members}
             name = group_name
             #print(f"Group name: {name}")
             ehb_updates = 0

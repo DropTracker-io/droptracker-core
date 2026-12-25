@@ -1176,6 +1176,16 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
             if on_add:
                 await on_add(member)
 
+    # Join dates: ours from the insert, moved back to WOM's where WOM saw the
+    # member first (db/member_join_dates.py). Never worth failing a sync for.
+    try:
+        from db.member_join_dates import apply_wom_join_dates
+        from utils.wiseoldman import _group_member_joined
+
+        apply_wom_join_dates(session, group_db_id, _group_member_joined.pop(wom_id, None) or {})
+    except Exception as e:
+        print(f"Couldn't update join dates for {group_name}: {e}")
+
     _live_group().date_updated = func.now()
     # Stamp when the roster was last reconciled with WOM. Deliberately NOT the
     # `last_wom_sync` cooldown key: this runs on the hourly pass for every

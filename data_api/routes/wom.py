@@ -20,6 +20,10 @@ What differs from WOM, by design or necessity:
 * Group ids are WOM group ids (a clan with no linked WOM group has none).
 * ``ehp``/``ehb`` ranks, country and patron are WOM's own data: -1, null,
   false. History starts at our first reading of the player.
+* A membership's ``createdAt`` is the member's join date: ours (recorded when
+  the membership row is created), or WOM's where WOM saw the member first
+  (db/member_join_dates.py). Until a roster sync has dated a member it is the
+  clan's creation date.
 
 Errors use WOM's body, ``{"message": "..."}``.
 """
@@ -402,6 +406,13 @@ async def group_details(group_id: int):
         if found is None:
             return None
         group, players = found
+        from db.member_join_dates import join_dates
+
+        joined = join_dates(session, int(group[0]))
+        # Last time the roster log saw this member join or change role.
+        touched = {int(player_id): when for player_id, when in session.execute(text(
+            "SELECT player_id, MAX(created_at) FROM group_activity WHERE group_id = :g "
+            "AND type IN ('joined', 'changed_role') GROUP BY player_id").bindparams(g=int(group[0]))).fetchall()}
         memberships = []
         for row, reading, score in _scored_players(session, players):
             role = None
@@ -409,10 +420,14 @@ async def group_details(group_id: int):
                 role = clan_ranks.rank_for_player(group_id, row["player_name"]) or None
             except Exception:
                 role = None
+            # A member whose join date is not known yet (the next roster sync
+            # fills it) falls back to the clan's own dates: WOM clients expect
+            # a date here, never null.
+            since = joined.get(row["player_id"])
+            changed = max(filter(None, (since, touched.get(row["player_id"]))), default=None)
             memberships.append({
                 "playerId": row["wom_id"], "groupId": group_id, "role": role or "member",
-                # We do not record when a member joined; the clan's own dates stand in.
-                "createdAt": fmt.iso(group[3]), "updatedAt": fmt.iso(group[4]),
+                "createdAt": fmt.iso(since or group[3]), "updatedAt": fmt.iso(changed or group[4]),
                 "player": fmt.player(row, reading, score),
             })
         return {
