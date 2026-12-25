@@ -1058,6 +1058,18 @@ async def ensure_player_and_auth(session, player_name, account_hash, auth_key, w
     except (TypeError, ValueError):
         expected_wom_id = None
 
+    if (expected_wom_id is not None and player_by_hash is not None
+            and player_by_hash.wom_id
+            and not _is_temp_account_hash(player_by_hash.account_hash)
+            and normalize_player_display_equivalence(hash_name_before or "")
+            != normalize_player_display_equivalence(player_name)
+            and not await _submitted_name_is_live(player_by_hash, player_name, wom_player)):
+        # The account hash says whose submission this is; the name is one the
+        # hiscores no longer know (the plugin's cached name after a rename).
+        # Credit the row and leave its name and identity exactly as they are.
+        player_list[player_name] = player_by_hash.player_id
+        return player_by_hash, True, True
+
     if expected_wom_id is not None and await _hash_row_keeps_its_wom_record(
             player_by_hash, expected_wom_id):
         # The name changed hands; this account's record is the one it already
@@ -1109,11 +1121,17 @@ async def ensure_player_and_auth(session, player_name, account_hash, auth_key, w
             if created:
                 _announce_new_player(session, player)
         else:
+            # A submission that will fail the hash check below must not rename
+            # the row it resolved to: the name is someone else's claim.
+            hash_conflict = bool(
+                account_hash and player.account_hash
+                and str(player.account_hash) != account_hash
+                and not _is_temp_account_hash(player.account_hash))
             player, changed = _apply_authoritative_wom_identity(
                 session,
                 player,
                 expected_wom_id,
-                canonical_name=canonical_name,
+                canonical_name=None if hash_conflict else canonical_name,
                 canonical_is_wom=canonical_is_wom,
                 total_level=wom_total_level,
                 log_slots=wom_log_slots,
@@ -1189,6 +1207,21 @@ async def ensure_player_and_auth(session, player_name, account_hash, auth_key, w
         _note_plugin_proven_rename(player, hash_name_before)
 
     return player, authed, user_exists
+
+
+async def _submitted_name_is_live(player, submitted_name, wom_player) -> bool:
+    """Whether the hiscores know ``submitted_name`` now (utils/name_changes.py).
+    The plugin sends a cached, possibly old, name when the local player is not
+    loaded; that must not rename a row back."""
+    from utils import name_changes
+    from utils.mirror_context import is_mirrored_submission
+    from utils.wiseoldman import request_player_update
+
+    if is_mirrored_submission():
+        return False
+    scraped = wom_player.get("updated_at") if isinstance(wom_player, dict) else None
+    return await name_changes.submitted_name_is_live(
+        player, submitted_name, scraped, request_player_update)
 
 
 def _note_plugin_proven_rename(player, name_before) -> None:

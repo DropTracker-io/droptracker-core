@@ -141,6 +141,60 @@ def note_plugin_rename(player_id, old_name, new_name, *, r=None, now=None,
         return False
 
 
+NOT_LIVE_PREFIX = "rsn:notlive:"             # + player_id:fold(name), 30 min
+_NOT_LIVE_TTL = 1800
+# A scrape this recent is the hiscores answering for the name right now.
+_FRESH_SCRAPE_SECONDS = 300
+
+
+async def submitted_name_is_live(player, submitted_name, wom_scraped_at, request_update,
+                                 *, r=None, now=None) -> bool:
+    """Whether a hash-matched row should take ``submitted_name``.
+
+    The plugin does not always send the name the account has now. When the
+    local player is not loaded (login, world hop) it sends the name it cached,
+    which after a rename is the old one, and WOM still resolves that name
+    until it approves the change. Taking it renamed rows back and forth.
+
+    The hiscores answer only for a name somebody holds. So the submitted name
+    is live when WOM has scraped it since this row took its current name, or
+    in the last few minutes. Otherwise WOM is asked to scrape it now
+    (``request_update(name) -> bool``), and a name the hiscores no longer know
+    is remembered as not live for half an hour so repeats cost nothing.
+    """
+    try:
+        conn = _redis(r)
+        now = float(now if now is not None else time.time())
+        scraped = _epoch(wom_scraped_at)
+        if scraped is not None and now - scraped <= _FRESH_SCRAPE_SECONDS:
+            return True
+        pid = str(int(player.player_id))
+        state = _loads(conn.hget(CONFIRMED_KEY, pid))
+        stored = getattr(player, "player_name", None) or ""
+        if state and _fold(state.get("name") or "") == _fold(stored):
+            if scraped is not None and scraped > float(state.get("at") or 0):
+                return True
+        key = f"{NOT_LIVE_PREFIX}{pid}:{_fold(submitted_name)}"
+        if conn.get(key):
+            return False
+    except Exception as e:
+        # Without Redis there is no memory of a failed check, and asking WOM
+        # on every submission is worse than a late rename.
+        logger.debug("submitted_name_is_live failed closed: %s", e)
+        return False
+    try:
+        live = bool(await request_update(submitted_name))
+    except Exception as e:
+        logger.debug("submitted_name_is_live: update request failed: %s", e)
+        live = False
+    if not live:
+        try:
+            conn.setex(key, _NOT_LIVE_TTL, "1")
+        except Exception:
+            pass
+    return live
+
+
 def wom_name_is_stale(player, wom_name, wom_updated_at=None, *, r=None) -> bool:
     """True when WOM's name for this row is one the account has already left.
 

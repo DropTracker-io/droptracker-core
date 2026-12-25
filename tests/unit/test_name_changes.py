@@ -375,7 +375,8 @@ def test_rename_wom_vouches_for_is_remembered_and_queued(common, r, monkeypatch)
     row = _hash_row("ikbro")
 
     async def wom_lookup(name):
-        return {"total_level": 1500}, "nice bruv", 9999001, 0
+        # Scraped just now: the hiscores answer for the new name.
+        return {"total_level": 1500, "updated_at": nc.time.time()}, "nice bruv", 9999001, 0
 
     async def keeps(player_by_hash, resolved):
         return True  # the row's own WOM record is alive: keep it
@@ -391,6 +392,107 @@ def test_rename_wom_vouches_for_is_remembered_and_queued(common, r, monkeypatch)
     assert row.player_name == "nice bruv" and row.wom_id == 3455570
     assert nc.wom_name_is_stale(row, "ikbro", None)
     assert list(r.hgetall(nc.WOM_QUEUE_KEY)) == ["ikbro\x1fnice bruv"]
+
+
+def test_cached_old_name_after_a_rename_does_not_rename_back(common, r, monkeypatch):
+    """At login and on a world hop the plugin sends the name it cached, which
+    after a rename is the old one. WOM still resolves it (its record has not
+    been renamed yet), but the hiscores no longer do."""
+    row = _hash_row("0mni 350")
+    nc.note_plugin_rename(7, "lol pl0x", "0mni 350", now=T0)
+    asked = []
+
+    async def wom_lookup(name):
+        return {"total_level": 1500, "updated_at": T0 - 240}, "lol pl0x", 3455570, 0
+
+    async def update(name):
+        asked.append(name)
+        return False        # "Player not found on the hiscores"
+
+    async def is_live(player, name, wom_player):
+        return await nc.submitted_name_is_live(
+            player, name, wom_player.get("updated_at"), update, now=T0 + 2000)
+
+    monkeypatch.setattr(common, "get_wom_user_cached", wom_lookup)
+    monkeypatch.setattr(common, "_submitted_name_is_live", is_live)
+
+    for _ in range(3):
+        player, authed, exists = _auth(common, _SeqSession([row, None]), "lol pl0x")
+
+    assert (player.player_id, authed, exists) == (7, True, True)
+    assert row.player_name == "0mni 350"
+    assert asked == ["lol pl0x"]            # asked once, then remembered
+    assert nc.wom_name_is_stale(row, "lol pl0x", None)
+
+
+def test_submission_with_another_hash_cannot_rename_the_row(common, r, monkeypatch):
+    """The name resolves to this row's WOM record, but the hash is not its
+    own: the auth check refuses it, and the name must not move either."""
+    row = _hash_row("0mni 350")
+
+    async def wom_lookup(name):
+        return {"total_level": 1500, "updated_at": nc.time.time()}, "lol pl0x", 3455570, 0
+
+    monkeypatch.setattr(common, "get_wom_user_cached", wom_lookup)
+    # by hash: nobody; by name: nobody; by wom id: the row
+    session = _SeqSession([None, None, row])
+
+    player, authed, exists = asyncio.run(
+        common.ensure_player_and_auth(session, "lol pl0x", "1111111111", "key"))
+
+    assert (authed, exists) == (False, True)
+    assert row.player_name == "0mni 350"
+
+
+# ── is the submitted name one the hiscores know now? ─────────────────────────
+
+def _live(r, player, name, scraped, update, now):
+    return asyncio.run(nc.submitted_name_is_live(player, name, scraped, update, r=r, now=now))
+
+
+async def _never(name):
+    raise AssertionError("WOM must not be asked")
+
+
+def test_a_name_scraped_minutes_ago_is_live(r):
+    assert _live(r, _player("ikbro"), "nice bruv", T0 - 60, _never, T0)
+
+
+def test_a_name_scraped_since_the_row_took_its_name_is_live(r):
+    nc.note_plugin_rename(7, "ikbro", "nice bruv", now=T0)
+    # Days later the account is renamed again; WOM scraped the new name since.
+    assert _live(r, _player("nice bruv"), "Iameye", T0 + 3600, _never, T0 + 86400)
+
+
+def test_an_old_scrape_asks_wom_and_believes_the_answer(r):
+    asked = []
+
+    async def found(name):
+        asked.append(name)
+        return True
+
+    assert _live(r, _player("ikbro"), "nice bruv", T0 - 86400, found, T0)
+    assert asked == ["nice bruv"]
+
+
+def test_a_name_the_hiscores_do_not_know_is_remembered_as_not_live(r):
+    asked = []
+
+    async def missing(name):
+        asked.append(name)
+        return False
+
+    for _ in range(4):
+        assert not _live(r, _player("0mni 350"), "lol pl0x", T0 - 86400, missing, T0)
+    assert asked == ["lol pl0x"]
+
+
+def test_liveness_fails_closed_without_redis(monkeypatch):
+    def boom(r=None):
+        raise RuntimeError("redis down")
+
+    monkeypatch.setattr(nc, "_redis", boom)
+    assert not asyncio.run(nc.submitted_name_is_live(_player("a"), "b", None, _never))
 
 
 def test_name_wom_cannot_vouch_for_never_renames_the_row(common, r, monkeypatch):

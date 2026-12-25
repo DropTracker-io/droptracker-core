@@ -407,7 +407,23 @@ def _identity_shim(player) -> dict:
     return {
         "total_level": _total_level_from_raw_player(player),
         "ehb": _ehb_from_raw_player(player),
+        # When WOM last got an answer from the hiscores for this record's
+        # name (epoch seconds, None if never): proof the name was held then.
+        "updated_at": _epoch_or_none(getattr(player, "updated_at", None)),
     }
+
+
+def _epoch_or_none(value):
+    try:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            from datetime import timezone
+
+            value = value.replace(tzinfo=timezone.utc)
+        return value.timestamp()
+    except Exception:
+        return None
 
 
 def _log_wom_call(action: str, **kwargs):
