@@ -81,6 +81,48 @@ PAIRS = [
     # have stayed a phantom member forever. No adopt_wom_id: the alt's current
     # id is uncertain and the roster's name fallback sets it on the next sync.
     (5781212, 5773020, None, None, None, "mr con (stub wom NULL -> alt 5773020; ticket 550 name swap)"),
+    # --- 2026-12-25: roster stubs left beside the real row. Each has a NULL wom_id
+    # (a heal already moved it to the real row), no Discord user, and shares a clan
+    # with its twin, so the member shows twice. Same name unless the label says
+    # otherwise; those two carry a name the real row left (player_name_changes).
+    (5754456, 4123045, None, None, None, 'DankNugsz (stub 5754456 -> real 4123045)'),
+    (5755992, 3, 3, None, None, 'Brondt (stub 5755992 -> real 3)'),
+    (5762195, 5752271, None, None, None, 'Mr Pall (stub 5762195 -> real 5752271)'),
+    (5763292, 3020959, None, None, None, 'uhwoo (stub 5763292 -> real 3020959)'),
+    (5766238, 5766196, 3516, None, None, 'UDPIP (stub 5766238 -> real 5766196)'),
+    (5767958, 5751850, None, None, None, '717 (stub 5767958 -> real 5751850)'),
+    (5770850, 4718, None, None, None, 'suggarrbaby (stub 5770850 -> real 4718)'),
+    (5771095, 5768609, 3955, None, None, 'Archi e (stub 5771095 -> real 5768609)'),
+    (5772348, 7688, 1276, None, None, 'LunaLunatic (stub 5772348 -> real 7688)'),
+    (5773033, 105, 4678, None, None, 'im so grumpy (stub 5773033 -> real 105)'),
+    (5773309, 5766839, None, None, None, 'PoopBePoopin (stub 5773309 -> real 5766839)'),
+    (5773715, 5761721, 3256, None, None, 'Dench_Nan (stub 5773715 -> real 5761721)'),
+    (5774071, 3270, 612, None, None, 'DRlNK (stub 5774071 -> real 3270)'),
+    (5775030, 5761721, 3256, None, None, 'Dench_Nan (stub 5775030 -> real 5761721)'),
+    (5777085, 5762349, None, None, None, 'Felayn (stub 5777085 -> real 5762349)'),
+    (5777893, 5753251, 2176, None, None, 'Ftw Baby (stub 5777893 -> real 5753251)'),
+    (5777986, 2492, None, None, None, 'Alcover (stub 5777986 -> real 2492)'),
+    (5778091, 5767406, 3868, None, None, 'FlatbedBMW (stub 5778091 -> real 5767406)'),
+    (5778105, 5767408, 3869, None, None, '5L0AN (stub 5778105 -> real 5767408)'),
+    (5779575, 5764155, None, None, None, 'skampy (stub 5779575 -> real 5764155)'),
+    (5779576, 5751889, None, None, None, 'Ez1B (stub 5779576 -> real 5751889)'),
+    (5779815, 5779512, None, None, None, 'Alt Ode (stub 5779815 -> real 5779512)'),
+    (5779952, 5778987, None, None, None, 'iPayNoTax (stub 5779952 -> real 5778987)'),
+    (5780054, 5779924, None, None, None, 'VB Pint (stub 5780054 -> real 5779924)'),
+    (5780343, 5770271, 4225, None, None, 'KyleEff (stub 5780343 -> real 5770271)'),
+    (5780612, 5780083, 5275, None, None, 'Phelt (stub 5780612 -> real 5780083)'),
+    (5780997, 5761031, None, None, None, 'Bad StepJad (stub 5780997 -> real 5761031)'),
+    (5781041, 5775834, 4947, None, None, 'Steroids (stub 5781041 -> real 5775834)'),
+    (5781159, 5780112, None, None, None, 'blaz 3 (stub 5781159 -> real 5780112)'),
+    (5781355, 5759364, 3025, None, None, 'Jey1 (stub 5781355 -> real 5759364)'),
+    (5782009, 5780999, None, None, None, 'not natty (stub 5782009 -> real 5780999)'),
+    (5782083, 5752328, None, None, None, 'Beannn (stub 5782083 -> real 5752328)'),
+    (5783870, 5762136, None, None, None, 'brendenn (stub 5783870 -> real 5762136)'),
+    (5784332, 5751300, 5713, None, None, 'Alpha Itachi (stub 5784332 -> real 5751300)'),
+    (5784625, 5758233, None, None, None, 'Lerk jr (stub 5784625 -> real 5758233)'),
+    (5784790, 5767990, None, None, None, 'R3dSh1ft (stub 5784790 -> real 5767990)'),
+    (5771449, 5769573, None, None, None, 'ergste -> DE PIJP UIT (stub 5771449 holds a name real 5769573 left)'),
+    (5784111, 5775022, 4846, None, None, '4VA -> Xame (stub 5784111 holds a name real 5775022 left)'),
 ]
 
 # Tables handled with bespoke unique-key dedup; excluded from the generic reassign.
