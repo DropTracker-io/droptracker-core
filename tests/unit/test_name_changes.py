@@ -140,32 +140,12 @@ def test_guard_fails_open_when_redis_is_away(monkeypatch):
     assert not nc.wom_name_is_stale(_player("nice bruv"), "ikbro", None)
     assert nc.name_left_by("ikbro") is None
     assert not nc.note_plugin_rename(7, "ikbro", "nice bruv")
-    assert not nc.unverified_rename_settled(7, "nice bruv")
 
 
 def test_name_left_by_respects_a_later_wom_scrape(r):
     nc.note_plugin_rename(7, "ikbro", "nice bruv", now=T0)
     assert nc.name_left_by("IKBRO", _at(-10)) == 7
     assert nc.name_left_by("ikbro", _at(10)) is None
-
-
-# ── renames WOM cannot vouch for ─────────────────────────────────────────────
-
-def test_unverified_rename_needs_the_name_to_keep_arriving(r):
-    assert not nc.unverified_rename_settled(7, "nice bruv", now=T0)
-    assert not nc.unverified_rename_settled(7, "nice bruv", now=T0 + 60)
-    assert nc.unverified_rename_settled(7, "nice bruv", now=T0 + nc.UNVERIFIED_SETTLE_SECONDS)
-
-
-def test_a_different_name_restarts_the_clock(r):
-    nc.unverified_rename_settled(7, "nice bruv", now=T0)
-    assert not nc.unverified_rename_settled(7, "Iameye", now=T0 + 3600)
-    assert not nc.unverified_rename_settled(7, "Iameye", now=T0 + 3660)
-
-
-def test_placeholder_names_never_settle(r):
-    nc.unverified_rename_settled(7, "unknown", now=T0)
-    assert not nc.unverified_rename_settled(7, "unknown", now=T0 + 86400)
 
 
 # ── the queue to WOM ─────────────────────────────────────────────────────────
@@ -413,42 +393,21 @@ def test_rename_wom_vouches_for_is_remembered_and_queued(common, r, monkeypatch)
     assert list(r.hgetall(nc.WOM_QUEUE_KEY)) == ["ikbro\x1fnice bruv"]
 
 
-def test_rename_wom_cannot_vouch_for_waits_then_lands(common, r, monkeypatch):
-    row = _hash_row("ikbro")
+def test_name_wom_cannot_vouch_for_never_renames_the_row(common, r, monkeypatch):
+    """The same hash submits for a second character whose name is not on the
+    hiscores. That is not a rename, however often it arrives."""
+    row = _hash_row("DYL XO")
 
-    async def wom_down(name):
+    async def not_on_hiscores(name):
         return None, None, None, -1
 
-    monkeypatch.setattr(common, "get_wom_user_cached", wom_down)
-    clock = {"now": T0}
-    monkeypatch.setattr(nc.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(common, "get_wom_user_cached", not_on_hiscores)
+    for _ in range(5):
+        player, authed, _ = _auth(common, _SeqSession([row, None]), "1k Dyl")
 
-    _auth(common, _SeqSession([row, None]), "nice bruv")
-    assert row.player_name == "ikbro"      # one sighting renames nobody
-
-    clock["now"] = T0 + nc.UNVERIFIED_SETTLE_SECONDS + 1
-    player, authed, _ = _auth(common, _SeqSession([row, None]), "nice bruv")
-
-    assert authed and row.player_name == "nice bruv"
-    assert row.wom_id == 3455570           # identity is not touched
-    assert nc.wom_name_is_stale(row, "ikbro", None)
-
-
-def test_placeholder_name_never_renames_a_row(common, r, monkeypatch):
-    row = _hash_row("ikbro")
-
-    async def wom_down(name):
-        return None, None, None, -1
-
-    monkeypatch.setattr(common, "get_wom_user_cached", wom_down)
-    clock = {"now": T0}
-    monkeypatch.setattr(nc.time, "time", lambda: clock["now"])
-    for _ in range(3):
-        clock["now"] += 3600
-        _auth(common, _SeqSession([row, None]), "unknown")
-
-    assert row.player_name == "ikbro"
-    assert r.hgetall(nc.CONFIRMED_KEY) == {}
+    assert authed and player.player_id == 7     # the submission is still theirs
+    assert row.player_name == "DYL XO"
+    assert r.hashes == {}                       # nothing remembered, nothing queued
 
 
 def test_unchanged_name_takes_the_fast_path_and_notes_nothing(common, r, monkeypatch):

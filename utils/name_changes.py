@@ -24,6 +24,13 @@ Three things live here:
 * the queue to WOM (``wom:namechange:queue``): each proven rename is submitted
   to ``POST /names`` so WOM's own review starts at once.
 
+Only a rename WOM can vouch for counts: the submitted name has to resolve
+there, which means it is on the hiscores. A name that does not resolve is not
+proof of a rename. The same account hash also submits for a character whose
+name is not on the hiscores (a Hardcore Worlds character arriving as a
+main-world submission), and adopting such a name on the hash alone flipped
+rows between the two (tried and removed, 2026-12-25).
+
 Identity is untouched: the WOM id stays the account's identity and nothing
 here moves one. Only the display name follows the plugin.
 
@@ -44,7 +51,6 @@ logger = logging.getLogger(__name__)
 
 CONFIRMED_KEY = "rsn:plugin_confirmed"      # player_id -> json {name, at, left: {fold: at}}
 LEFT_KEY = "rsn:left"                        # fold(old name) -> json {player_id, at}
-PENDING_KEY = "rsn:pending"                  # player_id -> json {name, first, seen}
 WOM_QUEUE_KEY = "wom:namechange:queue"       # "old\x1fnew" -> json {queued, attempts, next}
 WOM_SENT_PREFIX = "wom:namechange:sent:"     # + fold(old)>fold(new), 7 days
 
@@ -56,10 +62,6 @@ _RETRY_SECONDS = 900
 # usually submitted it by then, and the queue must not burst when sending is
 # switched on after a while off.
 _MAX_QUEUE_AGE = 3 * 86400
-# A rename WOM cannot vouch for (WOM down, or the new name is not on the
-# hiscores) is adopted once the same name has kept arriving for this long.
-UNVERIFIED_SETTLE_SECONDS = 600
-
 _RSN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,11}$")
 # What the plugin sends when it has no name to send.
 _NOT_NAMES = {"unknown", "null", "none", "undefined"}
@@ -131,7 +133,6 @@ def note_plugin_rename(player_id, old_name, new_name, *, r=None, now=None,
         conn.hset(CONFIRMED_KEY, pid, json.dumps({"name": str(new_name), "at": now, "left": left}))
         conn.hset(LEFT_KEY, _fold(old_name), json.dumps({"player_id": int(player_id), "at": now}))
         conn.hdel(LEFT_KEY, _fold(new_name))
-        conn.hdel(PENDING_KEY, pid)
         if report_to_wom and valid_rsn(str(old_name)) and valid_rsn(str(new_name)):
             queue_for_wom(old_name, new_name, r=conn, now=now)
         return True
@@ -196,27 +197,6 @@ def name_left_by(name, wom_updated_at=None, *, r=None) -> int | None:
     except Exception as e:
         logger.debug("name_left_by failed open: %s", e)
         return None
-
-
-def unverified_rename_settled(player_id, new_name, *, r=None, now=None) -> bool:
-    """Whether a rename WOM could not vouch for has arrived steadily enough to
-    adopt. The first sighting starts the clock; a different name restarts it."""
-    try:
-        if not valid_rsn(new_name):
-            return False
-        conn = _redis(r)
-        now = float(now if now is not None else time.time())
-        pid = str(int(player_id))
-        state = _loads(conn.hget(PENDING_KEY, pid))
-        if _fold(state.get("name") or "") != _fold(new_name):
-            conn.hset(PENDING_KEY, pid, json.dumps({"name": str(new_name), "first": now, "seen": 1}))
-            return False
-        state["seen"] = int(state.get("seen") or 1) + 1
-        conn.hset(PENDING_KEY, pid, json.dumps(state))
-        return now - float(state.get("first") or now) >= UNVERIFIED_SETTLE_SECONDS
-    except Exception as e:
-        logger.debug("unverified_rename_settled failed closed: %s", e)
-        return False
 
 
 # ── telling Wise Old Man ─────────────────────────────────────────────────────

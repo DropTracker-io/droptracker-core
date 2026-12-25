@@ -1148,8 +1148,12 @@ async def ensure_player_and_auth(session, player_name, account_hash, auth_key, w
     if not player:
         return None, False, False
 
-    if expected_wom_id is None and player is player_by_hash:
-        _adopt_unverified_rename(session, player, player_name)
+    # When WOM cannot vouch for the submitted name, the row keeps its name.
+    # Renaming on the account hash alone was tried (2026-12-23 to 12-25) and
+    # was wrong: one hash submits under two names when the account also has a
+    # character whose name is not on the hiscores (a Hardcore Worlds character
+    # arriving as a main-world submission), and those rows flipped to that
+    # name and back. Ten accounts, 22 renames, before it was removed.
 
     if expected_wom_id is not None:
         # Keep name/log slots aligned for the canonical WOM row.
@@ -1185,44 +1189,6 @@ async def ensure_player_and_auth(session, player_name, account_hash, auth_key, w
         _note_plugin_proven_rename(player, hash_name_before)
 
     return player, authed, user_exists
-
-
-def _adopt_unverified_rename(session, player, submitted_name) -> bool:
-    """Rename a hash-matched row on the plugin's word when WOM gave no answer.
-
-    The account hash already proves whose submission this is. WOM is only
-    missing because it is unreachable, or because the new name is not on the
-    hiscores (a low-level account), and neither is a reason to keep showing a
-    name the account no longer has. The name must look like a real one and
-    keep arriving for ``UNVERIFIED_SETTLE_SECONDS`` first, so one odd payload
-    cannot rename anybody. Identity (the WOM id, the hash) is not touched.
-    """
-    from utils import name_changes
-
-    try:
-        if _is_temp_account_hash(getattr(player, "account_hash", None)):
-            return False
-        stored = player.player_name or ""
-        if (normalize_player_display_equivalence(stored)
-                == normalize_player_display_equivalence(submitted_name)):
-            return False
-        if not name_changes.unverified_rename_settled(player.player_id, submitted_name):
-            return False
-        player.player_name = str(submitted_name).strip()[:20]
-        session.commit()
-        logger.log_sync(
-            "info",
-            f"ensure_player_and_auth: renamed player {player.player_id} {stored!r} -> "
-            f"{player.player_name!r} on the account hash alone (WOM gave no answer)",
-        )
-        return True
-    except Exception as e:
-        debug_print("Error adopting unverified rename: " + str(e))
-        try:
-            session.rollback()
-        except Exception:
-            pass
-        return False
 
 
 def _note_plugin_proven_rename(player, name_before) -> None:
