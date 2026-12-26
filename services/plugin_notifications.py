@@ -678,7 +678,8 @@ def mark_obtained_requirements(requirements: list, config: dict,
     the task — the plugin strikes those lines through in task tooltips.
 
     Eligible kinds: :data:`DISTINCT_ITEM_KINDS` (``all_of``/``assembly``/
-    ``any_of_distinct`` — every listed item counts once), and ``groups`` for
+    ``any_of_distinct`` — every listed item counts once), a list set to count
+    each item once per team (``once_each``), and ``groups`` for
     items inside all_of / any_of_distinct groups. ``any_of`` re-receives still fold into
     progress and ``point_collection`` items are re-earnable for points, so
     those are never annotated. ``collected_names`` is a set of normalized
@@ -688,7 +689,11 @@ def mark_obtained_requirements(requirements: list, config: dict,
     if not requirements or not collected_names:
         return requirements
     kind = (config.get("kind") if isinstance(config, dict) else None) or "any_of"
-    if kind in DISTINCT_ITEM_KINDS:
+    from utils import task_repeat
+
+    # Only item lists carry requirement rows, so the type is known here.
+    if kind in DISTINCT_ITEM_KINDS or task_repeat.once_each(
+            "item_collection", None, config):
         eligible = None  # every listed item
     elif kind == "groups":
         eligible = set()
@@ -783,6 +788,9 @@ def describe_task(task: dict) -> tuple:
             desc = f"Collect any {tv} of the {total} listed items{extra}."
         else:
             desc = f"Collect any one of the {total} listed items{extra}."
+        from utils import task_repeat
+        if task_repeat.once_each(task_type, target, config):
+            desc += " Each different item counts once per team."
         return desc, capped
 
     if task_type == "kc_target":
@@ -814,6 +822,9 @@ def describe_task(task: dict) -> tuple:
             sources.append(target)
         scope = f" from {', '.join(sources[:6])}" if sources else ""
         return f"Loot {_fmt_num(tv)} GP worth of drops{scope}.", []
+    if task_type == "ca_target":
+        from web_api.task_requirements import requirement_spec
+        return requirement_spec(task)["summary"] + ".", []
     if task_type == "ehp_target":
         return f"Gain {_fmt_num(tv)} EHP (efficient hours played).", []
     if task_type == "ehb_target":

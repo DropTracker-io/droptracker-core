@@ -963,6 +963,41 @@ def _pb_distinct_players(task: dict) -> bool:
             and _pb_mode(task)[0] in ("unique_players", "whole_team"))
 
 
+def _once_each(task: dict) -> bool:
+    """Whether each different pet/item counts once per team on this task
+    (``config.once_each``, utils.task_repeat)."""
+    return _tr.once_each(task.get("type"), task.get("target"), task.get("config"))
+
+
+def _once_each_total(session, task: dict, team_id, include=None, exclude=None) -> int:
+    """Running total of a :func:`_once_each` task from the applied ledger.
+    ``include`` folds a row not yet visible to the applied-status query;
+    ``exclude`` leaves one out, for "what was it before this row?"."""
+    from db.models import EventCompletion
+
+    rows = list(
+        session.query(EventCompletion)
+        .filter(EventCompletion.task_id == task["id"],
+                EventCompletion.team_id == team_id,
+                EventCompletion.status.in_(("auto", "confirmed", "manual")))
+        .all()
+    )
+    if exclude is not None:
+        rows = [r for r in rows if r is not exclude
+                and (exclude.id is None or r.id != exclude.id)]
+    if include is not None:
+        rows.append(include)
+    return _tr.once_each_total(rows)
+
+
+def already_counted(session, task: dict, team_id, candidate) -> bool:
+    """Whether a :func:`_once_each` task already credited this team with the
+    candidate's pet/item, so the row would add nothing."""
+    return _once_each(task) and (
+        _once_each_total(session, task, team_id, include=candidate, exclude=candidate)
+        <= _once_each_total(session, task, team_id, exclude=candidate))
+
+
 def _distinct_item_progress(session, task: dict, team_id, include=None) -> int:
     """:data:`DISTINCT_ITEM_KINDS` rollup: one unit per DISTINCT listed item collected
     (quantity is irrelevant — a 1,338-coins drop is still just "Coins"), plus
@@ -1143,8 +1178,11 @@ def pending_projection(session, task: dict, team_id) -> Optional[dict]:
                 max(int(r.quantity or 1), 1) for r in subset
                 if (getattr(r, "source_type", None) or "") != "bonus"
             )
-        applied = _fold(applied_rows)
-        projected = applied + _fold(pending_rows)
+        if _once_each(task):
+            applied, projected = _tr.once_each_total(applied_rows), _tr.once_each_total(rows)
+        else:
+            applied = _fold(applied_rows)
+            projected = applied + _fold(pending_rows)
         cap = repeat_cap(None, task)
         if _tr.is_repeatable(cap):
             # "Confirming would finish ANOTHER lap" — a repeatable task's
@@ -5885,6 +5923,13 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
         progress.progress = _grouped_item_progress(session, task, team_id, include=completion)
     elif _list_kind(task) == "any_path":
         progress.progress = _anypath_item_progress(session, task, team_id, include=completion)
+    elif _once_each(task):
+        # What this row adds, on top of the stored total rather than instead
+        # of it: a live edit that switched this on and KEPT the scores leaves
+        # repeats in the total, and those must not eat the next new item.
+        progress.progress = previous_progress + max(
+            _once_each_total(session, task, team_id, include=completion, exclude=completion)
+            - _once_each_total(session, task, team_id, exclude=completion), 0)
     else:
         progress.progress = int(progress.progress or 0) + quantity
 
@@ -6240,7 +6285,8 @@ def _ca_list_repeat(session, task: dict, team_id, candidate) -> bool:
     return _repeats_achievement(rows, candidate)
 
 
-def _row_advances_progress(session, task: dict, team_id, candidate) -> bool:
+def _row_advances_progress(session, task: dict, team_id, candidate,
+                           event_kind=None) -> bool:
     """Would this (unsaved) ledger row move the (task, team) rollup at all?
 
     Only item-list kinds with per-item/per-group needs can say "no": once a
@@ -6254,6 +6300,9 @@ def _row_advances_progress(session, task: dict, team_id, candidate) -> bool:
                                           include=candidate)
                 > _distinct_player_progress(session, task, team_id, threshold))
     if _ca_list_repeat(session, task, team_id, candidate):
+        return False
+    # Conquest keeps its own troop count, which this rule was not built for.
+    if event_kind != "conquest" and already_counted(session, task, team_id, candidate):
         return False
     kind = _list_kind(task)
     if kind == "loot_sweep":
@@ -6511,6 +6560,8 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
                                      bonus=bonus)
         if quantity is None:
             return None
+    if _once_each(task) and event.get("kind") != "conquest":
+        quantity = 1  # a stack is still one of that item
 
     data = envelope.get("data") or {}
     status = completion_status(event, task, envelope, path_idx)
@@ -6553,7 +6604,8 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
         matched_npc=matched_npc,
         note=note,
     )
-    if not _row_advances_progress(session, task, team_id, completion):
+    if not _row_advances_progress(session, task, team_id, completion,
+                                  event_kind=event.get("kind")):
         return None  # matched item already satisfied — contributes nothing
     try:
         with session.begin_nested():
@@ -6978,6 +7030,8 @@ def _derive_applied_progress(session, task: dict, team_id) -> float:
         return _grouped_item_progress(session, task, team_id)
     if _list_kind(task) == "any_path":
         return _anypath_item_progress(session, task, team_id)
+    if _once_each(task):
+        return _once_each_total(session, task, team_id)
     survivors = (session.query(EventCompletion)
                  .filter(EventCompletion.task_id == task["id"],
                          EventCompletion.team_id == team_id,

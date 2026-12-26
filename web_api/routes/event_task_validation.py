@@ -1895,6 +1895,10 @@ def validate_task_payload(s, body: dict) -> dict:
     # rebuild config, folded back in at the end once the final shape is known.
     repeat_flag = config.pop(task_repeat.CONFIG_KEY, None) if config else None
     repeat_max = config.pop(task_repeat.MAX_KEY, None) if config else None
+    once_each = config.pop(task_repeat.ONCE_EACH_KEY, None) if config else None
+    if once_each is not None and not isinstance(once_each, bool):
+        abort_problem(422, "Invalid config",
+                      f"'{task_repeat.ONCE_EACH_KEY}' must be true or false.")
     if repeat_flag is not None and not isinstance(repeat_flag, bool):
         abort_problem(422, "Invalid config",
                       f"'{task_repeat.CONFIG_KEY}' must be true or false.")
@@ -2234,6 +2238,23 @@ def validate_task_payload(s, body: dict) -> dict:
         config = {**(config or {}), task_repeat.CONFIG_KEY: True}
         if repeat_max is not None:
             config[task_repeat.MAX_KEY] = repeat_max
+    # "Each one counts once per team": a rule about repeating, so refused
+    # rather than dropped anywhere it would do nothing.
+    if once_each is True:
+        if repeat_flag is not True or not task_repeat.once_each_eligible(
+                ttype, target, config):
+            abort_problem(
+                422, "Can't count each one once",
+                f"'{task_repeat.ONCE_EACH_KEY}' only works on a repeatable task "
+                "that accepts several pets or items: any pet, a pet category, a "
+                "list of pets, or any item from a list.")
+        options = config.get("pets") or config.get("items") or ()
+        if options and tv and tv > len(options):
+            abort_problem(
+                422, "Can't be finished",
+                f"Each one counts once per team, but the goal is {tv} and only "
+                f"{len(options)} are listed.")
+        config[task_repeat.ONCE_EACH_KEY] = True
     config = {**(config or {}), **passthrough} or None
     serialized = json.dumps(config) if config else None
     # web_event_tasks.config is a MySQL TEXT column (~64KB). A pathological

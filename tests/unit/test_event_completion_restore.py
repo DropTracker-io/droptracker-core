@@ -72,7 +72,7 @@ def env(monkeypatch):
                         raising=False)
     engine = SimpleNamespace(
         _task_to_dict=lambda t: {"id": 3},
-        _row_advances_progress=lambda s, task, team, row: state.advances,
+        _row_advances_progress=lambda s, task, team, row, **kw: state.advances,
         apply_completion=lambda s, c: state.calls.append(("apply", c.id, c.status)))
     receipt = SimpleNamespace(capture=lambda *a, **k: "before",
                               finish=lambda *a, **k: {"delta": 5})

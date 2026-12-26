@@ -31,6 +31,7 @@ from __future__ import annotations
 
 # A stdlib-only leaf (never stubbed), so safe at module level — unlike
 # services.event_engine below.
+from utils import task_repeat
 from utils.task_progress import DISTINCT_ITEM_KINDS
 
 # NOTE: services.event_engine is imported lazily inside functions (matching
@@ -493,6 +494,9 @@ def _annotate_pending(out: dict, task: dict, tile, rows, pending_rows, team,
         proj_val = _grouped_progress_from_rows(combined, config, target_val)
     elif kind == "any_path":
         proj_val = _anypath_progress_from_rows(combined, config, target_val)
+    elif task_repeat.once_each(task.get("type"), task.get("target"), config):
+        proj_val = (prog + task_repeat.once_each_total(combined)
+                    - task_repeat.once_each_total(rows))
     else:
         proj_val = prog + sum(
             max(int(getattr(r, "quantity", 1) or 1), 1) for r in pending_rows

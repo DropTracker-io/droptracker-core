@@ -410,7 +410,8 @@ ships a full botw fixture (event id 6) and a team race (event id 7).
 `GET /events/{id}/competition/players/{playerId}` ·
 `GET /events/meta/wom-competition?query=` (preview/validate; 5-min-cached
 raw fetch) · `GET /events/meta/wom-readiness?group_id=` (boolean-only) ·
-`GET /events/meta/ca-monsters` (combat achievement bosses + per-tier counts —
+`GET /events/meta/ca-monsters` (combat achievement bosses + per-tier counts,
+and every achievement by name —
 the counts are the point: "Zulrah, Master" must read as two tasks before it is
 saved) ·
 `POST/DELETE /events/{id}/competition/wom-link` ·
@@ -434,7 +435,9 @@ as "credit nothing", and a task that silently counts nothing all event is
 worse than a save that fails loudly.
 
 `ca_target` is a first-class task type (`EVENT_TASK_TYPES`, `AUTO_TASK_TYPES`,
-the task builder's own editor with a boss picker and tier chips backed by
+the task builder's own editor: pick achievements by name (one is stored as
+`target`, several as `config.task_names`), or a boss picker with tier chips.
+Both are backed by
 `GET /events/meta/ca-monsters`), so it works in ordinary events as well as
 inside a competition bonus rule.
 

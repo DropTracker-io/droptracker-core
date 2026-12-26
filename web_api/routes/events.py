@@ -7134,8 +7134,9 @@ async def pet_category_catalog():
 
 @events_bp.get("/events/meta/ca-monsters")
 async def ca_monster_catalog():
-    """Which bosses/activities have combat achievements, and how many per tier
-    (session required) — the ``ca_target`` task builder's picker.
+    """Every combat achievement by name, plus which bosses/activities have them
+    and how many per tier (session required) — the ``ca_target`` task builder's
+    two pickers.
 
     The counts are the point: an admin choosing "Zulrah, Master tier" needs to
     see that it is two tasks, not twenty, BEFORE saving. Read from the same
@@ -7163,6 +7164,13 @@ async def ca_monster_catalog():
         return {
             "tiers": list(CA_TIERS),
             "monsters": sorted(by_monster.values(), key=lambda m: m["name"]),
+            "tasks": sorted(
+                ({"name": str(rec["name"]),
+                  "tier": str(rec.get("tier") or ""),
+                  "monster": str(rec.get("monster") or ""),
+                  "description": str(rec.get("description") or "")}
+                 for rec in records),
+                key=lambda t: t["name"].lower()),
         }
 
     return jsonify(await asyncio.to_thread(_catalog))

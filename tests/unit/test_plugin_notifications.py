@@ -490,6 +490,20 @@ class TestDescribeTask:
     """describe_task / _requirement_entries — the /event_state task
     explanations the plugin shows as tooltips (pure)."""
 
+    def test_combat_achievement_names_what_it_wants(self):
+        assert pn.describe_task({
+            "type": "ca_target", "label": "DT2 hard one", "target": "Axe Enthusiast",
+            "target_value": 1, "config": None,
+        }) == ("Complete the “Axe Enthusiast” combat achievement.", [])
+
+    def test_a_list_that_counts_each_item_once_says_so(self):
+        desc, _ = pn.describe_task({
+            "type": "item_collection", "label": "Any jar", "target": None, "target_value": 1,
+            "config": json.dumps({"kind": "any_of", "items": ["Jar of dirt", "Jar of sand"],
+                                  "repeatable": True, "once_each": True}),
+        })
+        assert desc.endswith("Each different item counts once per team.")
+
     def test_point_collection_keeps_per_item_points(self):
         desc, reqs = pn.describe_task({
             "type": "item_collection", "label": "Point hunt",

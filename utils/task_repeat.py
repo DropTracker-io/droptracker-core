@@ -10,6 +10,10 @@
 #   ``repeatable``       true — only a real boolean true is stored.
 #   ``max_completions``  optional int >= 2; absent = unlimited.
 #
+#   ``once_each``        optional true — each different pet/item counts once
+#                        per team ("any of these jars, but not the same jar
+#                        twice"), see :func:`once_each`.
+#
 # The completion count is never stored. It is derived from the rollup's
 # running total (``floor(progress / threshold)``, capped), so apply, revoke,
 # live re-folds and every read surface agree by construction.
@@ -22,18 +26,24 @@
 # score every receipt. A repeat flag on a task in one of those events (copied
 # from the library, say) is ignored rather than refused.
 #
-# Pure: stdlib only, so the web_api validator, the engine and the conftest-
-# stubbed test suite all load the real thing (see utils/task_progress.py).
+# Pure: stdlib + utils.task_progress (itself stdlib only), so the web_api
+# validator, the engine and the conftest-stubbed test suite all load the real
+# thing.
 
 from __future__ import annotations
 
 import json
 from typing import Optional
 
+from utils.task_progress import distinct_progress_from_rows
+
 CONFIG_KEY = "repeatable"
 MAX_KEY = "max_completions"
+ONCE_EACH_KEY = "once_each"
 
 REPEATABLE_EVENT_KINDS = ("standard",)
+
+_UNCAPPED = 1 << 62
 
 MIN_MAX_COMPLETIONS = 2
 MAX_MAX_COMPLETIONS = 10_000
@@ -77,6 +87,30 @@ def eligible(task_type, config) -> bool:
         # distinct people and stop moving once everyone is in.
         return (config.get("mode") or "times") == "times"
     return True
+
+
+def once_each_eligible(task_type, target, config) -> bool:
+    """Whether "each one counts once per team" means anything on this task: it
+    must accept several different pets or items. A named pet or a single item
+    has nothing to tell apart, and a weighted points list counts points."""
+    if task_type == "pet_collection":
+        return not str(target or "").strip()
+    return task_type == "item_collection" and _config(config).get("kind") == "any_of"
+
+
+def once_each(task_type, target, config) -> bool:
+    """Whether a team gets credit once per different pet/item on this task: a
+    second Beef adds nothing, a first Vorki still does. The validator stores
+    the flag on repeatable tasks only."""
+    return (_config(config).get(ONCE_EACH_KEY) is True
+            and once_each_eligible(task_type, target, config))
+
+
+def once_each_total(rows) -> int:
+    """The running total of a ``once_each`` task: one per different matched
+    name, plus manual awards that name nothing. Never capped — the laps come
+    out of the total, like any repeatable task."""
+    return distinct_progress_from_rows(rows, _UNCAPPED)
 
 
 def event_allows(event_kind) -> bool:

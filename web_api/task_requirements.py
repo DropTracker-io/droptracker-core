@@ -24,7 +24,7 @@ are imported lazily inside functions — the unit-test conftest stubs
 
 from __future__ import annotations
 
-from utils import duplicate_pets, vestige_rings
+from utils import duplicate_pets, task_repeat, vestige_rings
 from utils.task_progress import DISTINCT_ITEM_KINDS
 from web_api.task_tiles import (
     _fmt_num,
@@ -264,6 +264,10 @@ def requirement_spec(task: dict) -> dict:
             if duplicate_pets.duplicates_count(ttype, config) else
             "Only pets you obtain during the event count. A duplicate of a "
             "pet the account already owns does not.")
+        if task_repeat.once_each(ttype, target, config):
+            out["notes"].append(
+                "Each different pet counts once per team. Another copy of a pet "
+                "your team already got in this event adds nothing.")
         if not target and not config.get("pets") and not config.get("categories"):
             out["notes"].append(
                 "Holiday and joke pets (the “misc” category) are excluded "
@@ -302,6 +306,10 @@ def requirement_spec(task: dict) -> dict:
                 "In an \"Any N different\" requirement each item counts once. "
                 "Another copy of an item your team already has doesn't add "
                 "progress there.")
+        if task_repeat.once_each(ttype, target, config):
+            out["notes"].append(
+                "Each different item counts once per team. Another copy of an "
+                "item your team already has adds nothing.")
         sources = [str(n).strip() for n in (config.get("source_npcs") or [])
                    if str(n).strip()]
         out["npcs"] = sources
@@ -373,6 +381,17 @@ def requirement_spec(task: dict) -> dict:
                           else f"Gain {_fmt_num(tv)} {target} XP")
         return out
 
+    if ttype == "ca_target":
+        _combat_achievement_spec(target, config, need, out)
+        return out
+
+    if ttype == "slayer_target":
+        # The masters and assignments a task accepts are its label's job; this
+        # only keeps an automatic task from reading as an organiser's.
+        out["summary"] = (f"Complete {_fmt_num(need)} slayer tasks" if need > 1
+                          else "Complete a slayer task")
+        return out
+
     if ttype in _METRIC_SUMMARY:
         out["summary"] = f"Reach {_fmt_num(tv)} {_METRIC_SUMMARY[ttype]}"
         return out
@@ -383,6 +402,39 @@ def requirement_spec(task: dict) -> dict:
     out["summary"] = task.get("label") or ""
     out["notes"].append("Completed by an organiser, not automatically.")
     return out
+
+
+#: How many achievements a list task names before it says "and N more".
+_CA_NAMES_SHOWN = 25
+
+
+def _combat_achievement_spec(target: str, config: dict, need: int, out: dict) -> None:
+    """Which combat achievements a ``ca_target`` task counts, and how often."""
+    if target:
+        out["summary"] = f"Complete the “{target}” combat achievement" + (
+            f" {_fmt_num(need)} times" if need > 1 else "")
+        out["notes"].append(
+            "Already completed it before the event? Turn on repeat completion for "
+            "combat achievements in the game settings and it counts again.")
+        return
+    names = [str(n).strip() for n in (config.get("task_names") or []) if str(n).strip()]
+    monsters = [str(m).strip() for m in (config.get("monsters") or []) if str(m).strip()]
+    tiers = [str(t).strip() for t in (config.get("tiers") or []) if str(t).strip()]
+    out["npcs"] = monsters
+    what = (" / ".join(tiers) + " " if tiers else "") + "combat achievement"
+    where = " at " + ", ".join(monsters) if monsters else (
+        f" from these {len(names)}" if names else "")
+    out["summary"] = (f"Complete {_fmt_num(need)} {what}s{where}" if need > 1
+                      else f"Complete any {what}{where}")
+    if names:
+        shown = names[:_CA_NAMES_SHOWN]
+        more = len(names) - len(shown)
+        out["notes"].append("Counts: " + ", ".join(shown)
+                            + (f" and {more} more." if more > 0 else "."))
+    if need > 1:
+        out["notes"].append(
+            "Each player can count an achievement once. Teammates who complete "
+            "the same one each add to the total.")
 
 
 # Mirrors services.loot_sweep's defaults (that module can't be imported here:

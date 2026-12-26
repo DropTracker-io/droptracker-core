@@ -508,6 +508,7 @@ def review(monkeypatch):
     monkeypatch.setattr(db.models, "AuditLog", lambda **kw: ("audit", kw), raising=False)
     engine = SimpleNamespace(
         _task_to_dict=lambda t: {"id": 3},
+        already_counted=lambda *a: False,
         apply_completion=lambda s, c: calls.append(("apply", c.status)),
         _publish=lambda *a: None, pending_projection=lambda *a: None,
         publish_event_admin_bump=lambda *a: None)
@@ -538,6 +539,15 @@ def test_confirm_applies_audits_and_commits(review):
     assert audit["action"] == "event.completion.confirm" and audit["actor_user_id"] == 42
     assert json.loads(audit["after"])["via"] == "discord"
     assert json.loads(audit["before"])["status"] == "pending"
+
+
+def test_confirm_refuses_a_second_copy_that_counts_once(review, monkeypatch):
+    er, s, comp, calls, _ = review
+    monkeypatch.setattr(sys.modules["services.event_engine"], "already_counted",
+                        lambda *a: True)
+    with pytest.raises(er.ReviewError) as err:
+        er.confirm(s, SimpleNamespace(id=9, group_id=7, status="active"), 5, 42)
+    assert err.value.status == 409 and comp.status == "pending" and calls == []
 
 
 def test_confirm_refuses_an_ended_event(review):

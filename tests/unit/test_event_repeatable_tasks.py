@@ -658,3 +658,123 @@ class TestPendingProjection:
     def test_pending_inside_a_lap(self):
         proj = self._project(_task(ZULRAH_CFG), [150_000], [20_000])
         assert proj["pending_complete"] is False
+
+
+# ── Each one counts once per team ────────────────────────────────────────────
+
+ANY_PET = {"repeatable": True, "max_completions": 13, "once_each": True}
+
+
+def _pet_task(config=None, target=None):
+    return {**_task(ANY_PET if config is None else config, points=15,
+                    target_value=1, ttype="pet_collection"), "target": target}
+
+
+def _pet_row(rid, name, status="auto", player_id=5, quantity=1, source_type="pet"):
+    return _Ledger(id=rid, event_id=1, task_id=9, team_id=4, player_id=player_id,
+                   quantity=quantity, matched_target=name, source_type=source_type,
+                   status=status, proof_url=None, note=None)
+
+
+class TestOnceEachHelpers:
+    def test_needs_several_options(self):
+        assert tr.once_each("pet_collection", None, ANY_PET)
+        assert tr.once_each("pet_collection", "", {**ANY_PET, "pets": ["Beef"]})
+        assert not tr.once_each("pet_collection", "Beef", ANY_PET)
+        assert tr.once_each("item_collection", None, {**ANY_PET, "kind": "any_of"})
+        for kind in ("all_of", "point_collection", None):
+            assert not tr.once_each("item_collection", None, {**ANY_PET, "kind": kind})
+        assert not tr.once_each("pet_collection", None, {"repeatable": True})
+
+    def test_total_counts_names_and_unnamed_manual_awards(self):
+        rows = [_pet_row(1, "Beef"), _pet_row(2, "beef"), _pet_row(3, "Vorki"),
+                _pet_row(4, None, "manual", quantity=2, source_type="manual")]
+        assert tr.once_each_total(rows) == 4
+
+
+class TestOnceEachValidation:
+    ITEMS = {"kind": "any_of", "items": ["Boater", "Red boater"]}
+
+    def test_stored_with_the_repeat_keys(self, etv):
+        out = etv.validate_task_payload(None, {
+            "type": "item_collection", "config": {**self.ITEMS, **ANY_PET}})
+        cfg = json.loads(out["config"])
+        assert cfg["once_each"] is True and cfg["max_completions"] == 13
+
+    def test_false_is_dropped(self, etv):
+        out = etv.validate_task_payload(None, {
+            "type": "item_collection",
+            "config": {**self.ITEMS, "repeatable": True, "once_each": False}})
+        assert "once_each" not in json.loads(out["config"])
+
+    @pytest.mark.parametrize("payload", [
+        {"config": {**ITEMS, "once_each": True}},                      # not repeatable
+        {"config": {**ITEMS, "repeatable": True, "once_each": "yes"}},
+        {"target": "boater", "config": {"repeatable": True, "once_each": True}},
+        {"target_value": 3, "config": {**ITEMS, **ANY_PET}},           # goal > list
+    ])
+    def test_refused(self, etv, payload):
+        with pytest.raises(_problem()):
+            etv.validate_task_payload(None, {"type": "item_collection", **payload})
+
+
+class TestOnceEachEngine:
+    def _advances(self, rows, candidate, task=None, **kw):
+        with _fake_models():
+            return engine._row_advances_progress(
+                _Sess({_Ledger: rows}), task or _pet_task(), 4, candidate, **kw)
+
+    def test_second_copy_is_refused_and_a_new_one_counts(self):
+        rows = [_pet_row(1, "Beef")]
+        assert not self._advances(rows, _pet_row(None, "Beef"))
+        assert self._advances(rows, _pet_row(None, "Vorki"))
+        # Per team: a teammate's copy is still the same pet.
+        assert not self._advances(rows, _pet_row(None, "Beef", player_id=6))
+
+    def test_off_by_default(self):
+        assert self._advances([_pet_row(1, "Beef")], _pet_row(None, "Beef"),
+                              task=_pet_task({"repeatable": True}))
+
+    def test_conquest_is_left_alone(self):
+        assert self._advances([_pet_row(1, "Beef")], _pet_row(None, "Beef"),
+                              event_kind="conquest")
+
+    def _apply(self, h, row):
+        ledger = h.store.setdefault(_Ledger, [])
+        ledger.append(row)
+        with _fake_models(), _patched(
+            _enqueue_notification=lambda *a, **k: None, _publish=lambda *a, **k: None,
+            _task_contributors=lambda *a, **k: [],
+            _award_contribution_points=lambda *a, **k: None,
+            _leader_snapshot=lambda *a, **k: None,
+            _announce_lead_change=lambda *a, **k: None,
+            mark_task_done=lambda *a: None,
+            _maybe_enqueue_progress=lambda *a, **k: None,
+            _complete_bingo_cells=lambda *a, **k: [],
+        ):
+            return engine.apply_ledger_row(_Sess(h.store), None, h.event, h.task, row)
+
+    def test_each_different_pet_pays_until_the_cap(self):
+        h = _Harness(_pet_task())
+        for n in range(15):
+            self._apply(h, _pet_row(n + 1, f"Pet {n}"))
+        assert h.team.score == 13 * 15
+        assert h.progress.completed is True
+
+    def test_a_repeat_adds_nothing(self):
+        h = _Harness(_pet_task())
+        for rid, name in enumerate(["Beef", "Beef", "Vorki"], 1):
+            self._apply(h, _pet_row(rid, name))
+        assert h.team.score == 30 and h.progress.progress == 2
+
+    def test_scores_kept_from_before_the_switch_do_not_eat_the_next_pet(self):
+        # Three Beefs were paid before the switch was turned on.
+        h = _Harness(_pet_task(), progress=3, score=45)
+        h.store[_Ledger] = [_pet_row(n, "Beef") for n in (1, 2, 3)]
+        self._apply(h, _pet_row(4, "Vorki"))
+        assert h.team.score == 60
+
+    def test_rederived_total_counts_each_once(self):
+        rows = [_pet_row(1, "Beef"), _pet_row(2, "Beef"), _pet_row(3, "Vorki")]
+        with _fake_models():
+            assert engine._derive_applied_progress(_Sess({_Ledger: rows}), _pet_task(), 4) == 2

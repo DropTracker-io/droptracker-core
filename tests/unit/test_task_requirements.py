@@ -378,3 +378,39 @@ class TestMetricTasks:
         spec = requirement_spec(_task(type="custom", label="Wear full graceful"))
         assert spec["summary"] == "Wear full graceful"
         assert any("organiser" in n.lower() for n in spec["notes"])
+
+
+class TestOnceEachAndCombatAchievements:
+    REPEAT = {"repeatable": True, "once_each": True}
+
+    def test_once_each_is_stated(self):
+        pets = requirement_spec(_task(type="pet_collection", target_value=1,
+                                      config=self.REPEAT))
+        assert any("counts once per team" in n for n in pets["notes"])
+        items = requirement_spec(_task(
+            type="item_collection", target_value=1,
+            config={"kind": "any_of", "items": ["Jar of dirt", "Jar of sand"], **self.REPEAT}))
+        assert any("counts once per team" in n for n in items["notes"])
+
+    def test_named_achievement(self):
+        spec = requirement_spec(_task(type="ca_target", target="Axe Enthusiast",
+                                      target_value=1))
+        assert spec["summary"] == "Complete the “Axe Enthusiast” combat achievement"
+        assert not any("organiser" in n for n in spec["notes"])
+
+    def test_listed_achievements_are_named(self):
+        spec = requirement_spec(_task(
+            type="ca_target", target_value=2,
+            config={"task_names": ["Axe Enthusiast", "Noxious Foe"]}))
+        assert spec["summary"] == "Complete 2 combat achievements from these 2"
+        assert spec["notes"][0] == "Counts: Axe Enthusiast, Noxious Foe."
+
+    def test_boss_and_tier(self):
+        spec = requirement_spec(_task(
+            type="ca_target", target_value=1,
+            config={"task_names": ["A"], "monsters": ["Zulrah"], "tiers": ["Master"]}))
+        assert spec["summary"] == "Complete any Master combat achievement at Zulrah"
+
+    def test_slayer_is_not_an_organiser_task(self):
+        spec = requirement_spec(_task(type="slayer_target", target_value=25))
+        assert spec["summary"] == "Complete 25 slayer tasks" and spec["notes"] == []

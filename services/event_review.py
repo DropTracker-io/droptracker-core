@@ -154,6 +154,14 @@ def confirm(s, ev, completion_id: int, actor_user_id: Optional[int],
 
     task_row = s.query(EventTask).filter(EventTask.id == comp.task_id).first()
     task = event_engine._task_to_dict(task_row) if task_row else None
+    # "Each one counts once per team": two of the same pet can both be waiting
+    # for review. The second must not look credited when it adds nothing.
+    if (task and getattr(ev, "kind", None) != "conquest"
+            and event_engine.already_counted(s, task, comp.team_id, comp)):
+        raise ReviewError(
+            409, "Already counted",
+            f"This team already has credit for {comp.matched_target or 'this'} on "
+            "this task, and each one counts once per team. Reject this one.")
     credit_before = (event_credit_receipt.capture(
         s, event_id=ev.id, task=task, team_id=comp.team_id,
         player_id=comp.player_id) if task else None)
@@ -299,7 +307,8 @@ def restore(s, ev, completion_id: int, actor_user_id: Optional[int],
     # same item from another drop, a player's later kill): restoring would
     # then add a row that moves nothing, the same dead weight the worker
     # refuses to record.
-    if not event_engine._row_advances_progress(s, task, comp.team_id, comp):
+    if not event_engine._row_advances_progress(
+            s, task, comp.team_id, comp, event_kind=getattr(ev, "kind", None)):
         raise ReviewError(
             409, "Already covered",
             "Another completion has credited this since it was revoked, so "
