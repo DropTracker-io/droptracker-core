@@ -314,6 +314,9 @@ _WOM_USER_CACHE_TTL_SECONDS = 300
 # Caches with size limits to prevent unbounded growth
 MAX_CACHE_SIZE = 10000
 npc_list = {}
+# Submitted name -> the npc_list row's name, for the names that reached their
+# row by id and are spelt differently there (ensure_npc_id_for_player).
+_npc_catalog_names = {}
 player_list = {}
 
 def _trim_cache(cache: dict, max_size: int = MAX_CACHE_SIZE) -> None:
@@ -1419,7 +1422,7 @@ async def ensure_npc_id_for_player(session, npc_name, player_id, player_name, us
     from utils.npc_names import canonical_encounter_name
     npc_name = canonical_encounter_name(npc_name)
     if npc_name in npc_list:
-        return npc_list[npc_name], npc_name
+        return npc_list[npc_name], _npc_catalog_names.get(npc_name, npc_name)
     if ("doom of mokhaiotl" in npc_name.lower()) and ("(level" in npc_name.lower()):
         # Delve levels 1-8 have their own rows; every level past 8 shares the
         # game's one "8+" personal best (utils/doom_delve.py).
@@ -1481,6 +1484,16 @@ async def ensure_npc_id_for_player(session, npc_name, player_id, player_name, us
         async with osrs_api.create_client() as client:
             npc_id = await client.semantic.get_npc_id(npc_name)
         if npc_id:
+            # The id may already have a row under another name (the game's
+            # "Blood-starved venator" is npc_list's 15770). Everything keyed
+            # by name downstream, event source filters above all, knows only
+            # the row's name, so answer with that one (ticket #615).
+            known = session.query(NpcList.npc_name).filter(NpcList.npc_id == npc_id).first()
+            if known and known.npc_name:
+                npc_list[npc_name] = npc_id
+                if known.npc_name != npc_name:
+                    _npc_catalog_names[npc_name] = known.npc_name
+                return npc_id, known.npc_name
             try:
                 new_npc = NpcList(npc_id=npc_id, npc_name=npc_name)
                 session.add(new_npc)
@@ -1496,9 +1509,13 @@ async def ensure_npc_id_for_player(session, npc_name, player_id, player_name, us
                     session.rollback()
                 except Exception:
                     pass
-                existing = session.query(NpcList.npc_id).filter(NpcList.npc_id == npc_id).first()
+                existing = session.query(NpcList.npc_name).filter(NpcList.npc_id == npc_id).first()
                 if not existing:
                     raise
+                if existing.npc_name and existing.npc_name != npc_name:
+                    npc_list[npc_name] = npc_id
+                    _npc_catalog_names[npc_name] = existing.npc_name
+                    return npc_id, existing.npc_name
             npc_list[npc_name] = npc_id
             return npc_id, npc_name
     except Exception:

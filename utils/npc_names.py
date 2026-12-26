@@ -104,6 +104,10 @@ LEGACY_NAME_FIXES = {
 }
 # Hall of Fame lists also carry the boss itself with the same misspelling.
 LEGACY_NAME_FIXES["Doom of Mokhaitol"] = "Doom of Mokhaiotl"
+# The game calls the Venator superior "Blood-starved venator"; npc_list row
+# 15770 carried "Superior venator" until ticket #615, and event tasks and
+# library entries saved before the rename still say so.
+LEGACY_NAME_FIXES["Superior venator"] = "Blood-starved venator"
 ENCOUNTER_NAME_ALIASES.update(LEGACY_NAME_FIXES)
 
 #: ``ENCOUNTER_NAME_ALIASES`` keyed by slug, so a source that disagrees on

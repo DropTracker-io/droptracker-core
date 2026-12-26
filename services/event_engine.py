@@ -717,6 +717,27 @@ def _pet_counts(task: dict, data: dict) -> bool:
                                                      task.get("config"))
 
 
+def _legacy_npc_names() -> dict:
+    """``{old normalized name -> current normalized name}`` for npc_list rows
+    that were renamed (utils.npc_names.LEGACY_NAME_FIXES). A task saved before
+    a rename keeps the old name; the drop arrives under the new one."""
+    global _LEGACY_NPC_NORMS
+    if _LEGACY_NPC_NORMS is None:
+        from utils.npc_names import LEGACY_NAME_FIXES
+        _LEGACY_NPC_NORMS = {_norm(old): _norm(new)
+                             for old, new in LEGACY_NAME_FIXES.items()}
+    return _LEGACY_NPC_NORMS
+
+
+_LEGACY_NPC_NORMS = None
+
+
+def _norm_source_npc(name) -> str:
+    """A configured source NPC, normalized, under the name its row has now."""
+    key = _norm(name)
+    return _legacy_npc_names().get(key, key)
+
+
 def _norm_npc_set(raw) -> frozenset:
     """Normalized NPC-name frozenset from a config value. Tolerates a
     non-list/garbage value (returns empty) so a hand-authored / seeded / template
@@ -724,7 +745,7 @@ def _norm_npc_set(raw) -> frozenset:
     load and wedge the consumer — the web validator always emits list[str]."""
     if not isinstance(raw, (list, tuple, set)):
         return frozenset()
-    return frozenset(_norm(n) for n in raw if _norm(n))
+    return frozenset(_norm_source_npc(n) for n in raw if _norm(n))
 
 
 def _item_source_index(config: dict) -> dict:
@@ -1338,7 +1359,7 @@ def match_task(task: dict, envelope: dict) -> Optional[dict]:
         min_value, min_strict = _min_value_gate(config)
         if min_strict and value < min_value:
             return None
-        sources = {_norm(n) for n in (config.get("source_npcs") or []) if _norm(n)}
+        sources = {_norm_source_npc(n) for n in (config.get("source_npcs") or []) if _norm(n)}
         if task.get("target"):
             sources.add(_norm(task["target"]))
         if sources and _norm(data.get("npc_name")) not in sources:

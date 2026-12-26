@@ -48,9 +48,11 @@ async def test_duplicate_insert_uses_winners_row(monkeypatch):
     monkeypatch.setattr(common.osrs_api, "create_client", lambda *a, **k: _FakeSemanticClient(15770))
 
     winner_row = MagicMock()
+    winner_row.npc_name = "Blood-starved venator"
     session = _fresh_session(
         commit_exc=RuntimeError("(1062, \"Duplicate entry '15770' for key 'PRIMARY'\")"),
-        first_results=[None, winner_row],  # name lookup misses; by-id re-read hits
+        # name lookup misses; no row for the id yet; by-id re-read hits
+        first_results=[None, None, winner_row],
     )
 
     npc_id, name = await common.ensure_npc_id_for_player(
@@ -73,7 +75,7 @@ async def test_commit_failure_without_existing_row_falls_through_clean(monkeypat
 
     session = _fresh_session(
         commit_exc=RuntimeError("server has gone away"),
-        first_results=[None, None],  # re-read finds nothing either
+        first_results=[None, None, None],  # re-read finds nothing either
     )
 
     npc_id, name = await common.ensure_npc_id_for_player(
@@ -91,7 +93,7 @@ async def test_successful_insert_unchanged(monkeypatch):
     monkeypatch.setattr(common, "player_list", {"Tester": 123})
     monkeypatch.setattr(common.osrs_api, "create_client", lambda *a, **k: _FakeSemanticClient(15770))
 
-    session = _fresh_session(first_results=[None])
+    session = _fresh_session(first_results=[None, None])
 
     npc_id, name = await common.ensure_npc_id_for_player(
         session, "Blood-starved venator", 123, "Tester", True
@@ -139,3 +141,55 @@ async def test_unknown_npc_without_any_player_id_is_a_plain_refusal(monkeypatch)
 
     assert npc_id is None
     notify.assert_not_awaited()
+
+
+async def test_id_with_a_row_under_another_name_answers_with_the_rows_name(monkeypatch):
+    """Ticket #615: the game names the Venator superior "Blood-starved
+    venator" while npc_list row 15770 said "Superior venator". The drop was
+    stored on the right id but carried the submitted name on to the event
+    engine, where a task limited to "Superior venator" refused it."""
+    monkeypatch.setattr(common, "npc_list", {})
+    monkeypatch.setattr(common, "_npc_catalog_names", {})
+    monkeypatch.setattr(common, "player_list", {"Tester": 123})
+    monkeypatch.setattr(common.osrs_api, "create_client", lambda *a, **k: _FakeSemanticClient(15770))
+
+    row = MagicMock()
+    row.npc_name = "Superior venator"
+    session = _fresh_session(first_results=[None, row])  # no row by name; one by id
+
+    assert await common.ensure_npc_id_for_player(
+        session, "Blood-starved venator", 123, "Tester", True
+    ) == (15770, "Superior venator")
+    session.add.assert_not_called()  # nothing minted for an id that has a row
+
+    # The cached answer is the same one, without another lookup.
+    session.query.reset_mock()
+    assert await common.ensure_npc_id_for_player(
+        session, "Blood-starved venator", 123, "Tester", True
+    ) == (15770, "Superior venator")
+    session.query.assert_not_called()
+
+
+def test_renamed_npc_still_matches_a_task_saved_under_the_old_name():
+    import importlib.util
+    import os
+    import sys
+
+    from utils.npc_names import canonical_encounter_name
+
+    # `services` is a stub package in the unit suite; load the engine by path.
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "services", "event_engine.py")
+    spec = importlib.util.spec_from_file_location("_event_engine_ticket615", path)
+    ee = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = ee  # dataclasses resolve their module by name
+    spec.loader.exec_module(ee)
+
+    assert canonical_encounter_name("Superior venator") == "Blood-starved venator"
+    assert ee._norm_npc_set(["Venator", "Superior venator"]) == frozenset(
+        {"venator", "blood-starved venator"})
+    task = {"id": 1, "type": "item_collection", "target": "Blood shard",
+            "config": {"source_npcs": ["Venator", "Superior venator"]}}
+    envelope = {"kind": "drop", "data": {"item_name": "Blood shard", "quantity": 1,
+                                         "npc_name": "Blood-starved venator"}}
+    assert ee.match_task(task, envelope) == {
+        "mode": "count", "quantity": 1, "matched_target": "Blood shard"}
