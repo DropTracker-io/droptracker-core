@@ -763,6 +763,23 @@ def _pb_bracket(parsed) -> str:
     )
 
 
+_UNCHARGED_SUFFIX = " (uncharged)"
+
+
+def _name_family(item_name) -> list:
+    """``item_name`` plus its "(uncharged)" twin, the given name first.
+
+    A broadcast can name an item without the suffix its stored row carries:
+    the game says "Pharaoh's sceptre", the plugin's Pyramid Plunder drop is
+    item 26945 "Pharaoh's sceptre (uncharged)". Without the twin the plugin
+    copy is not seen and the chat copy is recorded as a second drop.
+    """
+    name = item_name or ""
+    if name.lower().endswith(_UNCHARGED_SUFFIX):
+        return [name, name[: -len(_UNCHARGED_SUFFIX)]]
+    return [name, name + _UNCHARGED_SUFFIX]
+
+
 def _equivalent_item_ids(session, item) -> list:
     """Every item id that shares ``item``'s name, ``item.item_id`` included.
 
@@ -778,12 +795,13 @@ def _equivalent_item_ids(session, item) -> list:
     try:
         from db.models import ItemList
 
-        rows = (
-            session.query(ItemList.item_id)
-            .filter(ItemList.item_name == item.item_name)
-            .all()
-        )
-        ids.update(r[0] for r in rows if r and r[0] is not None)
+        for name in _name_family(item.item_name):
+            rows = (
+                session.query(ItemList.item_id)
+                .filter(ItemList.item_name == name)
+                .all()
+            )
+            ids.update(r[0] for r in rows if r and r[0] is not None)
     except Exception as e:
         # Fall back to the exact id: the old behaviour, never worse.
         print(f"[ClanBroadcast] item-family lookup failed for {item.item_name!r}: {e}")

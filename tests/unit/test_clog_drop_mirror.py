@@ -94,3 +94,41 @@ def test_clog_processor_mirrors_new_slots_only():
         hook.reset_mock()
         _run_processor("Twisted bow", dedup_query_returns_existing=True)
         assert hook.await_count == 0
+
+
+def test_every_mirror_source_has_a_seeded_row():
+    """A source with no npc_list row is refused as an unknown NPC, silently."""
+    from scripts import seed_activity_sources as seed
+
+    seeded = {name for name, _ in (seed.ACTIVITY_SOURCES + seed.TIMED_ACTIVITY_SOURCES
+                                   + seed.CLOG_MIRROR_SOURCES)}
+    assert set(mirror.CLOG_DROP_SOURCES.values()) <= seeded
+
+
+def test_an_item_has_one_source_and_the_plugin_owned_ones_stay_out():
+    ids = [i for items in mirror._SOURCE_ITEMS.values() for i in items]
+    assert len(ids) == len(set(ids))
+    # Submitted by the plugin itself: mirroring would record them twice.
+    for plugin_owned in (26945, 9044, 25639, 31408, 31428):
+        assert plugin_owned not in mirror.CLOG_DROP_SOURCES
+
+
+def test_bug_299_finds_are_mirrored():
+    for item_id, name, source in (
+        (25644, "Imcando hammer", "Camdozaal"),
+        (22840, "Golden tench", "Aerial Fishing"),
+        (7993, "Big shark", "Fishing"),
+        (31572, "Squid beak", "Squid cutting"),
+        (24735, "Ring of endurance (uncharged)", "Hallowed Sepulchre"),
+    ):
+        drop = mirror.build_mirror_drop(dict(CLOG, item=name, item_id=item_id), item_id, name, "")
+        assert drop["source"] == source and drop["item_name"] == name
+
+
+def test_mirrored_pairs_skip_the_high_value_wiki_check():
+    assert mirror.is_mirrored_pair(24735, "Hallowed Sepulchre")
+    assert mirror.is_mirrored_pair("24735", " hallowed sepulchre ")
+    # Only the exact pairing: neither the item nor the source vouches alone.
+    assert not mirror.is_mirrored_pair(24735, "Fishing")
+    assert not mirror.is_mirrored_pair(20997, "Hallowed Sepulchre")
+    assert not mirror.is_mirrored_pair(None, None)

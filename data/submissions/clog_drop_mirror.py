@@ -1,27 +1,89 @@
 """Record a new collection log slot as a drop for items that never arrive as one.
 
-Some rare items reach the collection log without any loot event the plugin
-could submit, so the drop leaderboards and loot totals never see them. The
-amulet of eternal glory is the case this exists for: a 1/25,000 roll when
-charging glories at the Fountain of Rune, announced only by a game message.
+Some items reach the collection log without any loot event the plugin could
+submit, so the drop leaderboards, loot totals and event item tasks never see
+them. The amulet of eternal glory is the case this began with: a 1/25,000 roll
+when charging glories at the Fountain of Rune, announced only by a game
+message. Bug #299 added the skilling finds below, which a clan had to track by
+hand through a whole bingo.
 
 When clog_processor records a NEW slot for one of these items, we submit a
 matching drop through drop_processor, priced server-side (the payload carries
 value 0, so get_true_item_value uses the GE price). The drop guid is derived
 from the clog guid, so a replayed clog cannot record a second drop.
 
-Only a new slot triggers this, so a player's second eternal glory (the game
-shows no new-slot message for it) is still not recorded.
+Only a new slot triggers this, so a player's second copy (the game shows no
+new-slot message for it) is still not recorded. That needs the plugin.
+
+What belongs here: a random find from one activity that fires no loot event.
+What does not:
+- anything a shop also sells (fox whistle, pearl rods, void, graceful): the
+  slot fills on purchase too, and a purchase is not a drop;
+- guaranteed or milestone rewards (capes, Barracuda Trial rewards, schematics);
+- anything the plugin already submits, even sometimes (Barronite guard from
+  golems, Pharaoh's sceptre from Pyramid Plunder, trawling trophy fish): the
+  player would get two drops. When the plugin learns to submit one of the
+  items below, remove it here in the release that makes that version common.
 """
 
 import uuid
 
-# item_id -> drop source. Each source needs an npc_list row
-# (scripts/seed_activity_sources.py) and an ACTIVITY_ITEM_SOURCES pair in
-# osrs_api/semantic.py so the >1M wiki verification accepts it.
-CLOG_DROP_SOURCES = {
-    19707: "Fountain of Rune",  # Amulet of eternal glory
+# drop source -> collection log item ids, as clog_processor resolves them.
+# Each source needs an npc_list row (scripts/seed_activity_sources.py).
+_SOURCE_ITEMS = {
+    "Fountain of Rune": (
+        19707,  # Amulet of eternal glory
+    ),
+    # Barronite deposits at the crusher (hammer, head, relics) and the
+    # Camdozaal fishing spots (handle). The hammer is found broken (25633) and
+    # the log slot is the repaired one.
+    "Camdozaal": (
+        25644,  # Imcando hammer
+        25635,  # Barronite head
+        25637,  # Barronite handle
+        25686,  # Ancient globe
+        25688,  # Ancient ledger
+        25690,  # Ancient astroscope
+        25692,  # Ancient treatise
+        25694,  # Ancient carcanet
+    ),
+    "Aerial Fishing": (
+        22840,  # Golden tench
+    ),
+    "Fishing": (
+        7989,  # Big bass
+        7991,  # Big swordfish
+        7993,  # Big shark
+    ),
+    # Cutting raw swordtip or jumbo squid.
+    "Squid cutting": (
+        31572,  # Squid beak
+    ),
+    # Coffin loot. RuneLite stopped firing the coffin loot event in 2025-05,
+    # so none of it arrives as a drop. The shop items are deliberately absent.
+    "Hallowed Sepulchre": (
+        24735,  # Ring of endurance (uncharged)
+        24740,  # Strange old lockpick (full)
+        24763,  # Mysterious page (one slot per floor, one id)
+    ),
 }
+
+# item_id -> drop source.
+CLOG_DROP_SOURCES = {
+    item_id: source for source, item_ids in _SOURCE_ITEMS.items() for item_id in item_ids
+}
+
+
+def is_mirrored_pair(item_id, source) -> bool:
+    """Is this (item, source) one this module records? drop_processor skips
+    the >1M wiki check for it: no monster drop table can confirm an activity,
+    so a tradeable find (ring of endurance) would always be rejected."""
+    try:
+        expected = CLOG_DROP_SOURCES.get(int(item_id))
+    except (TypeError, ValueError):
+        return False
+    return expected is not None and str(source or "").strip().lower() == expected.lower()
+
 
 # Clog-only payload keys that drop_processor would misread or that point at
 # the clog's own attachment.

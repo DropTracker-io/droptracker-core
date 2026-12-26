@@ -339,7 +339,7 @@ def test_equivalent_item_ids_folds_every_row_sharing_the_name(monkeypatch):
 
     class _Col:
         def __eq__(self, other):
-            seen["name"] = other
+            seen.setdefault("names", []).append(other)
             return ("eq", other)
 
     class _ItemList:
@@ -364,7 +364,11 @@ def test_equivalent_item_ids_folds_every_row_sharing_the_name(monkeypatch):
         item_name = "Runite ore"
 
     assert cb._equivalent_item_ids(_Session(), _Item()) == [451, 452]
-    assert seen["name"] == "Runite ore"
+    # The name itself, then its "(uncharged)" twin (bug #299: a broadcast
+    # says "Pharaoh's sceptre", the plugin's row is the uncharged item).
+    assert seen["names"] == ["Runite ore", "Runite ore (uncharged)"]
+    assert cb._name_family("Pharaoh's sceptre (uncharged)") == [
+        "Pharaoh's sceptre (uncharged)", "Pharaoh's sceptre"]
 
 
 def test_equivalent_item_ids_falls_back_to_the_exact_id_on_error():

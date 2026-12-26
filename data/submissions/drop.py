@@ -648,7 +648,9 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
                 message="Drop value exceeds the plausible maximum and was rejected",
             )
 
-        if drop_value > 1000000:
+        from .clog_drop_mirror import is_mirrored_pair
+
+        if drop_value > 1000000 and not is_mirrored_pair(item_id, npc_name):
             debug_print(f"High value drop detected, verifying item/NPC combination...")
             # Offload the wiki lookup to a worker thread so a slow/hanging
             # verification can't block this event loop (and the systemd-watchdog
@@ -699,6 +701,20 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
             debug_print("Failed to create drop")
             return SubmissionResponse(success=False, message=f"Failed to create drop")
         log_checkpoint("create_drop_object")
+        if not side_world and intake_source != "manual":
+            # An item with a collection log slot: the player's stored log
+            # counts it now instead of at their next read of the log.
+            from utils import clog_live
+
+            if clog_live.record_drop(session, player_id, item_id, quantity) is not None:
+                try:
+                    if use_external_session:
+                        session.flush()
+                    else:
+                        session.commit()
+                except Exception as e:
+                    session.rollback()
+                    print(f"[ClogLive] Couldn't save the count for drop {drop.drop_id}: {e}")
         bundle_id = drop_data.get("_bundle_id")
         if bundle_id:
             # The kill's whole-loot tally, for {loot_value} on a combined post

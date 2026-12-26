@@ -120,6 +120,20 @@ CLUE_COMPLETION_SOURCES = [
 ]
 
 
+# Sources only data/submissions/clog_drop_mirror.py writes: a new collection
+# log slot for a skilling find is recorded as a drop from here (bug #299).
+# "Hallowed Sepulchre" is the mirror's too and already has its row above.
+# Own id block; APPEND only.
+CLOG_MIRROR_SOURCES = [
+    (name, 900501 + i) for i, name in enumerate([
+        "Camdozaal",
+        "Aerial Fishing",
+        "Fishing",
+        "Squid cutting",
+    ])
+]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Seed npc_list rows for plugin activity sources.")
     parser.add_argument("--apply", action="store_true", help="Write the rows (default: dry run)")
@@ -128,7 +142,8 @@ def main() -> int:
     args = parser.parse_args()
 
     sources = (ACTIVITY_SOURCES + RUNELITE_EVENT_SOURCES + BOSS_VARIANT_SOURCES
-               + TIMED_ACTIVITY_SOURCES + CLUE_COMPLETION_SOURCES)
+               + TIMED_ACTIVITY_SOURCES + CLUE_COMPLETION_SOURCES
+               + CLOG_MIRROR_SOURCES)
     if args.only:
         wanted = {name.casefold() for name in args.only}
         sources = [(name, npc_id) for name, npc_id in sources if name.casefold() in wanted]

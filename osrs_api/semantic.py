@@ -45,6 +45,9 @@ class SemanticAPI:
     # else.
     ACTIVITY_ITEM_SOURCES = frozenset({
         ("pharaoh's sceptre", "pyramid plunder"),
+        # The name the plugin's item id (26945) resolves to. Without it every
+        # sceptre the plugin detected was rejected (bug #299).
+        ("pharaoh's sceptre (uncharged)", "pyramid plunder"),
         ("amulet of eternal glory", "fountain of rune"),
     })
 

@@ -125,6 +125,9 @@ def test_activity_item_pairs_are_exempt():
     # Sceptres and eternal glories have no monster drop table to confirm them.
     api = _api({"bucket": [{"page_name": "Grand Gold Chest"}]})
     assert _run(api.check_drop("Pharaoh's sceptre", "Pyramid Plunder")) is True
+    # The plugin submits item 26945, which is named with the suffix (bug #299).
+    assert _run(api.check_drop("Pharaoh's sceptre (uncharged)", "Pyramid Plunder")) is True
+    assert _run(api.check_drop("Pharaoh's sceptre (uncharged)", "Mummy")) is False
     assert _run(api.check_drop("Amulet of eternal glory", "Fountain of Rune")) is True
 
 
