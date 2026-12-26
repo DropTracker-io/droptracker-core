@@ -73,12 +73,11 @@ v1 evaluation semantics (task doc table):
   "any pet" (the default set, misc excluded).
   Progress unit = 1 per qualifying pet; ``target_value`` is the count to
   collect (default 1 → completes on the first qualifying pet). DUPLICATE pets
-  (:func:`_pet_is_new`) are the organizer's call per task via
-  ``config.duplicate_pets`` (:mod:`utils.duplicate_pets`): a pet task or a
-  ``loot_sweep`` pet entry refuses them unless it is ``true`` (they counted
-  acquisitions), an ``item_collection`` ``pet_items`` list accepts them
-  unless it is ``false`` (a "5 of these 4 items" tile needs the duplicate),
-  and a competition pet bonus rule refuses them unless the RULE says ``true``.
+  (:func:`_pet_is_new`) count everywhere a pet can score (pet tasks,
+  ``loot_sweep`` pet entries, ``item_collection`` ``pet_items`` lists and
+  competition pet bonus rules) unless the organizer switched them off with
+  ``duplicate_pets: false`` on the task config or the rule
+  (:mod:`utils.duplicate_pets`).
 - ``slayer_target`` — slayer task completion (``kind == "slayer"``), one unit
   per completed task. ``config.masters`` is an allow-list of slayer master
   ids; otherwise ``config.exclude_masters`` is a deny-list. A config that
@@ -698,10 +697,9 @@ def _task_per_drop_names(task: dict) -> frozenset:
 def _pet_is_new(data: dict) -> bool:
     """Whether a ``pet`` envelope is a pet the player did not already own.
 
-    The producer sends every pet submission now, duplicates included, because
-    an ``item_collection`` tile listing a pet in ``config.pet_items`` is only
-    satisfiable with them ("5 of these 4 items"). Task types that count
-    ACQUISITIONS rather than drops screen duplicates out with this.
+    The producer sends every pet submission, duplicates included, and they
+    count by default. Tasks that switched duplicates off screen them out with
+    this.
 
     An absent flag means an envelope queued before the producer sent
     duplicates at all — it was new by construction, so it reads as new."""
@@ -710,9 +708,8 @@ def _pet_is_new(data: dict) -> bool:
 
 def _pet_counts(task: dict, data: dict) -> bool:
     """Whether a ``pet`` envelope may credit this task at all: a new pet
-    always may; a duplicate only where the task counts them
-    (``config.duplicate_pets``, with a per-type default — see
-    :mod:`utils.duplicate_pets`)."""
+    always may; a duplicate unless the task switched them off
+    (``config.duplicate_pets: false`` — see :mod:`utils.duplicate_pets`)."""
     return _pet_is_new(data) or _dp.duplicates_count(task.get("type"),
                                                      task.get("config"))
 
@@ -1279,10 +1276,7 @@ def match_task(task: dict, envelope: dict) -> Optional[dict]:
         elif kind == "pet":
             npc_raw = None
             if not _pet_counts(task, data):
-                # A duplicate: off unless the sweep says duplicate_pets: true.
-                # Off is the status quo from before the switch existed, so a
-                # running sweep's scoring never changed underneath it.
-                return None
+                return None  # a duplicate, and this sweep switched those off
             raw_name = data.get("pet_name") or data.get("item_name")
             name = _norm(raw_name)
             entry = index.get(name)
@@ -1384,11 +1378,7 @@ def match_task(task: dict, envelope: dict) -> Optional[dict]:
         if kind != "pet":
             return None
         if not _pet_counts(task, data):
-            # A DUPLICATE pet, on a task that counts acquisitions (the default):
-            # "obtain 3 boss pets" isn't met by re-killing one boss for a pet
-            # the player already owns. config.duplicate_pets: true counts every
-            # pet drop instead.
-            return None
+            return None  # a duplicate, and this task switched those off
         pet_name = data.get("pet_name") or data.get("item_name")
         if not pet_name:
             return None
@@ -1414,9 +1404,11 @@ def match_task(task: dict, envelope: dict) -> Optional[dict]:
                 "matched_target": str(pet_name).strip()[:120] or None}
 
     if task_type == "ca_target":
-        # Combat achievements. The producer (data/submissions/ca.py) only
-        # queues NEW completions, so every envelope that gets here is a first
-        # completion and no dedupe of its own is needed.
+        # Combat achievements. The producer (data/submissions/ca.py) queues
+        # EVERY completion, repeats included: a player who already had the
+        # achievement can turn on task repeat in game and earn it again for
+        # the event. Farming one achievement on a list task is stopped at the
+        # record gate (_ca_list_repeat), not here.
         #
         # ``config.task_names`` is an explicit allow-list RESOLVED AT AUTHORING
         # from the task registry's ``monster``/``tier`` fields
@@ -1545,10 +1537,8 @@ def match_task(task: dict, envelope: dict) -> Optional[dict]:
             rule = (comp.get("pet_rules") or {}).get(_norm(raw_name))
             if not rule:
                 return None
-            # A DUPLICATE pet pays only where the rule says so
-            # (duplicate_pets: true). By default it isn't an achievement worth
-            # bonus points, and it mustn't burn the per-player cap either.
-            if not _pet_is_new(data) and rule.get(_dp.CONFIG_KEY) is not True:
+            # A duplicate pays too, unless the rule switched those off.
+            if not _pet_is_new(data) and not _dp.rule_counts(rule):
                 return None
             return {"mode": "count",
                     "quantity": max(int(rule.get("points") or 1), 1),
@@ -6209,6 +6199,47 @@ def _anypath_untagged_room(session, task: dict, team_id, candidate) -> bool:
     return False
 
 
+def _is_ca_list(task) -> bool:
+    """Whether a task (or a competition rule's embedded one) counts combat
+    achievements from a LIST ("5 CAs at Zulrah") rather than one named one."""
+    return (isinstance(task, dict) and task.get("type") == "ca_target"
+            and not task.get("target"))
+
+
+def _repeats_achievement(rows, candidate) -> bool:
+    """Whether ``rows`` already credit the candidate's player with the same
+    combat achievement."""
+    name = _norm(candidate.matched_target)
+    return bool(name) and any(
+        r.player_id == candidate.player_id and _norm(r.matched_target) == name
+        and (candidate.id is None or r.id != candidate.id)
+        for r in rows)
+
+
+def _ca_list_repeat(session, task: dict, team_id, candidate) -> bool:
+    """Whether a ``ca_target`` LIST row repeats an achievement this player
+    already has credit for on this task. Repeat completions reach the engine
+    (data/submissions/ca.py), so without this "5 CAs at Zulrah" could be met
+    by one player doing the easiest of them five times. A teammate doing the
+    same achievement still counts, as it always has, and a task naming ONE
+    achievement counts every completion ("do it 3 times").
+
+    A row awaiting review counts as credit: confirming both must not pay
+    twice."""
+    if not _is_ca_list(task) or candidate.player_id is None:
+        return False
+    from db.models import EventCompletion
+
+    rows = (session.query(EventCompletion)
+            .filter(EventCompletion.task_id == task["id"],
+                    EventCompletion.team_id == team_id,
+                    EventCompletion.player_id == candidate.player_id,
+                    EventCompletion.status.in_(
+                        ("auto", "confirmed", "manual", "pending")))
+            .all())
+    return _repeats_achievement(rows, candidate)
+
+
 def _row_advances_progress(session, task: dict, team_id, candidate) -> bool:
     """Would this (unsaved) ledger row move the (task, team) rollup at all?
 
@@ -6222,6 +6253,8 @@ def _row_advances_progress(session, task: dict, team_id, candidate) -> bool:
         return (_distinct_player_progress(session, task, team_id, threshold,
                                           include=candidate)
                 > _distinct_player_progress(session, task, team_id, threshold))
+    if _ca_list_repeat(session, task, team_id, candidate):
+        return False
     kind = _list_kind(task)
     if kind == "loot_sweep":
         metric = _ls_metric_row_entry(task, candidate)
@@ -6257,6 +6290,8 @@ def _row_advances_progress(session, task: dict, team_id, candidate) -> bool:
             # third item of a five-item set earns nothing yet and must still
             # be recorded, or the set could never complete.
             held = rule_rows(rows, candidate.player_id, rule.id)
+            if _is_ca_list(rule.task) and _repeats_achievement(held, candidate):
+                return False
             return (task_rule_progress(held + [candidate], rule)
                     > task_rule_progress(held, rule))
         cap = rule.max_awards if rule is not None else 1

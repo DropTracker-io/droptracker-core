@@ -1782,10 +1782,10 @@ def validated_competition_config(s, event_kind: str, raw) -> dict:
                         f"{claimed_pets[key]} — a pet can only pay once.")
                 claimed_pets[key] = i
             rule["pets"] = pets
-            # Duplicates of an owned pet pay too. Off by default; only a real
-            # boolean true is stored, like ``unlimited``.
-            if rr.get(duplicate_pets.CONFIG_KEY) is True:
-                rule[duplicate_pets.CONFIG_KEY] = True
+            # Duplicates of an owned pet pay too unless switched off; only a
+            # real boolean false is stored.
+            if not duplicate_pets.rule_counts(rr):
+                rule[duplicate_pets.CONFIG_KEY] = False
         elif rtype == "task":
             derived = _validated_bonus_task(
                 s, rr.get("task"), metric_kind=metric_kind,
@@ -2216,8 +2216,7 @@ def validate_task_payload(s, body: dict) -> dict:
         target = target[:120]
 
     # Stored only where a pet can credit the task, and only when it differs
-    # from the type's default (item lists count duplicates, pet tasks and
-    # sweeps don't), so every task saved before the switch keeps its meaning.
+    # from the default (duplicates count), so in practice only ``false``.
     # A task that loses its last pet drops the key rather than keeping it stale.
     if (isinstance(duplicate_pets_flag, bool)
             and duplicate_pets_flag != duplicate_pets.default_for(ttype)

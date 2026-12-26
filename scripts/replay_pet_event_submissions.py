@@ -7,9 +7,9 @@ point-awarded — but no envelope was ever pushed onto ``events:submissions``.
 Any event task it should have credited silently missed it.
 
 The producer no longer gates on ``is_new_pet``; it ships the flag instead and
-the matcher decides per task type (``item_collection`` accepts duplicates —
-a "get 5 of these 4 items" tile is unsatisfiable without them;
-``pet_collection`` and ``loot_sweep`` refuse them). This script rebuilds the
+the matcher counts duplicates unless the task switched them off
+(``utils.duplicate_pets``; on by default everywhere since 2026-12-26, which a
+replay now applies to pet tasks and sweeps too). This script rebuilds the
 lost envelopes from the ``notification_queue`` rows those submissions DID
 write, and pushes them back onto the queue for the consumer to evaluate
 normally.

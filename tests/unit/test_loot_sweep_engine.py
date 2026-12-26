@@ -119,20 +119,17 @@ class TestPetSource:
         env = {"kind": "pet", "data": {"pet_name": "Armadyl helmet"}}
         assert engine.match_task(PET_TASK, env) is None
 
-    def test_duplicate_pet_does_not_score(self):
-        # The producer now emits duplicates (item_collection tiles need them);
-        # a sweep keeps the old behaviour unless it opts in, so a running
-        # event's scoring doesn't change underneath it.
+    def test_duplicate_pet_scores_by_default(self):
         env = {"kind": "pet", "data": {"pet_name": "Pet kree'arra",
                                        "is_new_pet": False}}
-        assert engine.match_task(PET_TASK, env) is None
-
-    def test_duplicate_pet_scores_when_the_sweep_opts_in(self):
-        task = {**PET_TASK, "config": {**PET_CONFIG, "duplicate_pets": True}}
-        env = {"kind": "pet", "data": {"pet_name": "Pet kree'arra",
-                                       "is_new_pet": False}}
-        m = engine.match_task(task, env)
+        m = engine.match_task(PET_TASK, env)
         assert m and m["matched_target"] == "Pet kree'arra"
+
+    def test_duplicate_pet_does_not_score_when_switched_off(self):
+        task = {**PET_TASK, "config": {**PET_CONFIG, "duplicate_pets": False}}
+        env = {"kind": "pet", "data": {"pet_name": "Pet kree'arra",
+                                       "is_new_pet": False}}
+        assert engine.match_task(task, env) is None
 
 
 class TestLootSweepScore:

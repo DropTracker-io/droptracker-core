@@ -1710,11 +1710,8 @@ class TestItemListPets:
 # ── duplicate pets (is_new_pet) ───────────────────────────────────────────────
 
 class TestDuplicatePets:
-    """The producer emits EVERY pet submission, duplicates included. Task types
-    that count acquisitions screen them out; item_collection must not, because
-    an any_of tile needing more units than it lists distinct items ("get 5 of
-    these 4") is unsatisfiable without duplicates. Regression: a duplicate Dom
-    was dropped at the producer and never credited a 5-of-4 tile."""
+    """The producer emits EVERY pet submission, duplicates included, and they
+    count on every task type unless the organizer switched them off."""
 
     GLOWY = {"kind": "any_of",
              "items": ["Mokhaiotl cloth", "Eye of ayak (uncharged)",
@@ -1733,25 +1730,18 @@ class TestDuplicatePets:
             t, _env("pet", {"pet_name": "Dom", "is_new_pet": True}))
         assert m == {"mode": "count", "quantity": 1, "matched_target": "Dom"}
 
-    def test_pet_collection_refuses_duplicate(self):
-        t = _task(type="pet_collection", target=None, config={"categories": ["boss"]})
-        assert engine.match_task(
-            t, _env("pet", {"pet_name": "Vorki", "is_new_pet": False})) is None
-        assert engine.match_task(
-            t, _env("pet", {"pet_name": "Vorki", "is_new_pet": True})) is not None
+    def test_pet_collection_credits_duplicates_by_default(self):
+        for target, config in (("Vorki", None),
+                               (None, {"categories": ["boss"]}),
+                               (None, {"pets": ["Nexling", "Vorki"]}),
+                               (None, None)):
+            t = _task(type="pet_collection", target=target, config=config)
+            for new in (True, False):
+                assert engine.match_task(
+                    t, _env("pet", {"pet_name": "Vorki", "is_new_pet": new})) == {
+                        "mode": "count", "quantity": 1, "matched_target": "Vorki"}
 
-    def test_pet_collection_refuses_duplicate_of_specific_target(self):
-        t = _task(type="pet_collection", target="Baby mole", target_value=1)
-        assert engine.match_task(
-            t, _env("pet", {"pet_name": "Baby mole", "is_new_pet": False})) is None
-
-    def test_pet_collection_refuses_duplicate_from_allow_list(self):
-        t = _task(type="pet_collection", target=None,
-                  config={"pets": ["Nexling", "Vorki"]})
-        assert engine.match_task(
-            t, _env("pet", {"pet_name": "Nexling", "is_new_pet": False})) is None
-
-    # loot_sweep's duplicate refusal is covered in test_loot_sweep_engine.py,
+    # loot_sweep's duplicate handling is covered in test_loot_sweep_engine.py,
     # which already builds tasks through LootSweepConfig.matcher_index().
 
     def test_missing_flag_reads_as_new(self):
@@ -1761,12 +1751,12 @@ class TestDuplicatePets:
 
 
 class TestDuplicatePetsSwitch:
-    """config.duplicate_pets: the organizer's per-task call. Absent keeps each
-    type's old behaviour (utils.duplicate_pets)."""
+    """config.duplicate_pets: the organizer's per-task call. Absent means
+    duplicates count (utils.duplicate_pets)."""
 
     DUPE = {"pet_name": "Vorki", "is_new_pet": False}
 
-    def test_pet_collection_counts_duplicates_when_switched_on(self):
+    def test_stored_true_from_before_the_default_still_counts(self):
         for config, target in (({"duplicate_pets": True}, "Vorki"),
                                ({"categories": ["boss"], "duplicate_pets": True}, None),
                                ({"pets": ["Vorki"], "duplicate_pets": True}, None)):
@@ -1779,15 +1769,15 @@ class TestDuplicatePetsSwitch:
                   config={"pets": ["Nexling"], "duplicate_pets": True})
         assert engine.match_task(t, _env("pet", dict(self.DUPE))) is None
 
-    def test_explicit_false_on_pet_collection_is_the_default(self):
+    def test_pet_collection_refuses_duplicates_when_switched_off(self):
         t = _task(type="pet_collection", target="Vorki",
                   config={"duplicate_pets": False})
         assert engine.match_task(t, _env("pet", dict(self.DUPE))) is None
 
     def test_non_boolean_value_keeps_the_default(self):
         t = _task(type="pet_collection", target="Vorki",
-                  config={"duplicate_pets": "true"})
-        assert engine.match_task(t, _env("pet", dict(self.DUPE))) is None
+                  config={"duplicate_pets": "false"})
+        assert engine.match_task(t, _env("pet", dict(self.DUPE))) is not None
 
     def test_item_list_refuses_duplicates_when_switched_off(self):
         t = _task(config={**TestDuplicatePets.GLOWY, "duplicate_pets": False},

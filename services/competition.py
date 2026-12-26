@@ -6,12 +6,10 @@ event's start and end — the classic WiseOldMan "Skill/Boss of the Week",
 except the duration is whatever the admins choose and DropTracker can layer
 **bonus points** on top from plugin data WOM never sees:
 
-- ``pet``        — a NEW pet from the event boss (botw) or the skill's
-                   skilling pet (sotw): +N points, at most ``max_awards``
-                   per player (a new pet is inherently once, but the cap is
-                   still enforced in the fold for defense in depth). With
-                   ``duplicate_pets: true`` on the rule, a duplicate of a pet
-                   the player already owns pays too.
+- ``pet``        — a pet from the event boss (botw) or the skill's skilling
+                   pet (sotw): +N points, at most ``max_awards`` per player.
+                   A duplicate of a pet the player already owns pays too,
+                   unless the rule says ``duplicate_pets: false``.
 - ``time_under`` — a kill of the rule's NPC in ``threshold_ms`` or better:
                    +N points, at most ``max_awards`` per player. Multiple
                    tiers may coexist ("under 1:00 = 5, under 0:50 = 15
@@ -103,11 +101,12 @@ from __future__ import annotations
 import json
 from typing import Iterable, Optional
 
-# The one import this module makes. utils.task_progress is a stdlib-only leaf
-# holding the pure "how far along is this?" folds that services.event_engine
-# also uses — it lives under utils/ precisely so this module can reach it (the
+# The only project imports this module makes, both stdlib-only leaves shared
+# with services.event_engine: the duplicate-pet rule, and the pure "how far
+# along is this?" folds. They live under utils/ so this module can reach them (the
 # pytest conftest MagicMocks the whole ``services`` package, so a service that
 # imported a sibling service would silently score against a mock).
+from utils import duplicate_pets as _dp
 from utils.task_progress import PROGRESS_KINDS, progress_from_rows
 
 # The event kinds this module implements (db.models.COMPETITION_EVENT_KINDS
@@ -432,9 +431,8 @@ class CompetitionBonusRule:
         self.pets = tuple(n for n in (_norm(p) for p in (raw.get("pets") or ()))
                           if n)
         # pet: whether a duplicate of a pet the player already owns pays too.
-        # Off unless a real ``true`` is stored (utils.duplicate_pets).
-        self.duplicate_pets = (self.type == "pet"
-                               and raw.get("duplicate_pets") is True)
+        # On unless a real ``false`` is stored (utils.duplicate_pets).
+        self.duplicate_pets = self.type == "pet" and _dp.rule_counts(raw)
         # time_under: one NPC + a tick-precision threshold.
         self.npc = _norm(raw.get("npc")) or None
         self.threshold_ms = _clamp(raw.get("threshold_ms"), 0,
@@ -610,7 +608,7 @@ class CompetitionConfig:
             "npcs": list(self.npcs),
             "pet_rules": {
                 pet: {"id": r.id, "points": r.points,
-                      **({"duplicate_pets": True} if r.duplicate_pets else {})}
+                      "duplicate_pets": r.duplicate_pets}
                 for r in self.bonus_rules if r.type == "pet"
                 for pet in r.pets
             },

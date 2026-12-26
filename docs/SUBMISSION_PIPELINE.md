@@ -235,6 +235,7 @@ All non-drop processors follow the same basic structure but are simpler:
 - Extracts: `task` (string), `tier` (easy/medium/hard/elite/master/grandmaster), `points`
 - Checks for duplicate `(player_id, task)` in `combat_achievement`
 - If new: inserts, creates notification with tier information
+- New or repeat: queued for the event engine (a repeat with its own screenshot)
 
 ### `pet_processor()` (Pet Drop)
 - Extracts: `pet_name`, `item_id`, `source` (NPC name)

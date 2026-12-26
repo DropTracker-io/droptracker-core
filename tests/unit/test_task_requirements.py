@@ -96,17 +96,16 @@ class TestPetCollection:
         assert spec["summary"] == "Obtain 2× Baby mole"
 
     def test_duplicate_gate_is_stated(self):
-        """The matcher rejects duplicates (_pet_is_new) — invisible in config
-        and the #1 "why didn't this count?" question on pet tasks."""
+        """Which way duplicates go is invisible in the config and the #1 "why
+        did/didn't this count?" question on pet tasks."""
         spec = requirement_spec(_task(type="pet_collection", target_value=3))
-        assert any("duplicate" in n.lower() for n in spec["notes"])
-        assert not any(n.startswith("Duplicate pets count too") for n in spec["notes"])
-
-    def test_duplicates_on_says_they_count(self):
-        spec = requirement_spec(_task(type="pet_collection", target="Vorki",
-                                      config={"duplicate_pets": True}))
         assert any(n.startswith("Duplicate pets count too") for n in spec["notes"])
-        assert not any(n.startswith("Only pets you obtain") for n in spec["notes"])
+
+    def test_duplicates_off_says_they_dont(self):
+        spec = requirement_spec(_task(type="pet_collection", target="Vorki",
+                                      config={"duplicate_pets": False}))
+        assert any(n.startswith("Only pets you obtain") for n in spec["notes"])
+        assert not any(n.startswith("Duplicate pets count too") for n in spec["notes"])
 
     def test_bare_any_pet_notes_the_misc_exclusion(self):
         spec = requirement_spec(_task(type="pet_collection", target_value=3))

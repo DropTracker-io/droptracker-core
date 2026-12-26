@@ -102,7 +102,8 @@ test_competition_validation.py::TestBoundsMirror` keeps the copies honest).
 - Matcher (`event_engine.match_task` competition branch): `experience`
   envelopes → the existing xp baseline fold; `drop`/`wom_kc` → the existing
   per-NPC KC watermarks (plugin+WOM merge by MAX, never sum — no double
-  counting); `pet` (new pets only) → a bonus row; `pb` (EVERY kill time is
+  counting); `pet` (duplicates too, unless the rule says
+  `duplicate_pets: false`) → a bonus row; `pb` (EVERY kill time is
   queued) → one bonus row PER qualifying time tier (`match_task_all` — a
   0:48 kill under both "sub-1:00" and "sub-0:50" awards both).
 - **`task` rules** are the whole task-builder vocabulary for one new rule
@@ -437,6 +438,12 @@ the task builder's own editor with a boss picker and tier chips backed by
 `GET /events/meta/ca-monsters`), so it works in ordinary events as well as
 inside a competition bonus rule.
 
+Repeat completions count: `ca.py` queues every completion, so a player who
+already had the achievement can turn on task repeat in game and earn it for
+the event. A task naming ONE achievement counts each completion. A LIST task
+credits a player once per achievement (`_ca_list_repeat`), so "5 CAs at Zulrah"
+can't be met by repeating the easiest one.
+
 ## Deploy / ops runbook
 
 1. **Web deploys first** (`scripts/deploy.sh`): the api-types superset must
@@ -550,7 +557,7 @@ into balanced teams · "overall" as a sotw metric
 sotw (WOM supports it; DT races one skill) · recurring-window competitions (blocked at activation) ·
 `/event standings` slash command · overtake/milestone messages
 (`event_lead_change` emission from `_apply_competition` has rank/leader
-ready; `event_competition_milestone` reserved) · duplicate-pet bonus ·
+ready; `event_competition_milestone` reserved) ·
 create-on-WOM for groups without `wom_id` (explicit-participants mode) ·
 event templates for competition kinds (save/instantiate 422 with copy).
 

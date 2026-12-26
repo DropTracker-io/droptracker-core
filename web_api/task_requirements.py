@@ -316,7 +316,7 @@ def requirement_spec(task: dict) -> dict:
             out["notes"].append(
                 "Pets in this list are credited from the pet drop itself, not "
                 "from a collection-log entry.")
-            # Default on for item lists; the note matters most when it's off.
+            # On by default; the note matters most when it's off.
             out["notes"].append(
                 "A duplicate of a pet the account already owns counts too."
                 if duplicate_pets.duplicates_count(ttype, config) else

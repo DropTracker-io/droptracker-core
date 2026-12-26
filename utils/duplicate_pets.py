@@ -7,18 +7,16 @@
 # it over. Whether that roll should count is the organizer's call, per task,
 # through ``config.duplicate_pets``.
 #
-# Absent means each task type keeps the behaviour it had before the switch
-# existed, so no running event changes score on deploy:
-#   - item_collection: duplicates COUNT. A pet listed in ``pet_items`` has no
-#     other credit path, and a "5 of these 4 items" tile needs the duplicate.
-#   - pet_collection / loot_sweep: duplicates DON'T count. Those counted
-#     acquisitions: "obtain 3 boss pets" wasn't meant to be met by re-killing
-#     one boss for a pet the player already owns.
-# Only a value that differs from the task type's default is ever stored.
+# Absent means duplicates COUNT, on every task type that can have a pet as a
+# goal (owner decision 2026-12-26). Until then only item lists counted them by
+# default; pet tasks, sweeps and competition pet rules had to opt in, so a
+# player who already owned a pet was locked out of it. Only ``false`` (the
+# organizer switched duplicates off) is ever stored now; a stored ``true`` is
+# from before the change and means the same as absent.
 #
 # A competition (SOTW/BOTW) pet bonus rule carries the same key on the rule
-# itself (off unless ``true``); a bonus rule that embeds a full task reads the
-# embedded task's config like any other task.
+# itself, read with :func:`rule_counts`; a bonus rule that embeds a full task
+# reads the embedded task's config like any other task.
 #
 # Stdlib only, like utils.vestige_rings: the engine, the write validator and
 # the requirements view all read this, and the unit-test conftest stubs the
@@ -35,7 +33,7 @@ CONFIG_KEY = "duplicate_pets"
 PET_TASK_TYPES = ("item_collection", "pet_collection", "loot_sweep")
 
 # Task types where an absent key means duplicates count.
-_COUNT_BY_DEFAULT = frozenset({"item_collection"})
+_COUNT_BY_DEFAULT = frozenset(PET_TASK_TYPES)
 
 
 def default_for(ttype) -> bool:
@@ -63,6 +61,12 @@ def duplicates_count(ttype, config) -> bool:
     if isinstance(value, bool):
         return value
     return default_for(ttype)
+
+
+def rule_counts(rule) -> bool:
+    """Whether a competition pet bonus rule pays for a duplicate pet: yes,
+    unless the rule stores a real ``false``."""
+    return not (isinstance(rule, dict) and rule.get(CONFIG_KEY) is False)
 
 
 def has_pet_goal(ttype, config) -> bool:

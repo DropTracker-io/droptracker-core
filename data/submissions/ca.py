@@ -197,6 +197,15 @@ async def ca_processor(ca_data, external_session=None, world_type="main"):
             )
             return
         is_new_ca = True
+    # A repeat: the player already had this achievement stored and completed it
+    # again (task repeat is an in-game setting). It credits event tasks, so its
+    # own screenshot is kept as that proof; the stored completion, points and
+    # notifications stay with the first one. The stored row's own guid coming
+    # back is a replay, not a repeat.
+    is_repeat = (not is_new_ca and not side_world
+                 and not (unique_id and ca_entry.unique_id == unique_id))
+    proof_url = None
+    if is_new_ca or is_repeat:
         if attachment_url and not downloaded:
             try:
                 from .common import get_extension_from_content_type, download_player_image
@@ -217,7 +226,7 @@ async def ca_processor(ca_data, external_session=None, world_type="main"):
                     entry_name=task_name,
                 )
                 if external_url:
-                    ca_entry.image_url = external_url
+                    proof_url = external_url
             except Exception as e:
                 from .common import app_logger
 
@@ -228,7 +237,10 @@ async def ca_processor(ca_data, external_session=None, world_type="main"):
                     description="ca_processor",
                 )
         elif downloaded:
-            ca_entry.image_url = image_url
+            proof_url = image_url
+    if is_new_ca:
+        if proof_url or downloaded:
+            ca_entry.image_url = proof_url
         if video_url:
             ca_entry.video_url = video_url
     if not side_world:
@@ -236,11 +248,14 @@ async def ca_processor(ca_data, external_session=None, world_type="main"):
         # row lock is held until the commit releases it.
         _record_game_total(session, player_id, points_total, ca_data)
     session.commit()
-    debug_print("Committed a new CA entry")
+    debug_print("Committed the CA entry" if is_new_ca else "CA was already stored")
 
-    # Event engine hook (Task 17): gated, fire-and-forget LPUSH; new CA
-    # entries only. Never fails the submission.
-    if is_new_ca:
+    # Event engine hook (Task 17): gated, fire-and-forget LPUSH. Repeat
+    # completions INCLUDED: a player who had the achievement before the event
+    # would otherwise be locked out of a task asking for it. The engine keeps
+    # one achievement from being farmed on a list task (_ca_list_repeat).
+    # Never fails the submission.
+    if is_new_ca or is_repeat:
         try:
             from services.event_engine import queue_submission
             queue_submission(
@@ -248,8 +263,11 @@ async def ca_processor(ca_data, external_session=None, world_type="main"):
                 {
                     "task_name": task_name,
                     "tier": tier,
-                    "image_url": ca_entry.image_url,
-                    "source_id": getattr(ca_entry, "id", None),
+                    "image_url": ca_entry.image_url if is_new_ca else proof_url,
+                    # The stored row is the FIRST completion, so a repeat has
+                    # none of its own (same as a duplicate pet).
+                    "source_id": getattr(ca_entry, "id", None) if is_new_ca else None,
+                    "is_new_ca": is_new_ca,
                 },
                 world_type=world_type, player_name=player_name,
                 # used_api means "came from the plugin" to the events engine

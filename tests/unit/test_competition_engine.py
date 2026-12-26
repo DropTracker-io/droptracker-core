@@ -127,31 +127,30 @@ class TestMatchTask:
         assert engine.match_task(_task(BOTW_CONFIG),
                                  _env("experience", skill="Mining", xp=1)) is None
 
-    def test_pet_bonus_requires_new_and_listed(self):
+    def test_pet_bonus_pays_any_listed_pet(self):
         task = _task(BOTW_CONFIG)
         m = engine.match_task(task, _env("pet", pet_name="Pet snakeling",
                                          is_new_pet=True))
         assert m["mode"] == "count" and m["quantity"] == 100
         assert m["bonus"] == {"rule_id": 1, "type": "pet"}
         assert m["matched_target"] == "Pet snakeling"
+        # A duplicate pays the same.
         assert engine.match_task(task, _env("pet", pet_name="Pet snakeling",
-                                            is_new_pet=False)) is None
-        assert engine.match_task(task, _env("pet", pet_name="Ikkle hydra",
-                                            is_new_pet=True)) is None
+                                            is_new_pet=False)) == m
+        for new in (True, False):
+            assert engine.match_task(task, _env("pet", pet_name="Ikkle hydra",
+                                                is_new_pet=new)) is None
 
-    def test_pet_bonus_pays_a_duplicate_when_the_rule_says_so(self):
+    def test_pet_bonus_refuses_a_duplicate_when_switched_off(self):
         cfg = json.loads(json.dumps(BOTW_CONFIG))
         for rule in cfg["bonus_rules"]:
             if rule.get("type") == "pet":
-                rule["duplicate_pets"] = True
+                rule["duplicate_pets"] = False
         task = _task(cfg)
-        m = engine.match_task(task, _env("pet", pet_name="Pet snakeling",
-                                         is_new_pet=False))
-        assert m["mode"] == "count" and m["quantity"] == 100
-        assert m["bonus"] == {"rule_id": 1, "type": "pet"}
-        # Still only the rule's own pets.
-        assert engine.match_task(task, _env("pet", pet_name="Ikkle hydra",
+        assert engine.match_task(task, _env("pet", pet_name="Pet snakeling",
                                             is_new_pet=False)) is None
+        assert engine.match_task(task, _env("pet", pet_name="Pet snakeling",
+                                            is_new_pet=True)) is not None
 
     def test_unconfigured_competition_matches_nothing(self):
         bare = {"id": 1, "type": "competition", "config": {}, "competition": {}}
@@ -509,6 +508,64 @@ class TestCaTargetMatching:
             task, _env("ca", task_name="noxious foe", tier="Easy")) is not None
         assert engine.match_task(
             task, _env("ca", task_name="Abyssal Adept", tier="Hard")) is None
+
+    def test_a_repeat_completion_matches_like_a_first_one(self):
+        # Players who had the achievement before the event turn on task repeat.
+        for new in (True, False):
+            assert engine.match_task(self._ca_task(), _env(
+                "ca", task_name="Abyssal Adept", tier="Hard",
+                is_new_ca=new)) is not None
+
+
+def _ca_row(rid, player_id, name, note=None, status="auto"):
+    row = _ledger_row(rid, player_id, 1, note=note, source_type="ca", status=status)
+    row.matched_target = name
+    return row
+
+
+class TestCaListRepeats:
+    """Repeat completions reach the engine, so a LIST task credits a player
+    once per achievement; one named achievement counts every time."""
+
+    LIST = {"id": 11, "type": "ca_target", "target": None, "target_value": 2,
+            "config": {"task_names": ["Abyssal Adept", "Abyssal Veteran"]}}
+
+    def _advances(self, task, ledger, candidate):
+        return engine._row_advances_progress(_Session(ledger=ledger), task, 1, candidate)
+
+    def test_same_player_same_achievement_is_not_credited_twice(self):
+        for status in ("auto", "pending"):
+            held = [_ca_row(1, 5, "Abyssal Adept", status=status)]
+            assert not self._advances(self.LIST, held, _ca_row(None, 5, "abyssal adept"))
+
+    def test_a_different_achievement_counts(self):
+        assert self._advances(self.LIST, [_ca_row(1, 5, "Abyssal Adept")],
+                              _ca_row(None, 5, "Abyssal Veteran"))
+
+    def test_a_teammate_doing_the_same_one_counts(self):
+        assert self._advances(self.LIST, [_ca_row(1, 5, "Abyssal Adept")],
+                              _ca_row(None, 6, "Abyssal Adept"))
+
+    def test_a_row_is_not_its_own_repeat(self):
+        row = _ca_row(1, 5, "Abyssal Adept", status="pending")
+        assert self._advances(self.LIST, [row], row)
+
+    def test_one_named_achievement_counts_every_completion(self):
+        task = {**self.LIST, "target": "Abyssal Adept", "config": None}
+        assert self._advances(task, [_ca_row(1, 5, "Abyssal Adept")],
+                              _ca_row(None, 5, "Abyssal Adept"))
+
+    def test_competition_task_rule_applies_the_same_limit(self):
+        rule = {"id": 9, "type": "task", "points": 10, "max_awards": 5,
+                "progress_kind": "count", "need": 1, "kinds": ["ca"],
+                "task": {"type": "ca_target", "target": None, "target_value": 1,
+                         "config": {"task_names": ["Abyssal Adept", "Abyssal Veteran"]}}}
+        task = _task({**BOTW_CONFIG, "bonus_rules": [rule]})
+        held = [_ca_row(1, 5, "Abyssal Adept", note="bonus:task:9")]
+        assert not self._advances(task, held,
+                                  _ca_row(None, 5, "Abyssal Adept", note="bonus:task:9"))
+        assert self._advances(task, held,
+                              _ca_row(None, 5, "Abyssal Veteran", note="bonus:task:9"))
 
 
 POOL_BONUS = {

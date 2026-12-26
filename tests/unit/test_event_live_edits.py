@@ -694,7 +694,7 @@ class TestUpdateTaskVestigeRings:
 # ── 5. "Duplicate pets count" switch (config.duplicate_pets) ─────────────────
 _DUPES_ON_TASK = {"id": 9, "type": "pet_collection", "target": "Vorki",
                   "target_value": 1, "config": {"duplicate_pets": True}}
-_DUPES_OFF_TASK = {**_DUPES_ON_TASK, "config": {}}
+_DUPES_OFF_TASK = {**_DUPES_ON_TASK, "config": {"duplicate_pets": False}}
 
 
 def _pet_row(rid, *, source_id=None, **kw):
@@ -782,7 +782,7 @@ class TestRecomputeWithDuplicatePetRescreen:
         out = engine.recompute_task_rollups(
             s, _ev_row(),
             _task_row(type="pet_collection", target="Vorki", target_value=1,
-                      config=None),
+                      config='{"duplicate_pets": false}'),
             old_points=10, rescreen_duplicate_pets=True)
         assert dupe.status == "revoked"
         assert progress.completed is False and team.score == 0
@@ -799,17 +799,17 @@ class TestUpdateTaskDuplicatePets:
         task = self._task()
         s = _S([_event(status="active")], [task], [SimpleNamespace(id=1)])
         _wire_admin(monkeypatch, s)
-        summary = {"teams": {}, "bonuses": {}, "duplicate_pets": {"restored": [5]}}
+        summary = {"teams": {}, "bonuses": {}, "duplicate_pets": {"revoked": [5]}}
         calls = _fake_engine(monkeypatch, summary)
         r = await client.patch("/api/v1/events/1/tasks/9",
-                               json={"config": {"duplicate_pets": True},
+                               json={"config": {"duplicate_pets": False},
                                      "retro": "recompute"})
         assert r.status_code == 200
         assert calls == [{"old_points": 10, "task_id": 9,
                           "rescreen_duplicate_pets": True}]
-        assert json.loads(task.config) == {"duplicate_pets": True}
+        assert json.loads(task.config) == {"duplicate_pets": False}
         after = json.loads(s.added[-1].after)
-        assert after["duplicate_pets"] == {"restored": [5]}
+        assert after["duplicate_pets"] == {"revoked": [5]}
 
     async def test_other_edits_leave_duplicate_credits_alone(self, client, monkeypatch):
         task = self._task(config='{"duplicate_pets": true}')

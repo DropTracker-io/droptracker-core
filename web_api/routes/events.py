@@ -3809,6 +3809,7 @@ def _serialize_bonus_rule(rule) -> dict:
     the event detail payload is fetched by every viewer of the public page.
     """
     from services.competition import rule_label, rule_scope_line
+    from utils.duplicate_pets import duplicates_count
 
     # ``max_awards`` is the admin's own number even when ``unlimited`` is on
     # (the effective cap is a sentinel): the wizard echoes it back, so turning
@@ -3828,8 +3829,8 @@ def _serialize_bonus_rule(rule) -> dict:
         entry["scope_line"] = scope_line
     if rule.type == "pet":
         entry["pets"] = list(rule.pets)
-        if rule.duplicate_pets:
-            entry["duplicate_pets"] = True
+        # Always sent: which way it goes decides "a pet" vs "a new pet".
+        entry["duplicate_pets"] = rule.duplicate_pets
     elif rule.type == "time_under":
         entry["npc"] = rule.npc
         entry["threshold_ms"] = rule.threshold_ms
@@ -3859,8 +3860,7 @@ def _serialize_bonus_rule(rule) -> dict:
             entry["tiers"] = list(task_config.get("tiers") or ())
         if task.get("type") == "pet_collection":
             entry["pets"] = list(task_config.get("pets") or ())
-            if task_config.get("duplicate_pets") is True:
-                entry["duplicate_pets"] = True
+            entry["duplicate_pets"] = duplicates_count("pet_collection", task_config)
         # The round-trippable criteria, in the shape the wizard PATCHes back.
         # Without this the manager's block -> input -> PATCH cycle would
         # silently ERASE every task rule the moment an admin re-saved a draft:
