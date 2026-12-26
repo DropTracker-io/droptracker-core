@@ -297,6 +297,14 @@ async def clog_processor(clog_data, external_session=None, world_type="main"):
 
     if is_new_clog and reading is not None and slots_unlocked:
         clog_slots.save_anchor(world_type, player_id, slots_unlocked, item_name)
+    if is_new_clog and not side_world and envelope_from_plugin(clog_data):
+        # Fill the slot in the player's stored log now, so it does not wait
+        # for them to open the log again. Before the drop mirror below: that
+        # drop is this same item and must not count a second one.
+        from utils import clog_live
+
+        if clog_live.record_unlock(session, player_id, item_id, item_name) is not None:
+            session.commit()
     if is_new_clog:
         # A pet's slot: the pet processor reads this to tell a new pet that
         # went to Probita from a duplicate (bug #244, utils/pet_notifications).

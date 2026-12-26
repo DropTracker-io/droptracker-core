@@ -76,6 +76,10 @@ _MAX_BODY_BYTES = 2 * 1024 * 1024
 # correct structure report a handful.
 MAX_UNDEFINED_ITEMS = 200
 
+# At most this many new slots in one snapshot are treated as items the player
+# just received (each may have a drop submission still in the queue).
+_PAIRED_UNLOCKS_MAX = 5
+
 
 @state_sync_bp.post("/state/sync")
 async def state_sync():
@@ -345,13 +349,23 @@ def _apply_snapshot(player_name, acc_hash, snapshot):
 
         # ── Persist ──────────────────────────────────────────────────────────
         _upsert_state(db_session, player_id, snapshot, skills, kill_counts)
-        _upsert_items(db_session, player_id, previous_items, items)
+        from utils import clog_live
+
+        _upsert_items(db_session, player_id, previous_items, items,
+                      may_lower=clog_live.fresh_read(snapshot))
         _upsert_quests(db_session, player_id, previous_quests, quests)
         _upsert_diaries(db_session, player_id, previous_diaries, diary_tiers)
         _upsert_combat_achievements(db_session, player_id, varps, completed_tasks)
         _upsert_music(db_session, player_id, music_varps)
 
         db_session.commit()
+
+        # A new slot reported here usually has a drop on its way through the
+        # submission queue; tell it the slot is already counted (clog_live).
+        # A first full read reports hundreds and is not that.
+        if len(fresh_items) <= _PAIRED_UNLOCKS_MAX:
+            for item_id in fresh_items:
+                clog_live.note_unlock(player_id, item_id)
 
         diff = {
             "new_items": len(fresh_items),
@@ -479,15 +493,22 @@ def _update_player_experience(db_session, player_id, skills, account_type=None, 
                            account_type=account_type, activities=boss_scores)
 
 
-def _upsert_items(db_session, player_id, previous, incoming):
+def _upsert_items(db_session, player_id, previous, incoming, may_lower=False):
     """Additive: writes new and changed slots, never removes.
 
     A partial read is a subset, so treating absence as removal would delete a
     player's collection log the first time they synced without opening it.
+
+    A count only goes down when the snapshot is a fresh read of the open log
+    (``may_lower``). Drops raise counts between reads (``utils/clog_live``),
+    and the client resends its last read for the rest of the session, so an
+    older copy of a count must not undo a newer one.
     """
     for item_id, quantity in incoming.items():
         before = previous.get(item_id)
         if before == quantity:
+            continue
+        if before is not None and quantity < before and not may_lower:
             continue
         if before is None:
             db_session.add(
