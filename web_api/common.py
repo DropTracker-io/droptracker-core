@@ -539,11 +539,16 @@ def canonical_slug_for(s, kind: str, entity_id: int, name: Optional[str]) -> Opt
       always belongs to the name; return it (empty name → None).
     * group / player — only when no *other* visible entity shares the slug. A
       colliding name has no unique pretty URL and keeps its id URL as canonical.
+    * a digits-only slug — never: the site reads a numeric URL segment as an id.
 
     Cached per (kind, id) for a few minutes so the peer-count scan is rare.
     """
     slug = slugify(name)
     if not slug:
+        return None
+    if slug.isdigit():
+        # A digits-only slug reads back as an id on the site (somebody else's,
+        # or nobody's), so a name like "222019" keeps its id URL (bug #298).
         return None
     if kind in ("npc", "item"):
         return slug
