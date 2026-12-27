@@ -824,3 +824,79 @@ class TestFreeze:
                 raise RuntimeError("redis down")
 
         assert engine._effort_frozen(Broken(), 1, 9, [4], {}) is False
+
+
+class TestEffortWithoutAKillCount:
+    """Kills at a source the game announces no kill count for.
+
+    Since plugin 6.1.32 a rune dragon, demonic gorilla or tormented demon drop
+    carries no ``kill_count``, and effort folded nothing for it: a player's 335
+    rune dragon kills read as zero hours (suggestion #303). The kill is counted
+    from its loot instead, once per payload.
+    """
+
+    NPCS = {"rune dragon": {"npc_id": 8027, "metric": None, "tasks": [6498]},
+            "zulrah": {"npc_id": 2042, "metric": "zulrah", "tasks": [1]}}
+
+    @pytest.fixture
+    def apply_effort(self, monkeypatch):
+        recorded = []
+
+        def _record(session, event_id, team_id, player_id, npc_norm, entry,
+                    delta, *, source, at, completions=0, rolls=0):
+            recorded.append({"npc": npc_norm, "delta": delta, "source": source})
+
+        monkeypatch.setattr(engine, "record_effort", _record)
+        redis = _KvRedis()
+
+        def run(envelope, done=None):
+            recorded.clear()
+            state = _State(effort_npcs_by_event={1: self.NPCS})
+            cache = {9: set(done)} if done is not None else {}
+            engine._apply_effort(None, redis, state, {"id": 1}, 9, 725,
+                                 envelope, _NOW, cache)
+            return sum(r["delta"] for r in recorded)
+
+        return run
+
+    def _drop(self, kill_id, *, kc=None, ts=1000, npc="Rune dragon", item="Dragon bones"):
+        return {"kind": "drop", "ts": ts,
+                "data": {"npc_name": npc, "kill_count": kc, "kill_id": kill_id,
+                         "item_name": item}}
+
+    def test_one_kill_counts_once_however_many_stacks(self, apply_effort):
+        assert apply_effort(self._drop("k1")) == 1
+        assert apply_effort(self._drop("k1", item="Runite bar")) == 0
+        assert apply_effort(self._drop("k1", item="Dragon limbs")) == 0
+
+    def test_kills_seconds_apart_both_count(self, apply_effort):
+        # The old cooldown fallback would swallow the second of two fast kills.
+        assert apply_effort(self._drop("k1", ts=1000)) == 1
+        assert apply_effort(self._drop("k2", ts=1001)) == 1
+
+    def test_zero_is_the_plugins_unavailable_marker(self, apply_effort):
+        assert apply_effort(self._drop("k1", kc=0)) == 1
+
+    def test_a_drop_without_an_id_falls_back_to_the_cooldown(self, apply_effort):
+        assert apply_effort(self._drop(None, ts=1000)) == 1
+        assert apply_effort(self._drop(None, ts=1003)) == 0
+        later = 1000 + engine.KC_FALLBACK_COOLDOWN_SECONDS + 1
+        assert apply_effort(self._drop(None, ts=later)) == 1
+
+    def test_a_finished_tile_still_freezes_the_npc(self, apply_effort):
+        assert apply_effort(self._drop("k1"), done={6498}) == 0
+
+    def test_a_real_kill_count_still_takes_the_fold(self, apply_effort):
+        # First report banks the baseline one below, so this kill counts once;
+        # the next absolute count adds exactly the difference.
+        assert apply_effort(self._drop("k1", kc=500, npc="Zulrah")) == 1
+        assert apply_effort(self._drop("k1", kc=500, npc="Zulrah")) == 0
+        assert apply_effort(self._drop("k2", kc=503, npc="Zulrah")) == 3
+
+    def test_a_later_absolute_count_does_not_recount_these_kills(self, apply_effort):
+        # Two kills counted from loot, then the same client starts sending a
+        # count: its first report is one kill, already banked, so nothing new.
+        assert apply_effort(self._drop("k1", npc="Zulrah")) == 1
+        assert apply_effort(self._drop("k2", npc="Zulrah")) == 1
+        assert apply_effort(self._drop("k3", kc=900, npc="Zulrah")) == 0
+        assert apply_effort(self._drop("k4", kc=902, npc="Zulrah")) == 1

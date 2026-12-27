@@ -759,12 +759,19 @@ def stamp_drop_bundle(processed_items):
     for d in processed_items:
         if isinstance(d, dict):
             d.pop("_bundle_id", None)
-    if len(drops) > 1:
+            d.pop("_kill_id", None)
+    if drops:
         import uuid
 
-        bundle_id = uuid.uuid4().hex
+        # One payload is one kill's loot, so its id names the kill. Every drop
+        # gets ``_kill_id`` (a one-item kill too): event effort counts a kill
+        # by it when the game announces no kill count for the source
+        # (suggestion #303). ``_bundle_id`` stays for two or more only.
+        kill_id = uuid.uuid4().hex
         for d in drops:
-            d["_bundle_id"] = bundle_id
+            d["_kill_id"] = kill_id
+            if len(drops) > 1:
+                d["_bundle_id"] = kill_id
     return processed_items
 
 

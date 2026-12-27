@@ -305,6 +305,20 @@ class TestStampDropBundle:
         stamp_drop_bundle(items)
         assert "_bundle_id" not in items[0]
 
+    def test_every_drop_of_a_payload_names_its_kill(self):
+        # Event effort counts a kill by this id when the source has no kill
+        # count (suggestion #303), so a one-item kill needs one too.
+        from api.routes.webhook import stamp_drop_bundle
+
+        lone = [{"type": "drop", "_kill_id": "client"}]
+        stamp_drop_bundle(lone)
+        assert lone[0]["_kill_id"] not in (None, "client")
+
+        items = [{"type": "drop"}, {"type": "npc"}, {"type": "clog"}]
+        stamp_drop_bundle(items)
+        assert items[0]["_kill_id"] == items[1]["_kill_id"] == items[0]["_bundle_id"]
+        assert "_kill_id" not in items[2]
+
 
 # --- the sender's helpers ---------------------------------------------------------------------
 

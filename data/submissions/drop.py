@@ -804,6 +804,9 @@ async def drop_processor(drop_data, external_session=None, world_type="main"):
                     "quantity": int(quantity),
                     "total_value": int(drop_value),
                     "kill_count": kill_count,
+                    # The payload (= one kill's loot) this drop arrived in.
+                    # Effort counts the kill by it when there is no kill count.
+                    "kill_id": drop_data.get("_kill_id"),
                     "image_url": drop.image_url,
                     "source_id": getattr(drop, "drop_id", None),
                     "plugin_version": plugin_version,

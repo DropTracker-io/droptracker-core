@@ -3682,6 +3682,15 @@ def _apply_effort(session, redis_conn, state: "MatcherState", event: dict,
     if _effort_frozen(redis_conn, event["id"], team_id, entry.get("tasks"), done_cache):
         return
     marker = _effort_completion_marker(npc_norm)
+    if kind == "drop" and marker is None and not _usable_kill_count(kc_abs):
+        # The game announces a kill count for bosses only. For everything else
+        # (rune dragons, demonic gorillas, tormented demons) the plugin sends
+        # none since 6.1.32, so there is no absolute counter to fold and the
+        # kill has to be counted from the loot itself (suggestion #303).
+        _apply_effort_uncounted_kill(
+            session, redis_conn, event, team_id, player_id, npc_norm, entry,
+            envelope, submitted_at, staged=staged)
+        return
     try:
         if marker is not None and source == KC_SOURCE_WOM:
             # At a marker NPC, WOM's metric counts COMPLETIONS while the
@@ -3732,6 +3741,80 @@ def _apply_effort(session, redis_conn, state: "MatcherState", event: dict,
 
         logging.getLogger(__name__).exception(
             "effort record failed (event %s, player %s, npc %r)",
+            event["id"], player_id, npc_norm)
+
+
+def _usable_kill_count(value) -> bool:
+    """True for a real absolute kill count (0 is the plugin's "unavailable")."""
+    try:
+        return int(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+# How long a counted kill's id is remembered. A kill's stacks are processed
+# within seconds of each other; this only has to outlast a slow queue.
+_EFFORT_KILL_ID_TTL = 6 * 3600
+
+
+def _effort_kill_is_new(redis_conn, event_id: int, scope: str, player_id: int,
+                        envelope: dict,
+                        staged: Optional[StagedWrites] = None) -> bool:
+    """True the first time one kill's loot is seen for an effort scope.
+
+    Intake stamps every drop of one payload (one kill's loot) with the same
+    ``kill_id``, so the kill counts once however many stacks it left, and two
+    kills a second apart both count. A drop with no id (a transport that does
+    not stamp one, or an envelope queued before this shipped) falls back to the
+    per-scope cooldown in :func:`_kc_dedupe`.
+    """
+    kill_id = (envelope.get("data") or {}).get("kill_id")
+    if not kill_id:
+        return _kc_dedupe(redis_conn, event_id, scope, player_id, envelope,
+                          staged=staged)
+    key = f"events:{event_id}:effkill:{scope}:{player_id}:{kill_id}"
+    try:
+        if redis_conn.get(key) is not None:
+            return False
+        if staged is not None:
+            staged.stage("set", key, 1, ex=_EFFORT_KILL_ID_TTL)
+        else:
+            redis_conn.set(key, 1, ex=_EFFORT_KILL_ID_TTL)
+        return True
+    except Exception:
+        return True
+
+
+def _apply_effort_uncounted_kill(session, redis_conn, event: dict, team_id,
+                                 player_id: int, npc_norm: str, entry: dict,
+                                 envelope: dict, submitted_at: datetime,
+                                 staged: Optional[StagedWrites] = None) -> None:
+    """One kill of effort for a drop that carries no kill count. Never raises.
+
+    Same shape as the personal-best path: a fallback counter rides along, so if
+    an absolute count for this scope turns up later (a client that does send
+    one, or Wise Old Man for a priced boss) the fold subtracts what was already
+    counted here instead of counting those kills twice.
+    """
+    scope = _effort_scope(npc_norm)
+    try:
+        if not _effort_kill_is_new(redis_conn, event["id"], scope, player_id,
+                                   envelope, staged=staged):
+            return
+        fb_key = _kc_fallback_key(event["id"], scope, player_id)
+        if staged is not None:
+            staged.stage("incr", fb_key)
+            staged.stage("expire", fb_key, _STATE_KEY_TTL)
+        else:
+            redis_conn.incr(fb_key)
+            redis_conn.expire(fb_key, _STATE_KEY_TTL)
+        record_effort(session, event["id"], team_id, player_id, npc_norm,
+                      entry, 1, source="plugin", at=submitted_at)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "effort record failed (no kill count; event %s, player %s, npc %r)",
             event["id"], player_id, npc_norm)
 
 
