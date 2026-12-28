@@ -158,6 +158,9 @@ bot = interactions.Client(intents=Intents.DIRECT_MESSAGES | Intents.GUILD_INTEGR
                           | Intents.GUILD_MESSAGES | Intents.MESSAGE_CONTENT
                           | Intents.GUILD_VOICE_STATES,
                           send_command_traceback=False,
+                          # Off: a full command sync per loaded extension.
+                          # on_startup syncs once instead (sync_commands_once).
+                          sync_ext=False,
                           owner_ids=[528746710042804247, 232236164776460288])
 bot.send_not_ready_messages = True
 bot.send_command_tracebacks = False
@@ -355,6 +358,11 @@ async def on_startup(event: Startup):
     # guild. HOF_ROLE is set in main() before the client is built.
     bot.load_extension("services.hall_of_fame")
     print("Loaded services.")
+    # After every load above, so it covers all their commands. In the
+    # background: a rate-limited sync can wait minutes.
+    global _command_sync_task
+    from services.command_sync import sync_commands_once
+    _command_sync_task = asyncio.create_task(sync_commands_once(bot), name="command_sync")
     print("Set bot to ready")
     await asyncio.sleep(1)
     await create_tasks()
