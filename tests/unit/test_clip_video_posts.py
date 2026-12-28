@@ -41,7 +41,7 @@ class Http:
         return self.message
 
     async def edit_message(self, payload, channel, message_id, files=None):
-        self.calls.append(("edit", payload, [os.path.basename(f) for f in files], open(files[0], "rb").read()))
+        self.calls.append(("edit", payload, [os.path.basename(f) for f in files], open(files[-1], "rb").read()))
         if self.edit:
             raise Refused(self.edit)
         return {"id": message_id}
@@ -62,6 +62,38 @@ async def test_the_screenshot_stays(post):
     await posts.add_video(http, post)
     assert http.calls == [("edit", {"attachments": [{"id": "77"}, {"id": 0, "filename": "clip.mp4"}]},
                            ["clip.mp4"], MP4)]
+
+
+EMBED = {"type": "rich", "title": "Eldritch orb", "color": 5, "content_scan_version": 4,
+         "image": {"url": "https://cdn.discordapp.com/attachments/1/22/Eldritch_orb_a1.png?ex=6&hm=b",
+                   "proxy_url": "https://media.discordapp.net/x", "width": 9, "height": 9},
+         "thumbnail": {"url": "https://static.runelite.net/24517.png", "width": 1},
+         "footer": {"text": "f", "proxy_icon_url": "p"}, "fields": []}
+
+
+async def test_a_screenshot_inside_the_embed_is_sent_along(post, monkeypatch):
+    asked = []
+    monkeypatch.setattr(posts, "_fetch", lambda url: asked.append(url) or b"png")
+    http = Http({"id": "20", "embeds": [EMBED], "attachments": []})
+    await posts.add_video(http, post)
+    (kind, payload, names, video), = http.calls
+    assert asked == [EMBED["image"]["url"]] and kind == "edit" and video == MP4
+    assert names == ["0_Eldritch_orb_a1.png", "clip.mp4"]
+    assert payload == {
+        "attachments": [{"id": 0, "filename": "0_Eldritch_orb_a1.png"}, {"id": 1, "filename": "clip.mp4"}],
+        "embeds": [{"title": "Eldritch orb", "color": 5, "footer": {"text": "f"},
+                    "image": {"url": "attachment://0_Eldritch_orb_a1.png"},
+                    "thumbnail": {"url": "https://static.runelite.net/24517.png"}}]}
+
+
+async def test_an_unreadable_screenshot_means_a_reply(post, monkeypatch):
+    def gone(url):
+        raise OSError("404")
+
+    monkeypatch.setattr(posts, "_fetch", gone)
+    http = Http({"id": "20", "embeds": [EMBED]})
+    await posts.add_video(http, post)
+    assert [c[0] for c in http.calls] == ["reply"]
 
 
 @pytest.mark.parametrize("message, edit, kinds", [
