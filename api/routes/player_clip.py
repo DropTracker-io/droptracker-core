@@ -27,7 +27,15 @@ def _store(acc_hash: str, data: bytes, custom: bool):
         if player is None:
             raise player_clips.ClipError(
                 404, "unknown_player", "The DropTracker does not know this account yet.")
-        return player_clips.store_clip(db_session, player, data, custom=custom)
+        clip_id = player_clips.store_clip(db_session, player, data, custom=custom)
+        try:
+            from db import clip_videos
+
+            clip_videos.after_upload(db_session, player, clip_id)
+        except Exception as exc:  # The clip is safe; only its video is not made.
+            db_session.rollback()
+            print(f"/player/clip: no video asked for {clip_id}: {type(exc).__name__}: {exc}")
+        return clip_id
     finally:
         db_session.close()
 

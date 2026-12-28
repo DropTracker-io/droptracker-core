@@ -164,7 +164,7 @@ def test_open_convert_play_and_forget(root, s, monkeypatch):
     assert pc.request_conversion(s, clip)["state"] == "waiting"
     assert [p.name for p in (root / "queue").iterdir()] == [clip.id]
 
-    def away(*a):
+    def away(*a, **k):
         raise conv.Unreachable("the converter could not be reached")
 
     monkeypatch.setattr(conv, "convert", away)
@@ -173,9 +173,9 @@ def test_open_convert_play_and_forget(root, s, monkeypatch):
     assert pc.clip_state(1, clip.id)["state"] == "failed"
     assert pc.request_conversion(s, clip)["state"] == "waiting", "not the clip's fault: try again"
 
-    monkeypatch.setattr(conv, "convert", lambda clip_id, source: (1200, b"\x1f\x8bbundle"))
+    monkeypatch.setattr(conv, "convert", lambda clip_id, source, group: (1200, b"\x1f\x8bbundle"))
     conv.main()
-    assert pc.request_conversion(s, clip) == {"state": "ready", "start": 1200, "error": None}
+    assert pc.request_conversion(s, clip) == {"state": "ready", "start": 1200, "error": None, "moments": []}
 
     bundle = root / "1" / f"{clip.id}.bundle.gz"
     conv.prune(bundle.stat().st_mtime + 6 * 86400)
@@ -185,12 +185,36 @@ def test_open_convert_play_and_forget(root, s, monkeypatch):
     assert (root / "1" / f"{clip.id}.json.gz").exists()
 
 
+def test_the_version_with_names_is_made_only_when_asked_for(root, s, monkeypatch):
+    conv = load_converter(root)
+    clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw([DROP]), custom=True))
+    commands = []
+
+    def dev(command, **kwargs):
+        commands.append(command)
+        out = b"\x1f\x8bbundle" if command.startswith("cat replay") else b"clip x from 700 ms\n"
+        return SimpleNamespace(returncode=0, stdout=out)
+
+    monkeypatch.setattr(conv, "dev", dev)
+    pc.queue_conversion(1, clip.id, group=True)
+    pc.queue_conversion(1, clip.id)
+    conv.main()
+    baked = sorted(c for c in commands if "bake.sh" in c)
+    assert [c.startswith("GROUP_CLIP=1 ") for c in baked] == [".group" in c for c in baked] == [True, False]
+    said = pc.clip_state(1, clip.id, group=True)
+    assert (said["state"], said["start"], said["moments"]) == ("ready", 700, [DROP])
+    assert pc.clip_state(1, clip.id)["state"] == "ready"
+    group = root / "1" / f"{clip.id}.group.bundle.gz"
+    conv.prune(group.stat().st_mtime + 2 * 86400)
+    assert not group.exists() and pc.clip_state(1, clip.id)["state"] == "ready"
+
+
 def test_an_unreadable_clip_is_not_tried_twice(root, s, monkeypatch):
     conv = load_converter(root)
     clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw(), custom=True))
     pc.request_conversion(s, clip)
 
-    def broken(*a):
+    def broken(*a, **k):
         raise ValueError("the converter could not read it")
 
     monkeypatch.setattr(conv, "convert", broken)
@@ -223,6 +247,7 @@ def web(root, s, monkeypatch):
     viewer = SimpleNamespace(id=0)
     monkeypatch.setattr(routes, "db_session", session)
     monkeypatch.setattr(routes, "current_user_id", lambda: viewer.id)
+    monkeypatch.setattr(routes, "load_user", lambda s, user_id: None)
     import web_api
 
     return web_api.create_app().test_client(), viewer
@@ -252,6 +277,63 @@ async def test_the_owner_lists_opens_and_deletes(root, s, web):
     viewer.id = 0
     assert (await client.delete(f"/api/v1/me/clips/{clip_id}")).status_code == 200
     assert not list((root / "1").iterdir()) and not list((root / "queue").iterdir())
+
+
+async def test_staff_may_watch_but_not_delete(root, s, web, monkeypatch):
+    import web_api.routes.player_clips as routes
+    from db.models import AuditLog, ClipMachineRun, ClipPost, ClipRender
+
+    for model in (ClipRender, ClipPost, ClipMachineRun):
+        model.__table__.create(s.get_bind())
+    noted = []
+    real_add = s.add
+    monkeypatch.setattr(s, "add", lambda row: noted.append(row.target) if isinstance(row, AuditLog) else real_add(row))
+    client, viewer = web
+    clip_id = pc.store_clip(s, player(s, 1), raw([DROP]), custom=False)
+    (root / "1" / f"{clip_id}.bundle.gz").write_bytes(b"\x1f\x8bplay")
+
+    viewer.id = 7
+    monkeypatch.setattr(routes, "load_user", lambda s, user_id: SimpleNamespace(is_superadmin=viewer.staff))
+    viewer.staff = False
+    for path in ("clips", "clips/overview"):
+        assert (await client.get(f"/api/v1/admin/{path}")).status_code == 403
+    assert (await client.get(f"/api/v1/me/clips/{clip_id}/bundle")).status_code == 404
+
+    viewer.staff = True
+    body = await (await client.get("/api/v1/admin/clips?player=min")).get_json()
+    assert body["total"] == 1 and body["clips"][0]["player_name"] == "Mine"
+    assert body["clips"][0]["state"] == "ready" and body["clips"][0]["videos"] == []
+    assert (await (await client.get("/api/v1/admin/clips?player=%25")).get_json())["total"] == 0
+    assert (await client.get(f"/api/v1/me/clips/{clip_id}")).status_code == 200
+    assert not noted
+    assert (await client.get(f"/api/v1/me/clips/{clip_id}/bundle")).status_code == 200
+    assert noted == [f"clip:{clip_id} player:1"]
+    assert (await client.delete(f"/api/v1/me/clips/{clip_id}")).status_code == 404
+    assert (await client.post(f"/api/v1/me/clips/{clip_id}/video")).status_code == 404
+
+    body = await (await client.get("/api/v1/admin/clips/overview")).get_json()
+    assert body["clips"]["total"] == 1 and len(body["days"]) == 30
+    assert body["disk"]["recordings"] > 0 and body["disk"]["playable"] == 6
+    assert body["fly"] is None and body["videos"]["enabled"] is False
+
+
+async def test_the_owner_asks_for_a_video(root, s, web, monkeypatch):
+    from db.models import ClipRender
+
+    ClipRender.__table__.create(s.get_bind())
+    client, _viewer = web
+    clip_id = pc.store_clip(s, player(s, 1), raw([DROP]), custom=False)
+    url = f"/api/v1/me/clips/{clip_id}/video"
+    assert (await (await client.get(url)).get_json())["state"] == "none"
+    assert (await client.post(url)).status_code == 503  # Not set up.
+    (root / "render.json").write_text('{"app": "a", "token": "t"}')
+    assert (await (await client.post(url)).get_json())["state"] == "waiting"
+    assert (await client.get(url + "/file")).status_code == 409
+    s.query(ClipRender).one().status = "done"
+    s.commit()
+    (root / "1" / f"{clip_id}.mp4").write_bytes(b"video")
+    r = await client.get(url + "/file")
+    assert await r.get_data() == b"video" and r.headers["Content-Type"] == "video/mp4"
 
 
 async def test_the_plugin_uploads_by_account(root, s, monkeypatch):

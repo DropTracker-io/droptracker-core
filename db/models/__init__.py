@@ -37,6 +37,7 @@ from .player_pet import PlayerPet
 from .quest_completion import QuestCompletionEntry
 from .player_death import PlayerDeath
 from .player_clip import PlayerClip
+from .clip_video import ClipMachineRun, ClipPost, ClipRender
 from .diary_completion import DiaryCompletionEntry
 from .slayer_task_completion import SlayerTaskCompletionEntry
 from .pvp import PvpKill, PvpKillGroup, PvpKillItem

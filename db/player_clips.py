@@ -12,10 +12,12 @@ Files, under ``CLIP_ROOT``::
     {player id}/{clip id}.json.gz   the recording
     {player id}/{clip id}.bundle.gz the playable version
     {player id}/{clip id}.json      what the converter said about it
+    {player id}/{clip id}.mp4       a video, if one was made (``db.clip_videos``)
+    {player id}/{clip id}.group.*   the same three with names and chat, briefly
 
-**The recording is never served.** It holds nearby players' names and chat,
-which only the player's own clan may ever see; the converter leaves them out
-of the playable version. ``CLIP_ROOT`` itself is closed to other accounts on
+**The recording and the .group files are never served.** They hold nearby
+players' names and chat, which only the player's own clan may ever see; the
+converter leaves them out of the ordinary playable version. ``CLIP_ROOT`` itself is closed to other accounts on
 the box (mode 2770), and the folders inside are open so that the intake API,
 the web API and the converter, which run as two different users, can all
 remove each other's files.
@@ -72,10 +74,10 @@ def clip_path(player_id: int, clip_id: str, suffix: str) -> str:
     return os.path.join(player_dir(player_id), clip_id + suffix)
 
 
-def _queue_path(clip_id: str) -> str:
+def _queue_path(clip_id: str, group: bool = False) -> str:
     if not CLIP_ID.fullmatch(clip_id):
         raise ValueError("not a clip id")
-    return os.path.join(CLIP_ROOT, "queue", clip_id)
+    return os.path.join(CLIP_ROOT, "queue", clip_id + (".group" if group else ""))
 
 
 def _open_dir(path: str) -> None:
@@ -93,8 +95,9 @@ def _write(path: str, data: bytes) -> None:
 
 
 def delete_files(player_id: int, clip_id: str) -> None:
-    for path in (_queue_path(clip_id), *(clip_path(player_id, clip_id, s)
-                                         for s in (".json.gz", ".bundle.gz", ".json"))):
+    kinds = [group + kind for group in ("", ".group") for kind in (".bundle.gz", ".json", ".mp4")]
+    for path in (_queue_path(clip_id), _queue_path(clip_id, group=True),
+                 *(clip_path(player_id, clip_id, kind) for kind in (".json.gz", *kinds))):
         try:
             os.unlink(path)
         except FileNotFoundError:
@@ -210,21 +213,43 @@ def owned_clip(s, user_id: int, clip_id: str):
                     Player.user_id == user_id).first())
 
 
-def clip_state(player_id: int, clip_id: str) -> dict:
-    """``ready`` to play (from ``start`` ms), ``waiting``, ``failed`` or just ``stored``."""
+def clip_state(player_id: int, clip_id: str, group: bool = False) -> dict:
+    """``ready`` to play (from ``start`` ms), ``waiting``, ``failed`` or just ``stored``.
+
+    ``group`` asks about the version with names, which no route may serve.
+    """
+    kind = ".group" if group else ""
     try:
-        with open(clip_path(player_id, clip_id, ".json"), encoding="utf-8") as f:
+        with open(clip_path(player_id, clip_id, kind + ".json"), encoding="utf-8") as f:
             said = json.load(f)
     except (OSError, ValueError):
         said = {}
-    if "error" not in said and os.path.isfile(clip_path(player_id, clip_id, ".bundle.gz")):
-        return {"state": "ready", "start": int(said.get("from") or 0), "error": None}
-    if os.path.exists(_queue_path(clip_id)):
+    if "error" not in said and os.path.isfile(clip_path(player_id, clip_id, kind + ".bundle.gz")):
+        return {"state": "ready", "start": int(said.get("from") or 0), "error": None,
+                "moments": said.get("moments") or []}
+    if os.path.exists(_queue_path(clip_id, group)):
         return {"state": "waiting", "start": 0, "error": None}
     if "error" in said:
         return {"state": "failed", "start": 0, "error": str(said["error"]),
                 "retry": bool(said.get("retry"))}
     return {"state": "stored", "start": 0, "error": None}
+
+
+def queue_conversion(player_id: int, clip_id: str, group: bool = False) -> None:
+    """Ask the converter for the playable version, unless it is there or asked for."""
+    if clip_state(player_id, clip_id, group)["state"] in ("ready", "waiting"):
+        return
+    _open_dir(os.path.join(CLIP_ROOT, "queue"))
+    try:
+        os.unlink(clip_path(player_id, clip_id, (".group" if group else "") + ".json"))
+    except FileNotFoundError:
+        pass
+    # Written beside the queue and moved in: the converter takes what it sees.
+    path = _queue_path(clip_id, group)
+    part = os.path.join(CLIP_ROOT, os.path.basename(path) + ".part")
+    with open(part, "w", encoding="ascii") as f:
+        f.write(str(player_id))
+    os.replace(part, path)
 
 
 def request_conversion(s, clip) -> dict:
@@ -247,13 +272,5 @@ def request_conversion(s, clip) -> dict:
                                            PlayerClip.user_id == clip.user_id).count())
     if mine >= MAX_WAITING_USER or len(waiting) >= MAX_WAITING:
         raise ClipError(429, "busy", "Other clips are being prepared. Try again in a minute.")
-    try:
-        os.unlink(clip_path(clip.player_id, clip.id, ".json"))
-    except FileNotFoundError:
-        pass
-    # Written beside the queue and moved in: the converter takes what it sees.
-    part = os.path.join(CLIP_ROOT, clip.id + ".part")
-    with open(part, "w", encoding="ascii") as f:
-        f.write(str(clip.player_id))
-    os.replace(part, _queue_path(clip.id))
+    queue_conversion(clip.player_id, clip.id)
     return {"state": "waiting", "start": 0, "error": None}

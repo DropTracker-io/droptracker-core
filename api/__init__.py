@@ -29,6 +29,7 @@ from api.routes.guildtracker_lookup import guildtracker_lookup_bp
 from api.routes.state_sync import state_sync_bp
 from api.routes.player_model import player_model_bp
 from api.routes.player_clip import player_clip_bp
+from api.routes.clip_render import clip_render_bp
 from api.routes.member_messages import member_messages_bp
 from api.routes.player_privacy import player_privacy_bp
 from api.routes.wrapped_render import wrapped_render_bp
@@ -127,6 +128,7 @@ def create_app() -> Quart:
     app.register_blueprint(state_sync_bp, url_prefix='/')
     app.register_blueprint(player_model_bp, url_prefix='/')
     app.register_blueprint(player_clip_bp, url_prefix='/')
+    app.register_blueprint(clip_render_bp)
     app.register_blueprint(member_messages_bp, url_prefix='/')
     app.register_blueprint(player_privacy_bp, url_prefix='/')
     app.register_blueprint(wrapped_render_bp, url_prefix='/')

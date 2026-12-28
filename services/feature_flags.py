@@ -50,6 +50,10 @@ class Flag:
 
 
 FLAGS: dict[str, Flag] = {f.key: f for f in [
+    Flag("clip_auto_videos",
+         "Recorder clips uploaded by Bug Testers get an MP4 by themselves, "
+         "without names or chat, so rendering is exercised (db/clip_videos.py).",
+         default=False, client=False),
     Flag("product_analytics_beacon",
          "Website page views and feature use go to product analytics "
          "(services/product_analytics.py).", default=False),

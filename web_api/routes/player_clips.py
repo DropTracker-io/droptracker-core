@@ -6,8 +6,16 @@
   POST   /api/v1/me/clips/{clipId}/open       -> prepare it for the viewer
   GET    /api/v1/me/clips/{clipId}/bundle     -> the playable file
   DELETE /api/v1/me/clips/{clipId}            -> remove it for good
+  GET    /api/v1/me/clips/{clipId}/video      -> whether there is an MP4
+  POST   /api/v1/me/clips/{clipId}/video      -> have one made
+  GET    /api/v1/me/clips/{clipId}/video/file -> the MP4
 
-Someone else's clip and one that does not exist answer the same 404.
+  GET    /api/v1/admin/clips                  -> every clip (site staff)
+  GET    /api/v1/admin/clips/overview         -> totals, videos, rented machines
+
+Someone else's clip and one that does not exist answer the same 404. Site
+staff may watch any clip (never the version with names and chat); each time
+is written to the audit log.
 """
 from __future__ import annotations
 
@@ -15,12 +23,13 @@ import asyncio
 import json
 import os
 
-from quart import Blueprint, jsonify, send_file
+from quart import Blueprint, jsonify, request, send_file
 
-from db import Player
+from db import AuditLog, Player
+from db import clip_videos as videos
 from db import player_clips as clips
-from web_api.common import abort_problem, db_session, private_no_store
-from web_api.deps import current_user_id
+from web_api.common import abort_problem, db_session, parse_page, private_no_store
+from web_api.deps import assert_superadmin, current_user_id, is_superadmin, load_user
 
 player_clips_bp = Blueprint("v1_player_clips", __name__)
 
@@ -40,13 +49,30 @@ def _clip_dict(clip) -> dict:
     }
 
 
-async def _with_clip(clip_id: str, work):
-    """Run ``work(session, clip)`` on the caller's own clip, or abort 404."""
+def _staff_clip(s, user_id: int, clip_id: str):
+    from db.models import PlayerClip
+
+    if not clips.CLIP_ID.fullmatch(clip_id) or not is_superadmin(load_user(s, user_id)):
+        return None
+    return s.get(PlayerClip, clip_id)
+
+
+async def _with_clip(clip_id: str, work, *, staff: str | None = None):
+    """Run ``work(session, clip)`` on the caller's own clip, or abort 404.
+
+    ``staff``: site staff may do this to anyone's clip; ``"log"`` also notes it.
+    """
     user_id = current_user_id()
 
     def _run():
         with db_session() as s:
             clip = clips.owned_clip(s, user_id, clip_id)
+            if clip is None and staff:
+                clip = _staff_clip(s, user_id, clip_id)
+                if clip is not None and staff == "log":
+                    s.add(AuditLog(actor_user_id=user_id, group_id=None, action="clip.watch",
+                                   target=f"clip:{clip_id} player:{clip.player_id}"))
+                    s.commit()
             if clip is None:
                 abort_problem(404, "Not found", "No such clip.")
             try:
@@ -112,14 +138,16 @@ def _detail(clip, state: dict) -> dict:
 @player_clips_bp.get("/me/clips/<clip_id>")
 async def get_my_clip(clip_id: str):
     payload = await _with_clip(
-        clip_id, lambda s, clip: _detail(clip, clips.clip_state(clip.player_id, clip.id)))
+        clip_id, lambda s, clip: _detail(clip, clips.clip_state(clip.player_id, clip.id)),
+        staff="read")
     return private_no_store(jsonify(payload))
 
 
 @player_clips_bp.post("/me/clips/<clip_id>/open")
 async def open_my_clip(clip_id: str):
     payload = await _with_clip(
-        clip_id, lambda s, clip: _detail(clip, clips.request_conversion(s, clip)))
+        clip_id, lambda s, clip: _detail(clip, clips.request_conversion(s, clip)),
+        staff="read")
     return private_no_store(jsonify(payload))
 
 
@@ -133,7 +161,8 @@ async def get_my_clip_bundle(clip_id: str):
         os.utime(path)  # Watched, so the converter keeps it a while longer.
         return path
 
-    response = await send_file(await _with_clip(clip_id, _find), mimetype="application/gzip")
+    response = await send_file(await _with_clip(clip_id, _find, staff="log"),
+                               mimetype="application/gzip")
     response.headers["X-Content-Type-Options"] = "nosniff"
     return private_no_store(response)
 
@@ -148,3 +177,87 @@ async def delete_my_clip(clip_id: str):
 
     await _with_clip(clip_id, _delete)
     return private_no_store(jsonify({"ok": True}))
+
+
+# --------------------------------------------------------------------------- #
+# The MP4, for a browser that cannot make one itself
+# --------------------------------------------------------------------------- #
+@player_clips_bp.get("/me/clips/<clip_id>/video")
+async def get_my_clip_video(clip_id: str):
+    payload = await _with_clip(
+        clip_id, lambda s, clip: videos.render_state(videos.find_render(s, clip.id, False)))
+    return private_no_store(jsonify(payload))
+
+
+@player_clips_bp.post("/me/clips/<clip_id>/video")
+async def make_my_clip_video(clip_id: str):
+    def _ask(s, clip):
+        render = videos.request_render(s, clip, names=False, reason="request")
+        s.commit()
+        return videos.render_state(render)
+
+    return private_no_store(jsonify(await _with_clip(clip_id, _ask)))
+
+
+@player_clips_bp.get("/me/clips/<clip_id>/video/file")
+async def get_my_clip_video_file(clip_id: str):
+    def _find(s, clip):
+        render = videos.find_render(s, clip.id, False)
+        if videos.render_state(render)["state"] != "ready":
+            abort_problem(409, "Not ready", "There is no video of this clip yet.",
+                          extra={"code": "not_ready"})
+        path = videos.video_path(render)
+        os.utime(path)
+        return path
+
+    response = await send_file(await _with_clip(clip_id, _find), mimetype="video/mp4")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return private_no_store(response)
+
+
+# --------------------------------------------------------------------------- #
+# Site staff
+# --------------------------------------------------------------------------- #
+@player_clips_bp.get("/admin/clips")
+async def admin_list_clips():
+    user_id = current_user_id()
+    page, limit = parse_page(request, 50)
+    search = " ".join((request.args.get("player") or "").split())[:40]
+
+    def _load():
+        from db.models import ClipRender, PlayerClip
+
+        with db_session() as s:
+            assert_superadmin(load_user(s, user_id))
+            q = s.query(PlayerClip, Player.player_name).join(
+                Player, Player.player_id == PlayerClip.player_id)
+            if search:
+                q = q.filter(Player.player_name.ilike(
+                    search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
+                    escape="\\"))
+            total = q.count()
+            rows = (q.order_by(PlayerClip.created_at.desc(), PlayerClip.id.desc())
+                    .offset((page - 1) * limit).limit(limit).all())
+            made: dict = {}
+            if rows:
+                for r in s.query(ClipRender).filter(ClipRender.clip_id.in_([c.id for c, _ in rows])):
+                    made.setdefault(r.clip_id, []).append(
+                        {"reason": r.reason, "status": r.status, "error": r.error})
+            return {"page": page, "limit": limit, "total": total, "clips": [
+                {**_clip_dict(c), "player_name": name, "bytes": c.bytes,
+                 "state": clips.clip_state(c.player_id, c.id)["state"],
+                 "videos": made.get(c.id, [])} for c, name in rows]}
+
+    return private_no_store(jsonify(await asyncio.to_thread(_load)))
+
+
+@player_clips_bp.get("/admin/clips/overview")
+async def admin_clips_overview():
+    user_id = current_user_id()
+
+    def _load():
+        with db_session() as s:
+            assert_superadmin(load_user(s, user_id))
+            return videos.overview(s)
+
+    return private_no_store(jsonify(await asyncio.to_thread(_load)))

@@ -1,0 +1,70 @@
+"""``/clip-render`` — where the rented machines fetch clips and leave videos.
+
+    GET  /clip-render/next         200 a job, 204 nothing to do
+    GET  /clip-render/{id}         the playable clip
+    POST /clip-render/{id}         the finished MP4
+    POST /clip-render/{id}/failed  why it did not work (plain text)
+
+Every call needs the machines' own key; without it all of them answer 404. A
+job may hold nearby players' names and chat, and only the machine that was
+given it can read it, while it is being worked on. See ``db.clip_videos``.
+"""
+import asyncio
+
+from quart import Blueprint, jsonify, request, send_file
+
+from api.core import get_db_session
+from db import clip_videos
+from db.player_clips import ClipError
+
+clip_render_bp = Blueprint("clip_render", __name__, url_prefix="/clip-render")
+
+
+def _in_session(work, *args):
+    db_session = get_db_session()
+    try:
+        return work(db_session, *args)
+    finally:
+        db_session.close()
+
+
+@clip_render_bp.before_request
+async def _machines_only():
+    allowed = await asyncio.to_thread(clip_videos.key_ok, request.headers.get("Authorization"))
+    if not allowed:
+        return jsonify({"error": "Not found"}), 404
+
+
+@clip_render_bp.get("/next")
+async def next_job():
+    job = await asyncio.to_thread(_in_session, clip_videos.claim)
+    return jsonify(job) if job else ("", 204)
+
+
+@clip_render_bp.get("/<int:render_id>")
+async def job_clip(render_id: int):
+    path = await asyncio.to_thread(_in_session, clip_videos.job_bundle, render_id)
+    if path is None:
+        return jsonify({"error": "Not found"}), 404
+    response = await send_file(path, mimetype="application/gzip")
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@clip_render_bp.post("/<int:render_id>")
+async def job_done(render_id: int):
+    if (request.content_length or 0) > clip_videos.MAX_VIDEO_BYTES:
+        return jsonify({"error": "The video is too large."}), 413
+    video = await request.get_data()
+    try:
+        await asyncio.to_thread(_in_session, clip_videos.finish, render_id, video)
+    except ClipError as refused:
+        return jsonify({"error": refused.message}), refused.status
+    return jsonify({"ok": True})
+
+
+@clip_render_bp.post("/<int:render_id>/failed")
+async def job_failed(render_id: int):
+    reason = (await request.get_data())[:2000].decode("utf-8", "replace")
+    await asyncio.to_thread(_in_session, clip_videos.job_failed, render_id, reason)
+    return jsonify({"ok": True})
