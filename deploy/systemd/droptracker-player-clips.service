@@ -1,0 +1,16 @@
+# Started by droptracker-player-clips.path. First install:
+#   sudo install -d -o debian -g user -m 2770 /store/droptracker/disc/data/player_clips
+#   install -d -m 777 /store/droptracker/disc/data/player_clips/queue
+#   sudo systemctl enable --now droptracker-player-clips.path
+[Unit]
+Description=DropTracker player clips: prepare opened clips on the dev box
+
+[Service]
+Type=oneshot
+User=debian
+ExecStart=/usr/bin/python3 -I /store/droptracker/disc/scripts/convert_player_clips.py
+TimeoutStartSec=30m
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryMax=256M

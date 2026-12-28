@@ -32,7 +32,7 @@ What happens to each kind of row:
   base drops its copies of the user's tickets and chat lines (``purge_kb``),
   and after the commit the player's 3D models / gear renders / avatars
   (``dt_img/models/{id}/``), archived stat snapshot days
-  (``purge_stat_archives``), hiscores state and nearby-player name samples
+  (``purge_stat_archives``), recorder clips, hiscores state and nearby-player name samples
   (``purge_name_samples``) are removed.
 * **Billing refuses.** A user with subscription or payment rows is not erased
   by this; those records have their own retention rules.
@@ -95,6 +95,9 @@ class Plan:
     # they wrote in: what the admin bot's knowledge-base copies are found by.
     author_names: list = field(default_factory=list)
     ticket_ids: list = field(default_factory=list)
+    # Recorder clips the user made on accounts they no longer own, as
+    # (player_id, clip id): their files are not in this player's folder.
+    clip_files: list = field(default_factory=list)
 
     @property
     def needs_placeholder(self) -> bool:
@@ -232,6 +235,9 @@ def plan_erasure(s, player_id: int | None, user_id: int | None,
             else:
                 plan.refusals.append(f"{table}.{col} is NOT NULL and names this user as actor")
         _plan_author_trail(s, plan, u.username)
+        if ("player_clips", "user_id") in plan.delete_user:
+            plan.clip_files = [tuple(r) for r in s.execute(text(
+                "SELECT player_id, id FROM player_clips WHERE user_id = :u"), {"u": user_id})]
     return plan
 
 
@@ -686,7 +692,8 @@ def purge_files(plan: Plan, apply: bool) -> dict:
     a run as another user can fail there, and that must not leave the bucket
     copies behind. Local failures are reported (``local_error``), not raised.
     """
-    out = {"local_dir": None, "local_files": 0, "b2_keys": 0, "model_dir": None}
+    out = {"local_dir": None, "local_files": 0, "b2_keys": 0, "model_dir": None,
+           "clip_dir": None}
     keys: set = set()
     try:
         from scripts.prune_drop_images import b2_key_for, local_path_for, _b2_storage
@@ -728,8 +735,15 @@ def purge_files(plan: Plan, apply: bool) -> dict:
                 out["model_dir"] = md
         except Exception as e:
             out["model_dir_error"] = f"{type(e).__name__}: {e}"
+    from db import player_clips
+    if plan.player_id is not None and os.path.isdir(player_clips.player_dir(plan.player_id)):
+        out["clip_dir"] = player_clips.player_dir(plan.player_id)
     if apply:
         try:
+            for player_id, clip_id in plan.clip_files:
+                player_clips.delete_files(player_id, clip_id)
+            if out["clip_dir"]:
+                shutil.rmtree(out["clip_dir"])
             for path in stray:
                 os.unlink(path)
             if out["local_dir"]:

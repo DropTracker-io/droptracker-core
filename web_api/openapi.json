@@ -907,6 +907,258 @@
         }
       }
     },
+    "/me/players/{playerId}/clips": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "listMyPlayerClips",
+        "summary": "Recorder clips of one linked account, newest first",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "playerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account's clips. Only its owner can see them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerClips"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/clips": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "countMyClips",
+        "summary": "How many recorder clips each linked account has",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Accounts that have clips.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyClipCounts"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/clips/{clipId}": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "getMyClip",
+        "summary": "One of your clips and whether it can be played",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The clip.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerClipDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "deleteMyClip",
+        "summary": "Delete one of your clips for good",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/clips/{clipId}/open": {
+      "post": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "openMyClip",
+        "summary": "Prepare one of your clips for the viewer",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The clip, now ready or waiting to be prepared.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerClipDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/clips/{clipId}/bundle": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "getMyClipBundle",
+        "summary": "The playable file of a clip that is ready",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/me/guilds": {
       "get": {
         "tags": [
@@ -1181,6 +1433,180 @@
       }
     },
     "schemas": {
+      "MyClipCounts": {
+        "type": "object",
+        "required": [
+          "players"
+        ],
+        "properties": {
+          "players": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "player_id",
+                "clips"
+              ],
+              "properties": {
+                "player_id": {
+                  "type": "integer"
+                },
+                "clips": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "PlayerClip": {
+        "type": "object",
+        "required": [
+          "id",
+          "player_id",
+          "created_at",
+          "custom",
+          "moments",
+          "seconds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "player_id": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "custom": {
+            "type": "boolean",
+            "description": "The player asked for it, rather than an achievement."
+          },
+          "moments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "type",
+                "name"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "seconds": {
+            "type": "integer"
+          }
+        }
+      },
+      "PlayerClips": {
+        "type": "object",
+        "required": [
+          "player_id",
+          "player_name",
+          "custom_max",
+          "automatic_max",
+          "clips"
+        ],
+        "properties": {
+          "player_id": {
+            "type": "integer"
+          },
+          "player_name": {
+            "type": "string"
+          },
+          "custom_max": {
+            "type": "integer"
+          },
+          "automatic_max": {
+            "type": "integer"
+          },
+          "clips": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlayerClip"
+            }
+          }
+        }
+      },
+      "PlayerClipDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "player_id",
+          "created_at",
+          "custom",
+          "moments",
+          "seconds",
+          "state",
+          "start",
+          "error"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "player_id": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "custom": {
+            "type": "boolean",
+            "description": "The player asked for it, rather than an achievement."
+          },
+          "moments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "type",
+                "name"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "seconds": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "stored",
+              "waiting",
+              "ready",
+              "failed"
+            ]
+          },
+          "start": {
+            "type": "integer",
+            "description": "Milliseconds into the clip where it begins."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "EventSummary": {
         "type": "object",
         "required": [
