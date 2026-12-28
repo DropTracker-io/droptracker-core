@@ -26,7 +26,8 @@ are deleted as soon as the last message has the video.
 
     {"app": ..., "token": ..., "machines": [...],   the Fly app, its deploy token
      "key_sha256": ...,                             of the machines' own key
-     "hourly_usd": 0.183, "idle_usd_month": 0.38}   for the admin page's estimate
+     "hourly_usd": 0.1833, "idle_usd_month": 0.38,  for the admin page's estimate
+     "paused": true}                                no new videos, for now
 """
 from __future__ import annotations
 
@@ -77,6 +78,12 @@ def config() -> dict | None:
         return None
 
 
+def switched_on() -> bool:
+    """Whether new videos are being taken on."""
+    cfg = config()
+    return cfg is not None and not cfg.get("paused")
+
+
 def key_ok(header: str | None) -> bool:
     """Whether an ``Authorization`` header holds the render machines' key."""
     want = (config() or {}).get("key_sha256") or ""
@@ -123,7 +130,7 @@ def record_post(s, *, group_id, player_id, notification_type, guids, guild_id,
         return False
     if not group_config.is_truthy(group_config.get(s, group_id, SETTING)):
         return False
-    if config() is None:
+    if not switched_on():
         return False
     own = s.query(Group.guild_id).filter(Group.group_id == group_id).scalar()
     if str(own or "") != str(guild_id):
@@ -191,7 +198,7 @@ def request_render(s, clip, *, names: bool, reason: str, now: datetime | None = 
             return render
         if render.status == "failed" and now - (render.finished_at or now) < timedelta(minutes=10):
             return render
-    if config() is None:
+    if not switched_on():
         raise clips.ClipError(503, "not_set_up", "Videos cannot be made right now.")
     today = s.query(ClipRender).filter(ClipRender.created_at >= now - timedelta(days=1))
     mine = today.filter(ClipRender.player_id == clip.player_id)
@@ -614,7 +621,7 @@ def overview(s, now: datetime | None = None, days: int = 30) -> dict:
         "top_players": [{"player_id": p, "player_name": n, "clips": c, "bytes": int(b or 0)}
                         for p, n, c, b in top],
         "videos": {
-            "enabled": config() is not None,
+            "enabled": switched_on(),
             "statuses": {k: statuses.get(k, 0) for k in
                          ("preparing", "queued", "rendering", "done", "failed")},
             "reasons": {k: reasons.get(k, 0) for k in ("post", "request", "tester")},

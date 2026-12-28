@@ -70,8 +70,12 @@ def test_only_the_clans_own_server_with_videos_on(s, monkeypatch, change, kept):
     assert s.query(ClipPost).count() == kept
 
 
-def test_nothing_happens_until_it_is_set_up(root, s):  # noqa: F811
+@pytest.mark.parametrize("settings", [None, {"app": "render", "token": "t", "paused": True}])
+def test_nothing_happens_until_it_is_switched_on(root, s, monkeypatch, settings):  # noqa: F811
+    monkeypatch.setattr(cv, "_fly", lambda *a, **k: [])
     (root / "render.json").unlink()
+    if settings:
+        (root / "render.json").write_text(json.dumps(settings))
     note(s)
     assert cv.tick(s) == []
     with pytest.raises(pc.ClipError):
