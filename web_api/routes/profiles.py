@@ -600,6 +600,9 @@ async def player_profile(player_id: int):
                     pinned = state.pinned_model_fingerprint
                     if pinned and model_exists(player_id, pinned):
                         fingerprint = pinned
+                        # Lets the owner's own view offer to undo the pin
+                        # (DELETE /me/players/<id>/pinned-model).
+                        payload["model_pinned"] = True
                     elif state.model_fingerprint:
                         fingerprint = state.model_fingerprint
                 if fingerprint:

@@ -4,6 +4,7 @@
   GET   /api/v1/me/settings            -> AccountSettings
   PATCH /api/v1/me                     -> AccountSettings (apply a subset, return full)
   PATCH /api/v1/me/players/{player_id} -> AccountSettings (toggle one account's visibility)
+  DELETE /api/v1/me/players/{player_id}/pinned-model -> profile follows the latest outfit again
   GET    /api/v1/me/group-memberships                        -> clans per account + clans left
   POST   /api/v1/me/players/{pid}/groups/{gid}/opt-out       -> leave a clan for good (ticket #571)
   DELETE /api/v1/me/players/{pid}/groups/{gid}/opt-out       -> take a leave back
@@ -597,6 +598,42 @@ async def patch_my_player(player_id: int):
     if settings is None:
         abort_problem(401, "Not authenticated", "User not found for this session.")
     return private_no_store(jsonify(settings))
+
+
+@me_bp.delete("/me/players/<int:player_id>/pinned-model")
+async def delete_my_pinned_model(player_id: int):
+    """Undo the plugin's "Send Player Model" button: the profile goes back to
+    showing the latest outfit instead of the one that was sent.
+
+    Only the pin is cleared. The model file may be the current outfit or one a
+    personal best was set in; if it is neither, the ordinary prune removes it.
+    Safe to repeat, and fine for an account that has nothing pinned.
+    """
+    user_id = current_user_id()
+
+    def _apply():
+        from db.models import PlayerState
+
+        with db_session() as s:
+            user = load_user(s, user_id)
+            if not user:
+                return False
+            player = (
+                s.query(Player)
+                .filter(Player.player_id == player_id, Player.user_id == user.user_id)
+                .first()
+            )
+            if not player:
+                abort_problem(404, "Player not found", "That account is not linked to you.")
+            state = s.query(PlayerState).filter(PlayerState.player_id == player_id).first()
+            if state is not None and state.pinned_model_fingerprint is not None:
+                state.pinned_model_fingerprint = None
+                s.commit()
+            return True
+
+    if not await asyncio.to_thread(_apply):
+        abort_problem(401, "Not authenticated", "User not found for this session.")
+    return private_no_store(jsonify({"ok": True}))
 
 
 @me_bp.put("/me/main-account")

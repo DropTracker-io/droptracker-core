@@ -907,6 +907,56 @@
         }
       }
     },
+    "/me/players/{playerId}/pinned-model": {
+      "delete": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "resetPinnedModel",
+        "summary": "Unpin the character model sent from the plugin, so the profile follows the latest outfit",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "playerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Nothing is pinned any more. Safe to repeat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/me/players/{playerId}/clips": {
       "get": {
         "tags": [
