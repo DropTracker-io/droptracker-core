@@ -48,6 +48,10 @@ ITEM_PRICE_CACHE_TTL = 3600  # a resolved price (1 hour)
 # "The GE has no price for this item" is a stable fact — untradeables do not
 # become tradeable — and caching it is what takes the /mapping stampede away.
 ITEM_PRICE_MISS_CACHE_TTL = 21600  # 6 hours
+# The API keeps an item's last trade forever, so an id the game retired answers
+# with its final price (item 9044, Pharaoh's sceptre: 4,999,999 from April 2022).
+# A year is long enough to keep real items that hardly ever trade.
+MAX_PRICE_AGE = 365 * 86400
 MAPPING_CACHE_TTL = 86400  # the id/name mapping changes on game updates only
 MAPPING_MICRO_TTL = 300.0  # in-process, keeps the 860KB blob out of Redis round-trips
 
@@ -389,6 +393,9 @@ async def _price_by_id(item_id):
     low_price = price_data.get('low')
     high_time = price_data.get('highTime')
     low_time = price_data.get('lowTime')
+
+    if max(high_time or 0, low_time or 0) < time.time() - MAX_PRICE_AGE:
+        return None  # last traded too long ago to be a price
 
     # Determine the most recent price
     if high_price and low_price and high_time and low_time:

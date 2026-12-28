@@ -808,6 +808,33 @@ def _equivalent_item_ids(session, item) -> list:
     return sorted(ids)
 
 
+async def _tradeable_drop_item(session, item, item_name):
+    """The row a broadcast drop should be stored and priced under.
+
+    The game says "Pharaoh's sceptre", which is the exact name of retired item
+    9044; what drops and trades is 26945 "Pharaoh's sceptre (uncharged)". So
+    when the GE does not list the name itself but does list its "(uncharged)"
+    twin, use the twin. Drops only: clog slots and pets keep the row the name
+    resolves to. Any failure keeps ``item``.
+    """
+    from utils.ge_value import find_item_id_by_name
+
+    try:
+        name, twin = _name_family(item_name)
+        if name.lower().endswith(_UNCHARGED_SUFFIX) or await find_item_id_by_name(name):
+            return item
+        twin_id = await find_item_id_by_name(twin)
+        if not twin_id or twin_id == item.item_id:
+            return item
+        from db.models import ItemList
+
+        return session.query(ItemList).filter(ItemList.item_id == twin_id).first() or item
+    except Exception as e:
+        reraise_if_session_broken(e)
+        print(f"[ClanBroadcast] tradeable twin lookup failed for {item_name!r}: {e}")
+        return item
+
+
 async def _plugin_copy_exists(session, subject, parsed, stamp) -> bool:
     """Did the subject's own plugin (or a manual submit) already record this?
 
@@ -1483,6 +1510,7 @@ async def _process_chat_drop(
     if not item:
         _stat("unknown_item")
         return SubmissionResponse(False, f"Item {parsed.item_name} could not be resolved")
+    item = await _tradeable_drop_item(session, item, parsed.item_name)
 
     # Server pricing is authoritative; the broadcast's coin figure (stack
     # total) only sanity-flags gross divergence. Raid/untradeable lines carry

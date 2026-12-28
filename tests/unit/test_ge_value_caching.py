@@ -218,3 +218,30 @@ async def test_unfetchable_mapping_returns_none(ge):
     ge._fetch_mapping = AsyncMock(side_effect=ge.PriceApiUnavailable("HTTP 403"))
     assert await ge.get_mapping() is None
     assert await ge.find_item_id_by_name("Noxious halberd") is None
+
+
+# --------------------------------------------------------------------------- #
+# Prices too old to use
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_price_of_a_retired_item_is_not_a_price(ge):
+    """Item 9044 (old Pharaoh's sceptre) last traded in April 2022."""
+    ge._fetch_latest_price_data = AsyncMock(return_value={
+        "high": 4999999, "highTime": 1651055388, "low": 4903640, "lowTime": 1651055179})
+    assert await ge._price_by_id(9044) is None
+
+
+@pytest.mark.asyncio
+async def test_one_recent_side_is_enough(ge):
+    now = int(ge.time.time())
+    ge._fetch_latest_price_data = AsyncMock(return_value={
+        "high": 100, "highTime": 1651055388, "low": 90, "lowTime": now - 60})
+    assert await ge._price_by_id(1) == 90
+
+
+@pytest.mark.asyncio
+async def test_rarely_traded_item_keeps_its_price(ge):
+    now = int(ge.time.time())
+    ge._fetch_latest_price_data = AsyncMock(return_value={
+        "high": 100, "highTime": now - 200 * 86400, "low": None, "lowTime": None})
+    assert await ge._price_by_id(1) == 100

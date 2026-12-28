@@ -383,6 +383,51 @@ def test_equivalent_item_ids_falls_back_to_the_exact_id_on_error():
     assert cb._equivalent_item_ids(_Boom(), _Item()) == [8465]
 
 
+def _tradeable(monkeypatch, name, ge_ids, row="twin row"):
+    import asyncio
+    from types import SimpleNamespace
+
+    import db.models as dm
+    import utils.ge_value as ge
+
+    async def _find(n):
+        if isinstance(ge_ids, Exception):
+            raise ge_ids
+        return ge_ids.get(n.lower())
+
+    monkeypatch.setattr(ge, "find_item_id_by_name", _find, raising=False)
+    monkeypatch.setattr(dm, "ItemList", SimpleNamespace(item_id="item_id"), raising=False)
+
+    class _Session:
+        def query(self, *_a):
+            return self
+
+        def filter(self, *_a):
+            return self
+
+        def first(self):
+            return row
+
+    item = SimpleNamespace(item_id=9044)
+    got = asyncio.run(cb._tradeable_drop_item(_Session(), item, name))
+    return "original" if got is item else got
+
+
+def test_chat_drop_uses_the_uncharged_item_the_ge_lists(monkeypatch):
+    ids = {"pharaoh's sceptre (uncharged)": 26945}
+    assert _tradeable(monkeypatch, "Pharaoh's sceptre", ids) == "twin row"
+    # No stored row for the twin: keep what the name resolved to.
+    assert _tradeable(monkeypatch, "Pharaoh's sceptre", ids, row=None) == "original"
+
+
+def test_chat_drop_keeps_its_item_otherwise(monkeypatch):
+    both = {"twisted bow": 20997, "twisted bow (uncharged)": 1}
+    assert _tradeable(monkeypatch, "Twisted bow", both) == "original"
+    assert _tradeable(monkeypatch, "Bones", {}) == "original"
+    assert _tradeable(monkeypatch, "Eye of ayak (uncharged)", {}) == "original"
+    assert _tradeable(monkeypatch, "Pharaoh's sceptre", RuntimeError("down")) == "original"
+
+
 def test_plugin_copy_check_queries_the_whole_name_family(monkeypatch):
     """The drop query filters on item_id IN (family), not == the looked-up id."""
     from datetime import datetime
