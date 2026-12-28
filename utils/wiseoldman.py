@@ -2218,3 +2218,68 @@ async def get_player_all_skills_by_id(wom_id: int):
                 return skills_data
     
     return {}
+
+# --------------------------------------------------------------------------- #
+# One player's group memberships (ticket #620)
+# --------------------------------------------------------------------------- #
+_PLAYER_GROUPS_ROUTE = _wom_routes.Route("GET", "/players/{}/groups")
+#: WOM's page ceiling for this route, and how many pages we will read. A player
+#: in more than 200 groups is not something a clan site needs answered here.
+_PLAYER_GROUPS_PAGE = 50
+_PLAYER_GROUPS_MAX_PAGES = 4
+
+
+async def player_in_wom_group(username: str, wom_group_id: int) -> Optional[bool]:
+    """Whether WOM lists ``username`` as a member of group ``wom_group_id``.
+
+    One small request instead of the whole roster: this backs the data API's
+    "confirm this member" call, which exists so a clan site does not have to
+    wait for the next roster sync. ``True`` / ``False`` are WOM's answer (a
+    name WOM does not know is ``False``); ``None`` means WOM did not answer
+    (throttled, down, unparseable) and the caller must not treat it as "no".
+    Never cached: the caller is asking because the roster just changed.
+    """
+    if not username:
+        return False
+    try:
+        target = int(wom_group_id)
+    except (TypeError, ValueError):
+        return False
+    for page in range(_PLAYER_GROUPS_MAX_PAGES):
+        if not await limiter.wait():
+            return None
+        await client.start()
+        route = _PLAYER_GROUPS_ROUTE.compile(username).with_params(
+            {"limit": _PLAYER_GROUPS_PAGE, "offset": page * _PLAYER_GROUPS_PAGE})
+        _log_wom_call("players.group_memberships", username=username, page=page)
+        try:
+            raw = await client._http.fetch(route)
+        except Exception as e:
+            logger.warning("WOM memberships fetch errored for %r: %s", username, e)
+            return None
+        if not isinstance(raw, (bytes, bytearray, str)):
+            if getattr(raw, "status", None) in (400, 404):
+                return False
+            logger.warning("WOM memberships fetch failed for %r: %s", username,
+                           getattr(raw, "message", raw))
+            return None
+        try:
+            rows = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(rows, list):
+            return None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            group_id = row.get("groupId")
+            if group_id is None and isinstance(row.get("group"), dict):
+                group_id = row["group"].get("id")
+            try:
+                if group_id is not None and int(group_id) == target:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        if len(rows) < _PLAYER_GROUPS_PAGE:
+            return False
+    return False

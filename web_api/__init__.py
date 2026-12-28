@@ -79,6 +79,7 @@ from web_api.routes.popup_notices import popup_notices_bp
 from web_api.routes.feedback import feedback_bp
 from web_api.routes.player_claims import player_claims_bp
 from web_api.routes.points import points_bp
+from web_api.routes.member_confirm import member_confirm_bp
 from web_api.routes.guildtracker import guildtracker_bp
 from web_api.routes.guildtracker_settings import guildtracker_settings_bp
 from web_api.routes.guildtracker_tickets import guildtracker_tickets_bp
@@ -289,6 +290,7 @@ def create_app() -> Quart:
     app.register_blueprint(platform_bp, url_prefix=API_PREFIX)
     app.register_blueprint(player_claims_bp, url_prefix=API_PREFIX)
     app.register_blueprint(points_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(member_confirm_bp, url_prefix=API_PREFIX)
     app.register_blueprint(guildtracker_bp, url_prefix=API_PREFIX)
     app.register_blueprint(guildtracker_settings_bp, url_prefix=API_PREFIX)
     app.register_blueprint(guildtracker_tickets_bp, url_prefix=API_PREFIX)
