@@ -170,6 +170,10 @@ class _SendScope:
         self.notification_id = notification_id
         self.group_id = group_id
         self.notification_type = notification_type
+        # Whose submission(s) the row announces, so a recorder clip of it can
+        # be added to the message later (db/clip_videos.py).
+        self.player_id = None
+        self.guids = []
         self._sends_per_channel = {}
         self._style = None
         # A test sent from the website's design editor (suggestion #292): its
@@ -198,6 +202,15 @@ class _SendScope:
         self._sends_per_channel[channel_id] = n + 1
         key = f"{self.notification_id}:{channel_id}:{n}".encode()
         return hashlib.blake2b(key, digest_size=12).hexdigest()
+
+
+def _guids_of(notification, combined) -> list:
+    """The submission guids a queue row announces: its batch's, or its own."""
+    try:
+        datas = getattr(combined, "datas", None) or [json.loads(notification.data or "{}")]
+        return [d["guid"] for d in datas if isinstance(d, dict) and d.get("guid")]
+    except (AttributeError, TypeError, ValueError):
+        return []
 
 
 # Set by _process_one_notification around one row's send path. Unset (None)
@@ -1158,6 +1171,12 @@ class NotificationService:
                 app_name="notification_service",
                 description="send",
             )
+        if scope is not None and scope.guids and not scope.test_label:
+            from services import clip_video_posts
+
+            await clip_video_posts.remember(
+                channel, result, group_id=scope.group_id, player_id=scope.player_id,
+                notification_type=scope.notification_type, guids=scope.guids)
         return result
 
     @staticmethod
@@ -2232,6 +2251,8 @@ class NotificationService:
                         notification_type=getattr(locked_notification, "notification_type", None),
                     )
                     scope.test_label = self._editor_test_label(locked_notification)
+                    scope.player_id = getattr(locked_notification, "player_id", None)
+                    scope.guids = _guids_of(locked_notification, combined)
                     scope_token = _send_scope.set(scope)
                     try:
                         await asyncio.wait_for(

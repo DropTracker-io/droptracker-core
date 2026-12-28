@@ -1142,6 +1142,7 @@ async def create_tasks():
     notification_force.start()
     drain_discord_outbox.start()
     activity_launch_cards.start()
+    clip_videos_pass.start()
     reconcile_event_scheduled_events.start()
     reconcile_event_team_discord.start()
     event_team_board_posts.start()
@@ -1230,6 +1231,24 @@ async def drain_discord_outbox():
         await drain_once(bot, _Session)
     except Exception as e:
         print(f"Couldn't drain discord outbox: {e}")
+
+
+@Task.create(IntervalTrigger(seconds=10))
+@deadman.task("clip_videos")
+async def clip_videos_pass():
+    """Get videos of recorder clips made and add them to their notifications.
+    Does nothing until CLIP_ROOT/render.json exists (db/clip_videos.py)."""
+    if _clip_videos_lock.locked():
+        return  # A slow upload is still going; Discord calls must not overlap.
+    async with _clip_videos_lock:
+        try:
+            from services.clip_video_posts import run_once
+            await run_once(bot)
+        except Exception as e:
+            print(f"Couldn't work on clip videos: {e}")
+
+
+_clip_videos_lock = asyncio.Lock()
 
 
 @Task.create(IntervalTrigger(seconds=60))

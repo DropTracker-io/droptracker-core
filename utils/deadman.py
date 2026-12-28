@@ -78,6 +78,7 @@ PIPELINES: dict[str, Pipeline] = {p.name: p for p in [
     Pipeline("clan_log_refresh", "Clan Log refresh", 1200, _CORE),
     Pipeline("group_sync", "Group member sync", 3600, _CORE),
     Pipeline("clan_chat_mirror", "Clan chat bridge", 3, _CORE),
+    Pipeline("clip_videos", "Clip videos on notifications", 10, _CORE),
     Pipeline("activity_launch_cards", "Activity launch cards", 60, _CORE),
     Pipeline("rank_role_sync", "Rank role sync", 60, _CORE),
     Pipeline("bot_profile_sweep", "Bot profile sweep", 300, _CORE),
