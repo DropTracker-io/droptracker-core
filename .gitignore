@@ -128,3 +128,5 @@ private/
 
 # Backups the repair scripts write before --apply (row snapshots, not source)
 scripts/data/
+# Recorder clips, and the render machines' token (db/clip_videos.py)
+/data/player_clips/
