@@ -457,7 +457,7 @@ async def clog_processor(clog_data, external_session=None, world_type="main"):
                 if await screenshot_required(session, group_id):
                     # Treat video submissions as satisfying screenshot requirement
                     if not clog_entry.image_url and not video_key:
-                        notice = screenshot_gate_notice(session, player_id, group.group_name, f"collection log slot ({item_name})")
+                        notice = screenshot_gate_notice(session, player_id, group.group_name, f"{item_name} log slot")
                         continue ## Skip this group in the loop
                 notification_data = {
                     "player_name": player_name,

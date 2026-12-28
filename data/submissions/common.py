@@ -786,6 +786,18 @@ def _setting_off(value):
     return value is False or str(value).strip().lower() in ("false", "0", "off")
 
 
+#: The plugin cuts a notice at 120 characters (EventNotificationService.clean),
+#: so anything past that never reaches the player (plugin issue #64).
+SCREENSHOT_NOTICE_MAX_CHARS = 120
+_NOTICE_GROUP_MAX_CHARS = 30
+
+
+def _shorten(text, limit):
+    """``text`` cut to ``limit`` with an ASCII "...": the game font has no "\u2026"."""
+    text = str(text)
+    return text if len(text) <= limit else text[:max(limit - 3, 0)].rstrip() + "..."
+
+
 def screenshot_gate_notice(session, player_id, group_name, what, *,
                            level=None, group_min_level=None, value=None):
     """Chat notice for a submission a group dropped for having no screenshot.
@@ -798,31 +810,35 @@ def screenshot_gate_notice(session, player_id, group_name, what, *,
 
     ``level`` / ``group_min_level`` apply to level-ups (the plugin's "Minimum
     level to screenshot"); ``value`` to loot (its "Loot screenshot value").
-    """
-    head = f"{group_name} only posts submissions with a screenshot, so your {what} was not posted."
-    shots = _snapshot_screenshot_settings(session, player_id)
 
+    Never longer than :data:`SCREENSHOT_NOTICE_MAX_CHARS`: long names are
+    shortened so the advice at the end always survives.
+    """
+    advice = _screenshot_advice(
+        _snapshot_screenshot_settings(session, player_id), level, group_min_level, value)
+    tail = f" not posted: {_shorten(group_name, _NOTICE_GROUP_MAX_CHARS)} needs a screenshot. {advice}"
+    what = _shorten(what, SCREENSHOT_NOTICE_MAX_CHARS - len(tail))
+    return f"{what[:1].upper()}{what[1:]}{tail}"
+
+
+def _screenshot_advice(shots, level, group_min_level, value):
+    """The setting to change, from the player's ``Screenshots`` settings."""
     if _setting_off(shots.get("screenshots")):
-        return f"{head} Turn on 'Enable Screenshots' in the DropTracker plugin settings."
+        return "Turn on 'Enable Screenshots' in the plugin."
 
     if level is not None:
         player_min = _setting_int(shots.get("minLevelToScreenshot"))
         if player_min is not None and level < player_min:
-            target = f" to {group_min_level} or lower" if group_min_level and group_min_level < player_min else ""
-            return (
-                f"{head} Your plugin only takes level-up screenshots from level {player_min} "
-                f"('Minimum level to screenshot'). Lower it{target} to have these posted."
-            )
+            target = f" to {group_min_level}" if group_min_level and group_min_level < player_min else ""
+            return f"Lower 'Minimum level to screenshot' (now {player_min}){target}."
 
     if value is not None:
         player_min_value = _setting_int(shots.get("screenshotValue"))
         if player_min_value is not None and value <= player_min_value:
-            return (
-                f"{head} Your plugin only takes loot screenshots above {player_min_value:,} gp "
-                f"('Loot screenshot value'). Lower it to have these posted."
-            )
+            return f"Lower 'Loot screenshot value' (now {player_min_value:,})."
 
-    return f"{head} Check that screenshots are turned on in the DropTracker plugin settings."
+    return "Check the plugin's Screenshots settings."
+
 
 def check_group_point_system_active(group_id, external_session=None):
     """Whether the group's points system is on: the ``custom_points``
