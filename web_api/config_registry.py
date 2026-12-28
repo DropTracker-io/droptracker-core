@@ -288,15 +288,6 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
             {"value": "pvp", "label": "PvP"},
         ],
     },
-    # db/clip_videos.py
-    {
-        "key": "post_clip_videos",
-        "label": "Add video clips to notifications",
-        "category": "style",
-        "type": "boolean",
-        "help": "When a member records a clip with the DropTracker plugin, a short video of the moment is added to the post about a minute later. The video shows the names and chat messages of nearby players, so use it in channels your members are happy to share with. Members choose in the plugin whether they record.",
-        "default": False,
-    },
     # services/combined_notifications.py
     {
         "key": "combine_notification_types",
