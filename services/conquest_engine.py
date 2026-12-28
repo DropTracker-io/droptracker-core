@@ -338,7 +338,7 @@ def retreat_defenders(session, event_id: int, lost_tile_id: int, loser: int,
         tried.add(target)
         tile = (session.query(ConquestTile)
                 .filter(ConquestTile.id == target, ConquestTile.owner_team_id == loser)
-                .with_for_update(skip_locked=True).first())
+                .populate_existing().with_for_update(skip_locked=True).first())
         if tile is None:
             continue
         cap = cq.tile_settings(settings, tile.max_defense)["max_defense"]
@@ -369,7 +369,7 @@ def track_comebacks(session, event_id: int, taker: int, loser, settings: dict,
         session.query(ConquestTeamState)
         .filter(ConquestTeamState.event_id == event_id,
                 ConquestTeamState.team_id.in_(ids))
-        .order_by(ConquestTeamState.team_id).with_for_update().all())}
+        .order_by(ConquestTeamState.team_id).populate_existing().with_for_update().all())}
 
     def state(team):
         if team not in rows:
@@ -477,7 +477,7 @@ def apply_conquest(session, redis_conn, event: dict, task: dict, completion,
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first())
     if progress is None:
         progress = EventProgress(event_id=event["id"], task_id=task["id"],
@@ -514,10 +514,10 @@ def apply_conquest(session, redis_conn, event: dict, task: dict, completion,
     if region_id is not None:
         region = (session.query(ConquestRegion)
                   .filter(ConquestRegion.id == region_id)
-                  .with_for_update().first())
+                  .populate_existing().with_for_update().first())
     tile = (session.query(ConquestTile)
             .filter(ConquestTile.id == rule.tile_id)
-            .with_for_update().first())
+            .populate_existing().with_for_update().first())
     if tile is None or (tile.kind or "normal") != "normal":
         session.flush()
         return result
@@ -538,7 +538,7 @@ def apply_conquest(session, redis_conn, event: dict, task: dict, completion,
     book = (session.query(ConquestTroops)
             .filter(ConquestTroops.tile_id == tile.id,
                     ConquestTroops.team_id == team_id)
-            .with_for_update().first())
+            .populate_existing().with_for_update().first())
     if book is None:
         book = ConquestTroops(event_id=event["id"], tile_id=tile.id,
                               team_id=team_id, earned=0, debt=0, held=0)
@@ -772,7 +772,7 @@ def revoke_conquest(session, event: dict, task: dict, team_id, completion) -> di
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update().first())
+                .populate_existing().with_for_update().first())
     previous = int(progress.progress or 0) if progress is not None else 0
     if progress is None:
         if current <= 0:
@@ -795,7 +795,7 @@ def revoke_conquest(session, event: dict, task: dict, team_id, completion) -> di
         book = (session.query(ConquestTroops)
                 .filter(ConquestTroops.tile_id == rule.tile_id,
                         ConquestTroops.team_id == team_id)
-                .with_for_update().first())
+                .populate_existing().with_for_update().first())
         if book is None:
             book = ConquestTroops(event_id=event["id"], tile_id=rule.tile_id,
                                   team_id=team_id, earned=0, debt=0, held=0)
@@ -1081,7 +1081,7 @@ def settle_conquest(session, redis_conn, event, now: Optional[datetime] = None, 
     teams = (session.query(EventTeam)
              .filter(EventTeam.event_id == event.id)
              .order_by(EventTeam.id)
-             .with_for_update().all())
+             .populate_existing().with_for_update().all())
     changed = False
     for team in teams:
         st = standings.get(team.id)
@@ -1566,10 +1566,10 @@ def adjust_tile(session, event, tile_id: int, *, owner_team_id=None,
     if region_id is not None:
         region = (session.query(ConquestRegion)
                   .filter(ConquestRegion.id == region_id)
-                  .with_for_update().first())
+                  .populate_existing().with_for_update().first())
     tile = (session.query(ConquestTile)
             .filter(ConquestTile.id == tile_id, ConquestTile.event_id == event.id)
-            .with_for_update().first())
+            .populate_existing().with_for_update().first())
     if tile is None:
         raise AdjustError("No such tile on this map.")
     if (tile.kind or "normal") != "normal":

@@ -158,7 +158,7 @@ def _load_completion_or_404(
     # double-click) serialize — the second re-reads a non-pending status under
     # the lock and 409s instead of double-applying points/coins/auto-roll.
     if for_update:
-        q = q.with_for_update()
+        q = q.populate_existing().with_for_update()
     comp = q.first()
     if not comp:
         abort_problem(404, "Completion not found", f"No completion {completion_id} in this event.")
@@ -427,7 +427,7 @@ async def confirm_completions_bulk(event_id: int):
                         s.query(EventCompletion)
                         .filter(EventCompletion.event_id == event_id,
                                 EventCompletion.id == cid)
-                        .with_for_update()
+                        .populate_existing().with_for_update()
                         .first()
                     )
                     if comp is None:
@@ -742,7 +742,7 @@ async def award_completion(event_id: int):
                     s.query(EventProgress)
                     .filter(EventProgress.task_id == task_id,
                             EventProgress.team_id == team_id)
-                    .with_for_update()
+                    .populate_existing().with_for_update()
                     .first()
                 )
                 if current is not None and current.completed:

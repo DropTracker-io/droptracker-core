@@ -61,7 +61,7 @@ def _load_pending(s, event_id: int, completion_id: int, verb: str):
         s.query(EventCompletion)
         .filter(EventCompletion.id == completion_id,
                 EventCompletion.event_id == event_id)
-        .with_for_update()
+        .populate_existing().with_for_update()
         .first()
     )
     if comp is None:
@@ -280,7 +280,7 @@ def restore(s, ev, completion_id: int, actor_user_id: Optional[int],
     comp = (s.query(EventCompletion)
             .filter(EventCompletion.id == completion_id,
                     EventCompletion.event_id == ev.id)
-            .with_for_update()
+            .populate_existing().with_for_update()
             .first())
     if comp is None:
         raise ReviewError(404, "Completion not found",
@@ -335,7 +335,7 @@ def restore(s, ev, completion_id: int, actor_user_id: Optional[int],
                     .filter(EventCompletion.id.in_(sibling_ids),
                             EventCompletion.event_id == ev.id,
                             EventCompletion.status == "revoked")
-                    .with_for_update()
+                    .populate_existing().with_for_update()
                     .all())
         for sib in siblings:
             if not event_engine._row_advances_progress(s, task, sib.team_id, sib):

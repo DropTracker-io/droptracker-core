@@ -2,8 +2,9 @@
 
 The whole-event analogue of the task library ("Saving/Rerunning Events"
 suggestion): admins of an event in any lifecycle state snapshot its
-*structure* (config + tasks + bingo layout + team names) as a named template,
-shared ``public`` (every clan's picker) or ``private`` (owning group only),
+*structure* (config + tasks + bingo layout or Conquest map + team names) as a
+named template, shared ``public`` (every clan's picker) or ``private`` (owning
+group only),
 and instantiate it later as a fresh standard draft.
 
   POST   /api/v1/events/{id}/save-template   { name, description?,
@@ -57,6 +58,7 @@ from web_api.event_task_tabs import stored_tabs as _stored_tabs
 import asyncio
 import copy
 import json
+from datetime import timedelta
 
 from quart import Blueprint, jsonify, request
 from sqlalchemy import func
@@ -96,6 +98,7 @@ from web_api.routes.events import (
 event_templates_bp = Blueprint("v1_event_templates", __name__)
 
 _PAGE_SIZE = 20
+_CONQUEST_ART_KEYS = ("background_url", "bg_width", "bg_height", "shape_width", "shape_height")
 
 
 # --------------------------------------------------------------------------- #
@@ -196,6 +199,10 @@ def snapshot_event(s, ev: Event) -> dict:
             ],
         }
 
+    conquest = (_snapshot_conquest(s, ev, ref_by_task_id,
+                                   {tm.id: i for i, tm in enumerate(teams)})
+                if kind == "conquest" else None)
+
     # The owning clan's clan-point payout (web114a) — config only, never the
     # award state. Other clans' payouts on a clan-vs-clan event stay behind:
     # instantiation always produces a standard event for the owning group.
@@ -253,6 +260,72 @@ def snapshot_event(s, ev: Event) -> dict:
         "bingo": bingo,
         # SOTW/BOTW race config + participation; None for every other kind.
         "competition": competition,
+        # The Conquest map (regions, territories, rules, borders, hot zones,
+        # settings, art); None for every other kind.
+        "conquest": conquest,
+    }
+
+
+def _snapshot_conquest(s, ev: Event, ref_by_task_id: dict, ref_by_team_id: dict) -> dict:
+    """The event's Conquest map as designed, in the shape ``validate_map``
+    takes. Rules name their task by ``task_ref``, homes their team by
+    ``home_team_ref`` (indexes into the payload's lists) and hot zones start
+    ``offset_s`` after the event. Owners, defense, battles and holds are one
+    run's state and stay behind."""
+    from db.models import (
+        ConquestEdge,
+        ConquestHotZone,
+        ConquestRegion,
+        ConquestRule,
+        ConquestTile,
+    )
+    from services.conquest import conquest_settings
+    from services.conquest_engine import load_map
+
+    def rows(model, *order):
+        return s.query(model).filter(model.event_id == ev.id).order_by(*order).all()
+
+    map_row = load_map(s, ev.id)
+    settings = conquest_settings(map_row.settings if map_row is not None else None)
+    # Only the "homes" mode's homes are the organiser's; "scattered" writes
+    # each team's random start there when the event begins.
+    keep_homes = settings["start_mode"] == "homes"
+
+    rules: dict[int, list] = {}
+    for r in rows(ConquestRule, ConquestRule.tile_id, ConquestRule.sort, ConquestRule.id):
+        if r.task_id in ref_by_task_id:
+            rules.setdefault(r.tile_id, []).append({
+                "task_ref": ref_by_task_id[r.task_id], "troops": int(r.troops or 1),
+                "once": bool(r.once), "phase": int(r.phase or 0)})
+    regions = [{
+        "key": f"r{r.id}", "name": r.name, "color": r.color, "bonus": float(r.bonus or 0),
+        "label_x": r.label_x, "label_y": r.label_y, "shape": r.shape,
+        "contested": bool(r.contested),
+    } for r in rows(ConquestRegion, ConquestRegion.sort, ConquestRegion.id)]
+    tiles = [{
+        "key": f"t{t.id}", "label": t.label, "x": t.x, "y": t.y,
+        "kind": t.kind or "normal", "value": float(t.value or 0),
+        "region_key": f"r{t.region_id}" if t.region_id is not None else None,
+        "icon_npc_id": t.icon_npc_id, "icon_item_id": t.icon_item_id, "shape": t.shape,
+        "max_defense": t.max_defense, "garrison": t.garrison,
+        "home_team_ref": ref_by_team_id.get(t.home_team_id) if keep_homes else None,
+        "rules": rules.get(t.id, []),
+    } for t in rows(ConquestTile, ConquestTile.idx, ConquestTile.id)]
+    hotzones = []
+    if ev.starts_at is not None:
+        for z in rows(ConquestHotZone, ConquestHotZone.starts_at, ConquestHotZone.id):
+            hotzones.append({
+                "region_key": f"r{z.region_id}",
+                "offset_s": int((z.starts_at - ev.starts_at).total_seconds()),
+                "hours": (z.ends_at - z.starts_at).total_seconds() / 3600})
+    return {
+        "settings": settings,
+        "preset": map_row.preset if map_row is not None else None,
+        "art": {k: getattr(map_row, k, None) for k in _CONQUEST_ART_KEYS},
+        "regions": regions, "tiles": tiles,
+        "edges": [[f"t{e.tile_a_id}", f"t{e.tile_b_id}"]
+                  for e in rows(ConquestEdge, ConquestEdge.id)],
+        "hotzones": hotzones,
     }
 
 
@@ -302,6 +375,7 @@ def instantiate_template(
     ends_at,
     include_teams: bool,
     superadmin: bool = False,
+    user_id: int | None = None,
 ) -> tuple[Event, list[dict]]:
     """Materialize a payload as a fresh draft event (preserving its ``kind``).
 
@@ -477,13 +551,67 @@ def instantiate_template(
 
     # An individual race has exactly one roster (the scaffold's) — never
     # extra teams from the payload.
+    team_by_ref: dict[int, EventTeam] = {}
     if include_teams and team_race:
-        for team in payload.get("teams") or []:
+        for i, team in enumerate(payload.get("teams") or []):
             tname = (str(team.get("name") or "")).strip()
             if tname:
-                s.add(EventTeam(event_id=ev.id, name=tname[:80], score=0))
+                team_by_ref[i] = EventTeam(event_id=ev.id, name=tname[:80], score=0)
+                s.add(team_by_ref[i])
+
+    if kind == "conquest" and isinstance(payload.get("conquest"), dict):
+        s.flush()  # home territories need the team ids
+        _instantiate_conquest(s, ev, payload["conquest"], task_id_by_ref,
+                              {i: tm.id for i, tm in team_by_ref.items()}, skipped,
+                              user_id=user_id)
 
     return ev, skipped
+
+
+def _instantiate_conquest(s, ev: Event, spec: dict, task_id_by_ref: dict,
+                          team_id_by_ref: dict, skipped: list[dict], *, user_id) -> None:
+    """Rebuild a template's Conquest map through the designer's own validation
+    and write. Rules whose task was skipped go with it; hot zones move to this
+    run's dates, and ones that fall outside them are left out and reported."""
+    from services.conquest import conquest_settings, validate_map
+    from services.conquest_engine import ensure_map
+    from web_api.routes.event_conquest import _write_map
+
+    tiles = []
+    for t in spec.get("tiles") or []:
+        rules = [{"task_id": task_id_by_ref[r.get("task_ref")], "troops": r.get("troops"),
+                  "once": r.get("once"), "phase": r.get("phase")}
+                 for r in t.get("rules") or [] if r.get("task_ref") in task_id_by_ref]
+        tiles.append({**t, "rules": rules,
+                      "home_team_id": team_id_by_ref.get(t.get("home_team_ref"))})
+
+    saved_zones = spec.get("hotzones") or []
+    zones = []
+    if ev.starts_at is not None:
+        for z in saved_zones:
+            start = ev.starts_at + timedelta(seconds=int(z.get("offset_s") or 0))
+            if start >= ev.starts_at and (ev.ends_at is None or start < ev.ends_at):
+                zones.append({"region_key": z.get("region_key"),
+                              "starts_at": start.timestamp(), "hours": z.get("hours")})
+    lost = len(saved_zones) - len(zones)
+    if lost:
+        skipped.append({
+            "index": -2, "label": "Hot zones",
+            "reason": (f"{lost} of {len(saved_zones)} fall outside the new dates and were "
+                       "left out." if ev.starts_at is not None else
+                       "They need a start date, so they were left out.")
+                      + " Plan them in the map designer."})
+
+    clean, errors = validate_map({"regions": spec.get("regions"), "tiles": tiles,
+                                  "edges": spec.get("edges"), "hotzones": zones})
+    if errors:
+        abort_problem(422, "Map no longer valid", " ".join(errors[:5]))
+    map_row = ensure_map(s, ev.id)
+    map_row.settings = json.dumps(conquest_settings(spec.get("settings")))
+    art = spec.get("art") if isinstance(spec.get("art"), dict) else {}
+    for key in _CONQUEST_ART_KEYS:
+        setattr(map_row, key, art.get(key))
+    _write_map(s, ev, user_id, clean, preset=spec.get("preset"))
 
 
 def _instantiate_competition(s, ev: Event, kind: str, spec, skipped: list[dict]) -> bool:
@@ -810,15 +938,6 @@ async def save_event_template(event_id: int):
         with db_session() as s:
             ev = _load_event_or_404(s, event_id)
             _assert_event_admin(s, user_id, ev)
-            if (getattr(ev, "kind", None) or "standard") == "conquest":
-                # The map (regions, tiles, rules) isn't part of the snapshot
-                # yet, so a template would come back as a map-less Conquest
-                # with a pile of loose tile tasks.
-                abort_problem(
-                    422, "Templates not supported",
-                    "Conquest events can't be saved as templates yet. Start a new "
-                    "one from the Gielinor preset instead.")
-
             payload = snapshot_event(s, ev)
             if not include_teams:
                 payload["teams"] = []
@@ -987,6 +1106,7 @@ async def instantiate_event_template(template_id: int):
                 ends_at=_dt(body.get("ends_at")),
                 include_teams=include_teams,
                 superadmin=superadmin,
+                user_id=user_id,
             )
             tmpl.times_used = int(tmpl.times_used or 0) + 1
             discord = (apply_template_discord(s, ev, payload.get("discord"), user_id=user_id)

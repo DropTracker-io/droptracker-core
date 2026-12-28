@@ -151,7 +151,7 @@ def apply_election(session, event_id: int, team_id: int) -> Optional[int]:
     # pre-lock snapshot under REPEATABLE READ.
     members = (session.query(EventTeamMember)
                .filter(EventTeamMember.team_id == team_id)
-               .with_for_update()
+               .populate_existing().with_for_update()
                .all())
     current_leader = next(
         (m.player_id for m in members if m.role == "leader"), None)
@@ -160,7 +160,7 @@ def apply_election(session, event_id: int, team_id: int) -> Optional[int]:
         for v in session.query(EventLeaderVote)
         .filter(EventLeaderVote.event_id == event_id,
                 EventLeaderVote.team_id == team_id)
-        .with_for_update()
+        .populate_existing().with_for_update()
         .all()
     ]
     winner = tally_election(votes, current_leader)

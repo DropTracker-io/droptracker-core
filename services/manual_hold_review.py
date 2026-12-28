@@ -42,7 +42,7 @@ def _load(session, notification_id: int, group_id: int, lock: bool = True):
                  NotificationQueue.group_id == int(group_id),
                  NotificationQueue.notification_type.in_(HOLD_TYPES)))
     if lock:
-        q = q.with_for_update()
+        q = q.populate_existing().with_for_update()
     row = q.first()
     if row is None:
         raise HoldReviewError(404, "Not found",

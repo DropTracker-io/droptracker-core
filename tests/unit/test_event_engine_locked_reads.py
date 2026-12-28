@@ -120,3 +120,27 @@ def test_every_progress_and_score_lock_refreshes(name):
             line = source.count("\n", 0, m.start()) + 1
             assert ".populate_existing()" in source[start:m.start()], f"{name}:{line}"
     assert locks
+
+
+@pytest.mark.parametrize("path,least", [
+    ("services/conquest_engine.py", 11), ("services/boardgame_engine.py", 4),
+    ("services/boardgame_shop.py", 14), ("services/event_review.py", 3),
+    ("services/event_point_awards.py", 1), ("services/manual_hold_review.py", 1),
+    ("web_api/routes/event_admin.py", 3), ("web_api/routes/event_prizes.py", 3),
+    ("web_api/event_leadership.py", 2),
+])
+def test_every_row_lock_in_the_other_event_types_refreshes(path, least):
+    """Same rule for every whole-row lock. Locks that select single columns
+    (``query(Event.id)``) always return fresh values and need nothing."""
+    with open(os.path.join(_ROOT, path)) as f:
+        source = f.read()
+    refreshed = 0
+    for m in re.finditer(r"\.with_for_update\(", source):
+        if source[:m.start()].endswith(".populate_existing()"):
+            refreshed += 1
+            continue
+        start = source.rfind(".query(", 0, m.start())
+        line = source.count("\n", 0, m.start()) + 1
+        assert re.match(r"\.query\(\w+\.\w+\)", source[start:]) and \
+            m.start() - start < 420, f"{path}:{line} locks a row without populate_existing()"
+    assert refreshed >= least

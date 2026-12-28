@@ -473,7 +473,7 @@ def award_coins(session, event_id: int, team, delta: int, reason: str,
     delta = int(delta)
     locked = (session.query(EventTeam)
               .filter(EventTeam.id == team.id)
-              .with_for_update().first())
+              .populate_existing().with_for_update().first())
     row = locked if locked is not None else team
     balance = int(row.coins or 0) + delta
     row.coins = balance
@@ -780,7 +780,7 @@ def perform_roll(session, redis_conn, event_id: int, team_id: int,
     # roadblocks/tolls consumed twice.
     pos = (session.query(EventBoardPosition)
            .filter(EventBoardPosition.team_id == team_id)
-           .with_for_update().first())
+           .populate_existing().with_for_update().first())
     if pos is None or pos.event_id != event_id:
         return None
     if pos.status not in ("awaiting_roll", "blocked"):
@@ -1252,7 +1252,7 @@ def admin_move_team(session, event_id: int, team_id: int, dest: int, *,
     pos = (session.query(EventBoardPosition)
            .filter(EventBoardPosition.team_id == team_id,
                    EventBoardPosition.event_id == event_id)
-           .with_for_update().first())
+           .populate_existing().with_for_update().first())
     if pos is None:
         raise BoardMoveError(404, "No board position", "That team has no board state.")
     if pos.status == "finished":
@@ -1445,7 +1445,7 @@ def mercy_sweep(session, redis_conn, now: Optional[datetime] = None) -> list:
         # a second roll.
         pos = (session.query(EventBoardPosition)
                .filter(EventBoardPosition.team_id == pos.team_id)
-               .with_for_update()
+               .populate_existing().with_for_update()
                .first())
         if pos is None or pos.status != "active":
             continue

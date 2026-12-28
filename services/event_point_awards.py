@@ -549,7 +549,7 @@ def load_config_row(session, event_id: int, group_id: int, *, for_update: bool =
         EventPointConfig.event_id == event_id,
         EventPointConfig.group_id == group_id)
     if for_update:
-        q = q.with_for_update()
+        q = q.populate_existing().with_for_update()
     return q.first()
 
 

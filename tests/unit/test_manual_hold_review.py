@@ -93,6 +93,9 @@ class _Q:
     def filter(self, *a, **k):
         return self
 
+    def populate_existing(self):
+        return self
+
     def with_for_update(self):
         return self
 

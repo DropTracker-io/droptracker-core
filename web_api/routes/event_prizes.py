@@ -210,7 +210,7 @@ def _bank_transfer_for(s, row: EventBuyin, lock: bool = False):
         GroupBankEntry.kind == "event_transfer",
     )
     if lock:
-        q = q.with_for_update()
+        q = q.populate_existing().with_for_update()
     return q.first()
 
 
@@ -505,7 +505,7 @@ async def update_buyin(event_id: int, buyin_id: int):
             row = (
                 s.query(EventBuyin)
                 .filter(EventBuyin.id == buyin_id, EventBuyin.event_id == event_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first()
             )
             if not row:
@@ -594,7 +594,7 @@ async def delete_buyin(event_id: int, buyin_id: int):
             row = (
                 s.query(EventBuyin)
                 .filter(EventBuyin.id == buyin_id, EventBuyin.event_id == event_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first()
             )
             if not row:

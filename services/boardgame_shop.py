@@ -134,7 +134,7 @@ def _absorb_defense(session, event_id: int, target_team_id: int,
                       EventBoardEffect.target_team_id == target_team_id,
                       EventBoardEffect.effect_type == "shield",
                       EventBoardEffect.status == "active")
-              .with_for_update().first())
+              .populate_existing().with_for_update().first())
     if shield is not None:
         shield.status = "consumed"
         session.flush()
@@ -146,7 +146,7 @@ def _absorb_defense(session, event_id: int, target_team_id: int,
                      EventBoardEffect.target_team_id == target_team_id,
                      EventBoardEffect.effect_type == "ward",
                      EventBoardEffect.status == "active")
-             .with_for_update().all())
+             .populate_existing().with_for_update().all())
     for ward in wards:
         blocks = _cfg(ward.effect_config).get("blocks")
         if not isinstance(blocks, list):
@@ -213,7 +213,7 @@ def _restock_rotation(session, event_id: int) -> None:
 
     rows = (session.query(EventShopRotation)
             .filter(EventShopRotation.event_id == event_id)
-            .with_for_update().all())
+            .populate_existing().with_for_update().all())
     for r in rows:
         if r.stock_per_refresh is not None:
             r.stock = r.stock_per_refresh
@@ -271,7 +271,7 @@ def maybe_refresh_shop(session, event_id: int,
         if config.shop_refreshed_turn is None:
             locked = (session.query(EventBoardConfig)
                       .filter(EventBoardConfig.event_id == event_id)
-                      .with_for_update().first())
+                      .populate_existing().with_for_update().first())
             if locked is not None and locked.shop_refreshed_turn is None:
                 locked.shop_refreshed_turn = current_turn
                 locked.shop_refreshed_at = now
@@ -282,7 +282,7 @@ def maybe_refresh_shop(session, event_id: int,
         # Due: re-check under a row lock (another reader may have beaten us).
         locked = (session.query(EventBoardConfig)
                   .filter(EventBoardConfig.event_id == event_id)
-                  .with_for_update().first())
+                  .populate_existing().with_for_update().first())
         if locked is None:
             return False
         current_turn = _max_turn(session, event_id)
@@ -299,7 +299,7 @@ def maybe_refresh_shop(session, event_id: int,
     if config.shop_next_refresh_at is None:
         locked = (session.query(EventBoardConfig)
                   .filter(EventBoardConfig.event_id == event_id)
-                  .with_for_update().first())
+                  .populate_existing().with_for_update().first())
         if locked is not None and locked.shop_next_refresh_at is None:
             locked.shop_refreshed_at = now
             locked.shop_next_refresh_at = now + _time_refresh_delta(
@@ -310,7 +310,7 @@ def maybe_refresh_shop(session, event_id: int,
         return False
     locked = (session.query(EventBoardConfig)
               .filter(EventBoardConfig.event_id == event_id)
-              .with_for_update().first())
+              .populate_existing().with_for_update().first())
     if locked is None or (locked.shop_next_refresh_at is not None
                           and now < locked.shop_next_refresh_at):
         return False
@@ -509,7 +509,7 @@ def buy_item(session, event_id: int, team_id: int, shop_item_id: int,
 
     team = (session.query(EventTeam)
             .filter(EventTeam.id == team_id)
-            .with_for_update()
+            .populate_existing().with_for_update()
             .first())
     if team is None or team.event_id != event_id:
         raise ShopError(404, "Team not found", "No such team in this event.")
@@ -524,7 +524,7 @@ def buy_item(session, event_id: int, team_id: int, shop_item_id: int,
     rot = (session.query(EventShopRotation)
            .filter(EventShopRotation.event_id == event_id,
                    EventShopRotation.shop_item_id == shop_item_id)
-           .with_for_update()
+           .populate_existing().with_for_update()
            .first())
     if rot is not None and rot.stock is not None:
         if rot.stock <= 0:
@@ -598,7 +598,7 @@ def use_item(session, redis_conn, event_id: int, team_id: int,
 
     inv = (session.query(EventTeamInventory)
            .filter(EventTeamInventory.id == inventory_id)
-           .with_for_update()
+           .populate_existing().with_for_update()
            .first())
     if inv is None or inv.event_id != event_id or inv.team_id != team_id:
         raise ShopError(404, "Item not found", "That item is not in the team's bag.")
@@ -633,7 +633,7 @@ def use_item(session, redis_conn, event_id: int, team_id: int,
 
     pos = (session.query(EventBoardPosition)
            .filter(EventBoardPosition.team_id == team_id)
-           .with_for_update()
+           .populate_existing().with_for_update()
            .first())
     if pos is None:
         raise ShopError(409, "No board state", "The team has no board position.")
@@ -1006,7 +1006,7 @@ def _use_freeze_opponent(session, redis_conn, event_id, team_id, pos, item,
     # SH5: lock the target position (see _resolve_offensive_target).
     tpos = (session.query(EventBoardPosition)
             .filter(EventBoardPosition.team_id == target_team)
-            .with_for_update().first())
+            .populate_existing().with_for_update().first())
     if tpos is None or tpos.event_id != event_id:
         raise ShopError(404, "Bad target", "That team is not on this board.")
     if tpos.status == "finished":
@@ -1103,7 +1103,7 @@ def _resolve_offensive_target(session, event_id, team_id, target):
     # same team serialize (no double-steal / double-knockback lost updates).
     tpos = (session.query(EventBoardPosition)
             .filter(EventBoardPosition.team_id == target_team)
-            .with_for_update().first())
+            .populate_existing().with_for_update().first())
     if tpos is None or tpos.event_id != event_id:
         raise ShopError(404, "Bad target", "That team is not on this board.")
     if tpos.status == "finished":
@@ -1394,7 +1394,7 @@ def apply_task_choice(session, redis_conn, event_id: int, team_id: int,
 
     pos = (session.query(EventBoardPosition)
            .filter(EventBoardPosition.team_id == team_id)
-           .with_for_update().first())
+           .populate_existing().with_for_update().first())
     if pos is None or pos.event_id != event_id:
         raise ShopError(404, "No board state", "The team has no board position.")
     if not pos.pending_choice:
