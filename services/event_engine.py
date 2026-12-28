@@ -4126,7 +4126,7 @@ def evaluate_bingo_bonuses(session, event: dict, team_id: int,
     # that waited here sees the winner's committed rows instead of its own
     # pre-lock snapshot (which is exactly the double-award).
     team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-            .with_for_update().first())  # doubles as the P0-7 score lock
+            .populate_existing().with_for_update().first())  # doubles as the P0-7 score lock
 
     cells = session.query(EventBingoCell).filter(
         EventBingoCell.event_id == event["id"]).all()
@@ -4966,7 +4966,7 @@ def _apply_loot_sweep(session, redis_conn, event: dict, task: dict, completion,
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first())
     if progress is None:
         progress = EventProgress(
@@ -4994,7 +4994,7 @@ def _apply_loot_sweep(session, redis_conn, event: dict, task: dict, completion,
     if delta and team_id is not None:
         lead_before = _leader_snapshot(session, event)
         team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
         if team is not None:
             team.score = round(float(team.score or 0) + delta, 2)
             team_score = team.score
@@ -5178,7 +5178,7 @@ def _revoke_loot_sweep(session, event: dict, task: dict, team_id, completion) ->
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first())
     previous_total = round(float(progress.progress or 0), 2) if progress is not None else 0.0
     new_total = _loot_sweep_score(session, task, team_id)["total"]
@@ -5196,7 +5196,7 @@ def _revoke_loot_sweep(session, event: dict, task: dict, team_id, completion) ->
     team_score = None
     if delta and team_id is not None:
         team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
         if team is not None:
             team.score = round(float(team.score or 0) + delta, 2)
             team_score = team.score
@@ -5485,7 +5485,7 @@ def _set_competition_team_score(session, team_id, value):
     from db.models import EventTeam
 
     team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-            .with_for_update().first())  # P0-7: locked score RMW
+            .populate_existing().with_for_update().first())  # P0-7: locked score RMW
     if team is None:
         return None
     value = round(float(value or 0), 2)
@@ -5534,7 +5534,7 @@ def recompute_competition_teams(session, event_id: int, team_ids=None) -> dict:
         progress = (session.query(EventProgress)
                     .filter(EventProgress.task_id == task["id"],
                             EventProgress.team_id == tid)
-                    .with_for_update().first())
+                    .populate_existing().with_for_update().first())
         if progress is not None and float(progress.progress or 0) != float(gained):
             progress.progress = gained
     session.flush()
@@ -5625,7 +5625,7 @@ def _apply_competition(session, redis_conn, event: dict, task: dict, completion,
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first())
     if progress is None:
         progress = EventProgress(
@@ -5896,7 +5896,7 @@ def _revoke_competition(session, event: dict, task: dict, team_id, completion) -
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first())
     curr_fold, config = _competition_fold(session, task, team_id)
     curr_gained, curr_total = team_totals(curr_fold, config)
@@ -5960,10 +5960,14 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
     # P0-7: locked read — progress is a read-modify-write shared between the
     # consumer and webapi confirm/revoke flows; unlocked, one side's update
     # silently overwrites the other's under REPEATABLE READ.
+    # populate_existing: record_match already loaded this row, and without it
+    # the lock returns that copy unrefreshed. Two teammates' kills in the same
+    # second then both read 499 and both completed "500 kills" (event 281).
+    # Every progress/score lock in this file needs it for the same reason.
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first())
     if progress is None:
         progress = EventProgress(
@@ -6085,7 +6089,7 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
         lead_before = _leader_snapshot(session, event)
     if points and team_id is not None:
         team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
         if team is not None:
             team.score = int(team.score or 0) + points
             team_score = team.score
@@ -7087,7 +7091,7 @@ def _unwind_bonuses(session, event: dict, team_id: int) -> list:
         revoked.append(row.note)
     if delta:
         team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
         if team is not None:
             team.score = int(team.score or 0) - delta
     return revoked
@@ -7207,7 +7211,7 @@ def _revoke_ledger_row(session, completion) -> Optional[dict]:
         team_score = None
         if team_id is not None:
             team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
             if team is not None:
                 team.score = int(team.score or 0) - max(int(completion.quantity or 0), 0)
                 team_score = team.score
@@ -7253,7 +7257,7 @@ def _revoke_ledger_row(session, completion) -> Optional[dict]:
     progress = (session.query(EventProgress)
                 .filter(EventProgress.task_id == task["id"],
                         EventProgress.team_id == team_id)
-                .with_for_update()
+                .populate_existing().with_for_update()
                 .first())
     was_completed = bool(progress.completed) if progress is not None else False
     threshold = effective_threshold(session, task, team_id)
@@ -7283,7 +7287,7 @@ def _revoke_ledger_row(session, completion) -> Optional[dict]:
     # the surviving ledger no longer reaches (0, 1 or several).
     if points and team_id is not None and new_count != old_count:
         team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
         if team is not None:
             team.score = int(team.score or 0) + points * (new_count - old_count)
             team_score = team.score
@@ -7319,7 +7323,7 @@ def _revoke_ledger_row(session, completion) -> Optional[dict]:
         revoked_bonuses = _unwind_bonuses(session, event, team_id)
         if revoked_bonuses:
             team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
             if team is not None:
                 team_score = int(team.score or 0)
 
@@ -7551,7 +7555,7 @@ def sync_repeat_flags(session, event_row, task_row, old_task: dict) -> dict:
     for progress in (session.query(EventProgress)
                      .filter(EventProgress.task_id == task["id"])
                      .order_by(EventProgress.team_id.asc())
-                     .with_for_update().all()):
+                     .populate_existing().with_for_update().all()):
         was = bool(progress.completed)
         laps = _tr.completion_count(progress.progress, old_threshold, was, old_cap)
         if _tr.is_repeatable(new_cap):
@@ -7726,7 +7730,7 @@ def _recompute_task_rollups(session, event_row, task_row, *,
         progress = (session.query(EventProgress)
                     .filter(EventProgress.task_id == task["id"],
                             EventProgress.team_id == team_id)
-                    .with_for_update()
+                    .populate_existing().with_for_update()
                     .first())
         was_completed = bool(progress.completed) if progress is not None else False
 
@@ -7750,7 +7754,7 @@ def _recompute_task_rollups(session, event_row, task_row, *,
                 if announce_lead and lead_before is _NO_LEAD_SNAPSHOT:
                     lead_before = _leader_snapshot(session, event)
                 team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                        .with_for_update().first())  # P0-7: locked score RMW
+                        .populate_existing().with_for_update().first())  # P0-7: locked score RMW
                 if team is not None:
                     team.score = round(float(team.score or 0) + delta, 2)
                     team_score = team.score
@@ -7812,7 +7816,7 @@ def _recompute_task_rollups(session, event_row, task_row, *,
             if announce_lead and lead_before is _NO_LEAD_SNAPSHOT:
                 lead_before = _leader_snapshot(session, event)
             team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                    .with_for_update().first())  # P0-7: locked score RMW
+                    .populate_existing().with_for_update().first())  # P0-7: locked score RMW
             if team is not None:
                 team.score = int(team.score or 0) + score_delta
                 team_score = team.score

@@ -203,6 +203,9 @@ class _Q:
     def order_by(self, *a):
         return self
 
+    def populate_existing(self):
+        return self
+
     def with_for_update(self, *a, **k):
         return self
 

@@ -112,6 +112,7 @@ def _apply(config, prev_counts, curr_counts, matched, message_config=None):
         def query(self, model):
             first = progress if model is _Progress else team
             inner = SimpleNamespace(first=lambda: first)
+            inner.populate_existing = lambda: inner
             inner.with_for_update = lambda *a, **k: inner  # P0-7 locked reads
             return SimpleNamespace(filter=lambda *a, **k: inner)
 

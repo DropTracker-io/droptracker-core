@@ -196,7 +196,7 @@ def sync_partial_points(session, event, *, task_ids: Optional[Iterable[int]] = N
         if not delta:
             continue
         team = (session.query(EventTeam).filter(EventTeam.id == team_id)
-                .with_for_update().first())  # P0-7: locked score RMW
+                .populate_existing().with_for_update().first())  # P0-7: locked score RMW
         if team is not None:
             _set_score(team, delta)
     session.flush()

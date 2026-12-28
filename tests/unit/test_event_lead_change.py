@@ -178,6 +178,9 @@ class _Q:
                 rows = [r for r in rows if getattr(r, p.name, None) == p.value]
         return _Q(rows)
 
+    def populate_existing(self):
+        return self
+
     def with_for_update(self, *a, **k):
         return self
 

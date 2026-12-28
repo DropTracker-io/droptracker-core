@@ -63,6 +63,9 @@ class _Q:
     def join(self, *a, **k):
         return self
 
+    def populate_existing(self):
+        return self
+
     def with_for_update(self, *a, **k):
         return self
 

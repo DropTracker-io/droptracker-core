@@ -133,6 +133,9 @@ class FakeQuery:
                 out.append(r)
         return FakeQuery(out)
 
+    def populate_existing(self):
+        return self
+
     def with_for_update(self):
         return self
 
