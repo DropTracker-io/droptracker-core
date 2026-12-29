@@ -1297,7 +1297,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "label": "Nickname format",
         "category": "profile",
         "type": "select",
-        "help": "Used while the setting above is on. rsn: the claimed account's name. main_alts: the member's main account, then their other accounts in this clan, like \"Main | Alt\". Members pick their main in their account settings. Hidden accounts are never shown, and a name that doesn't fit Discord's 32 characters is left out. Changing this renames members who already claimed an account. Not used where GuildTracker sets the nicknames.",
+        "help": "Used while the setting above is on. Main and alts puts the member's main account first, then their other accounts in this clan. Members pick their main in their account settings. Hidden accounts are never shown, and a name that doesn't fit Discord's 32 characters is left out. Changing this renames members who already claimed an account. Not used where GuildTracker sets the nicknames.",
         "default": "rsn",
         "options": ["rsn", "main_alts"],
     },
@@ -1785,6 +1785,10 @@ GROUP_CONFIG_FIELDS += [
         "default": False,
     },
 ]
+
+# Keys the website's registry leaves out on purpose. submit_panel_channel only
+# asks the bot for a new Submit card; the website edits the cards themselves.
+BOT_ONLY_KEYS = {"submit_panel_channel"}
 
 # Fields with a ``hardcore_`` mirror: every seasonal mirror, plus the drop
 # threshold, level minimum and the notification channels, so a group can send

@@ -204,6 +204,8 @@ class TestRegistry:
         expected = (set(base_keys) | {f"seasonal_{k}" for k in mirror_keys}
                     | {f"hardcore_{k}" for k in hardcore_keys})
         got = set(reg.all_config_keys())
+        assert not expected & reg.BOT_ONLY_KEYS
+        expected |= reg.BOT_ONLY_KEYS
         assert got == expected, f"missing={expected - got} extra={got - expected}"
 
     @pytest.mark.skipif(
@@ -238,6 +240,8 @@ class TestRegistry:
 
         for field in reg.GROUP_CONFIG_FIELDS:
             key = field["key"]
+            if key in reg.BOT_ONLY_KEYS:
+                continue
             assert key in ts_meta, f"{key} missing from TS registry"
             for attr in ("label", "category", "help"):
                 assert field.get(attr) == ts_meta[key][attr], (

@@ -269,7 +269,7 @@
   "Set member nicknames to their RSN",
   "Sets members' server nicknames to their claimed RuneScape name. Turning this on renames everyone in this group who has already claimed an account, and anyone who claims one later (with /claim-rsn or on the website) is renamed as they do. The bot needs the Manage Nicknames permission, and its role must sit above the member's highest role. It can't rename the server owner.",
   "Nickname format",
-  "Used while the setting above is on. rsn: the claimed account's name. main_alts: the member's main account, then their other accounts in this clan, like \"Main | Alt\". Members pick their main in their account settings. Hidden accounts are never shown, and a name that doesn't fit Discord's 32 characters is left out. Changing this renames members who already claimed an account. Not used where GuildTracker sets the nicknames.",
+  "Used while the setting above is on. Main and alts puts the member's main account first, then their other accounts in this clan. Members pick their main in their account settings. Hidden accounts are never shown, and a name that doesn't fit Discord's 32 characters is left out. Changing this renames members who already claimed an account. Not used where GuildTracker sets the nicknames.",
   "Auto-add WiseOldMan members",
   "Creates DropTracker profiles ahead of time for everyone in this group's linked WiseOldMan group, so members join this group automatically the moment they install the plugin — instead of waiting up to an hour for the next member sync.",
   "Export API key",
