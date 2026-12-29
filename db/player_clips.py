@@ -2,13 +2,14 @@
 
 The plugin's recorder uploads what the game drew around the player as rows of
 numbers (gzipped JSON, usually under 100 KB). That file is all we keep. Only
-when the owner opens a clip is it turned into something the browser can play,
-on the dev box, and that much larger result is thrown away again when nobody
-watches it (``scripts/convert_player_clips.py``).
+when the owner opens a clip is it turned into something the browser can play, on the
+rented machines that also make the videos (``db.clip_videos`` starts them), and
+that much larger result is thrown away again when nobody watches it.
 
 Files, under ``CLIP_ROOT``::
 
     queue/{clip id}                 waiting to be converted; holds the player id
+    claims/{clip id}                a machine is on it; holds how many have been
     {player id}/{clip id}.json.gz   the recording
     {player id}/{clip id}.bundle.gz the playable version
     {player id}/{clip id}.json      what the converter said about it
@@ -19,16 +20,18 @@ Files, under ``CLIP_ROOT``::
 players' names and chat, which only the player's own clan may ever see; the
 converter leaves them out of the ordinary playable version. ``CLIP_ROOT`` itself is closed to other accounts on
 the box (mode 2770), and the folders inside are open so that the intake API,
-the web API and the converter, which run as two different users, can all
-remove each other's files.
+the web API and the core bot, which run as two different users, can all remove
+each other's files.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
 import secrets
 import shutil
+import time
 import zlib
 from datetime import datetime, timezone
 
@@ -49,7 +52,19 @@ MIN_FREE_BYTES = 20 * 1024 ** 3
 #: Clips waiting for the converter: for one user, and altogether.
 MAX_WAITING_USER, MAX_WAITING = 3, 40
 
+#: What a converter may send back; our nginx takes 16 MB.
+MAX_BUNDLE_BYTES = 15_000_000
+#: A machine silent for this long has lost the clip, and how many may try.
+CLAIM_SECONDS, MAX_CLAIMS = 6 * 60, 2
+#: Nobody waits longer than this for a machine to take a clip.
+QUEUE_SECONDS = 20 * 60
+#: A playable clip or video nobody has opened for this long is deleted (the
+#: recording stays). Group files go once posted; theirs is for ones left behind.
+KEEP_DAYS, KEEP_GROUP_DAYS = 7, 1
+KEEP_BYTES = 5 * 1024 ** 3
+
 CLIP_ID = re.compile(r"\d{14}-[0-9a-f]{8}")
+_CONVERSION = re.compile(r"(\d{14}-[0-9a-f]{8})(\.group)?")
 _HEAD_BYTES = 20_000
 
 
@@ -80,6 +95,12 @@ def _queue_path(clip_id: str, group: bool = False) -> str:
     return os.path.join(CLIP_ROOT, "queue", clip_id + (".group" if group else ""))
 
 
+def _claim_path(name: str) -> str:
+    if not _CONVERSION.fullmatch(name):
+        raise ValueError("not a conversion")
+    return os.path.join(CLIP_ROOT, "claims", name)
+
+
 def _open_dir(path: str) -> None:
     """A folder both service accounts can write in, whatever the umask."""
     if not os.path.isdir(path):
@@ -97,6 +118,7 @@ def _write(path: str, data: bytes) -> None:
 def delete_files(player_id: int, clip_id: str) -> None:
     kinds = [group + kind for group in ("", ".group") for kind in (".bundle.gz", ".json", ".mp4")]
     for path in (_queue_path(clip_id), _queue_path(clip_id, group=True),
+                 _claim_path(clip_id), _claim_path(clip_id + ".group"),
                  *(clip_path(player_id, clip_id, kind) for kind in (".json.gz", *kinds))):
         try:
             os.unlink(path)
@@ -274,3 +296,168 @@ def request_conversion(s, clip) -> dict:
         raise ClipError(429, "busy", "Other clips are being prepared. Try again in a minute.")
     queue_conversion(clip.player_id, clip.id)
     return {"state": "waiting", "start": 0, "error": None}
+
+
+# --------------------------------------------------------------------------- #
+# Making them playable: the machines ask for a clip and send the result back
+# --------------------------------------------------------------------------- #
+def _queued() -> list[tuple[float, str]]:
+    """``(since, name)`` of every conversion asked for, oldest first."""
+    found = []
+    try:
+        entries = list(os.scandir(os.path.join(CLIP_ROOT, "queue")))
+    except FileNotFoundError:
+        return []
+    for entry in entries:
+        try:
+            if _CONVERSION.fullmatch(entry.name):
+                found.append((entry.stat().st_mtime, entry.name))
+        except FileNotFoundError:
+            pass
+    return sorted(found)
+
+
+def _claimed_since(name: str) -> float | None:
+    try:
+        return os.stat(_claim_path(name)).st_mtime
+    except FileNotFoundError:
+        return None
+
+
+def _asked_by(name: str) -> int | None:
+    """The player whose clip it is, or None when it is no longer asked for."""
+    try:
+        with open(os.path.join(CLIP_ROOT, "queue", name), encoding="ascii") as f:
+            return int(f.read())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def waiting_conversions(now: float | None = None) -> int:
+    """How many clips no machine is working on."""
+    now = now or time.time()
+    return sum(1 for _, name in _queued() if now - (_claimed_since(name) or 0) > CLAIM_SECONDS)
+
+
+def take_conversion(now: float | None = None) -> dict | None:
+    """The next clip for a machine to make playable, oldest first."""
+    now = now or time.time()
+    _open_dir(os.path.join(CLIP_ROOT, "claims"))
+    for _, name in _queued():
+        claim, tries = _claim_path(name), 1
+        since = _claimed_since(name)
+        if since is not None:
+            if now - since <= CLAIM_SECONDS:
+                continue
+            # Moved away first, so only one of two machines gets it.
+            old = f"{claim}.{secrets.token_hex(4)}"
+            try:
+                os.rename(claim, old)
+                with open(old, encoding="ascii") as f:
+                    tries = int(f.read() or 1) + 1
+                os.unlink(old)
+            except (FileNotFoundError, ValueError):
+                continue
+        if tries > MAX_CLAIMS:
+            fail_conversion(name, "the converter never answered", retry=True)
+            continue
+        try:
+            with open(claim, "x", encoding="ascii") as f:
+                f.write(str(tries))
+        except FileExistsError:
+            continue
+        match = _CONVERSION.fullmatch(name)
+        player_id = _asked_by(name)
+        if player_id is None or not os.path.isfile(clip_path(player_id, match[1], ".json.gz")):
+            _settle(name)  # Deleted while it waited.
+            continue
+        return {"id": name, "group": bool(match[2]), "max_bytes": MAX_BUNDLE_BYTES}
+    return None
+
+
+def conversion_source(name: str) -> str | None:
+    """The recording, for the machine that is working on it."""
+    match = _CONVERSION.fullmatch(name)
+    player_id = _asked_by(name) if match and _claimed_since(name) else None
+    if player_id is None:
+        return None
+    path = clip_path(player_id, match[1], ".json.gz")
+    return path if os.path.isfile(path) else None
+
+
+def _settle(name: str) -> None:
+    for path in (os.path.join(CLIP_ROOT, "queue", name), _claim_path(name)):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def _moments(source: str) -> list:
+    """The clip's own list, ``[type, name, guid, ms]`` each: the start of the file."""
+    try:
+        with gzip.open(source) as f:
+            text = f.read(200_000).decode("utf-8", "ignore")
+        at = text.index('"moments":') + len('"moments":')
+        return json.JSONDecoder().raw_decode(text, at)[0][:20]
+    except (OSError, EOFError, ValueError, TypeError, zlib.error):
+        return []
+
+
+def finish_conversion(name: str, bundle: bytes, start: int) -> None:
+    """Keep the playable file a machine sent. :class:`ClipError` if refused."""
+    source = conversion_source(name)
+    if source is None:
+        raise ClipError(404, "gone", "No such job.")
+    if len(bundle) > MAX_BUNDLE_BYTES:
+        raise ClipError(413, "too_large", "The clip is too large.")
+    if bundle[:2] != b"\x1f\x8b":
+        raise ClipError(422, "not_a_clip", "That is not a playable clip.")
+    made = os.path.join(os.path.dirname(source), name)
+    _write(made + ".bundle.gz", bundle)
+    _write(made + ".json", json.dumps({"from": max(0, int(start)), "moments": _moments(source)}).encode())
+    _settle(name)
+
+
+def fail_conversion(name: str, error: str, *, retry: bool) -> None:
+    """Note that a clip could not be made playable. ``retry``: not its fault."""
+    player_id = _asked_by(name)
+    if player_id is not None and os.path.isdir(player_dir(player_id)):
+        _write(os.path.join(player_dir(player_id), name + ".json"),
+               json.dumps({"error": error[:300], "retry": retry}).encode())
+    _settle(name)
+
+
+def expire_conversions(now: float | None = None) -> None:
+    """Let go of clips no machine came for, so the page can offer another try."""
+    now = now or time.time()
+    for since, name in _queued():
+        if now - since > QUEUE_SECONDS and _claimed_since(name) is None:
+            fail_conversion(name, "the converter could not be reached", retry=True)
+
+
+def prune(now: float | None = None) -> None:
+    """Delete what can be made again: playable clips and videos nobody opens."""
+    now, found = now or time.time(), []
+    try:
+        folders = [e.path for e in os.scandir(CLIP_ROOT) if e.is_dir() and e.name.lstrip("-").isdigit()]
+    except FileNotFoundError:
+        return
+    for folder in folders:
+        for entry in os.scandir(folder):
+            if entry.name.endswith((".bundle.gz", ".mp4")):
+                try:
+                    stat = entry.stat()
+                except FileNotFoundError:
+                    continue
+                found.append((stat.st_mtime, stat.st_size, entry.path))
+    total = 0
+    for watched, size, path in sorted(found, reverse=True):
+        total += size
+        days = KEEP_GROUP_DAYS if ".group." in os.path.basename(path) else KEEP_DAYS
+        if now - watched > days * 86400 or total > KEEP_BYTES:
+            for gone in (path, path.replace(".bundle.gz", ".json") if path.endswith(".bundle.gz") else path):
+                try:
+                    os.unlink(gone)
+                except FileNotFoundError:
+                    pass

@@ -31,6 +31,7 @@ from quart import Blueprint, jsonify, request
 from quart_rate_limiter import rate_limit
 
 from api.core import get_db_session
+from utils import group_config
 
 plugin_admin_bp = Blueprint("plugin_admin", __name__)
 
@@ -228,6 +229,15 @@ def _option_label(value) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _release_lock(s, field, is_on: bool):
+    """Why this setting can't be turned on yet, or None. One that is already
+    on stays editable, so it can be turned off."""
+    from utils.plugin_release import waiting_for
+
+    version = None if is_on else waiting_for(field, s)
+    return f"Available once plugin version {version} is out." if version else None
+
+
 def _hof_locked(s, user_id: int, group_id: int) -> bool:
     try:
         from web_api.deps import is_superadmin, load_user
@@ -343,6 +353,8 @@ def _settings_payload(s, user_id: int, group, errors=None) -> dict:
         locked_reason = None
         if field["key"] in HALL_OF_FAME_CONFIG_KEYS and hof_locked:
             locked_reason = LOCKED_HOF
+        elif field.get("min_plugin"):
+            locked_reason = _release_lock(s, field, bool(values.get(key)))
         options = []
         if stored_type in _AS_TYPE and editable:
             options = _picker_options(s, stored_type, field, cache)
@@ -415,6 +427,11 @@ def _validate(s, user_id: int, group_id: int, changes: dict) -> dict:
                 hof_locked = _hof_locked(s, user_id, group_id)
             if hof_locked:
                 errors[key] = LOCKED_HOF
+                continue
+        if field.get("min_plugin") and group_config.is_truthy(value):
+            locked = _release_lock(s, field, group_config.is_truthy(group_config.get(s, group_id, key)))
+            if locked:
+                errors[key] = locked
                 continue
         try:
             coerce_to_storage(key, _from_client(field.get("type"), value))

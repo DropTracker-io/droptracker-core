@@ -282,6 +282,18 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
             {"value": "pvp", "label": "PvP"},
         ],
     },
+    # db/clip_videos.py. ``min_plugin``: can't be turned on until that plugin
+    # version is out (utils/plugin_release.waiting_for). A clan that has it on
+    # already keeps it and can turn it off.
+    {
+        "key": "post_clip_videos",
+        "label": "Add video clips to notifications",
+        "category": "style",
+        "type": "boolean",
+        "help": "When a member records a clip with the DropTracker plugin, a short video of the moment is added to the post about a minute later. The video shows nearby players and their names, but no chat. Members choose in the plugin whether they record.",
+        "default": False,
+        "min_plugin": "6.1.50",
+    },
     # services/combined_notifications.py
     {
         "key": "combine_notification_types",

@@ -23,9 +23,12 @@ It only ever moves the version forward, and only to exactly what the hub pins.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import Any, Optional, Tuple
+
+log = logging.getLogger(__name__)
 
 HUB_PIN_URL = "https://raw.githubusercontent.com/runelite/plugin-hub/master/plugins/droptracker"
 BUILD_FILE_URL = "https://raw.githubusercontent.com/{repo}/{commit}/build.gradle"
@@ -133,6 +136,35 @@ def advertised_row(db_session):
     )
     filled = [row for row in rows if (row.config_value or "").strip()]
     return filled[-1] if filled else None
+
+
+def is_released(version: str, db_session=None) -> bool:
+    """Whether the advertised version is ``version`` or newer. False when
+    either cannot be read, so a setting waiting for it stays locked."""
+    from utils.plugin_versions import version_tuple
+
+    own = None
+    if db_session is None:
+        from db.models import Session
+
+        db_session = own = Session()
+    try:
+        row = advertised_row(db_session)
+        out, wanted = version_tuple(row.config_value if row is not None else None), version_tuple(version)
+        return out is not None and wanted is not None and out >= wanted
+    except Exception:
+        log.warning("could not read the released plugin version", exc_info=True)
+        return False
+    finally:
+        if own is not None:
+            own.close()
+
+
+def waiting_for(field, db_session=None) -> Optional[str]:
+    """The plugin version a clan setting (web_api/config_registry.py) still
+    waits for, from its ``min_plugin``; None when it can be used."""
+    version = (field or {}).get("min_plugin")
+    return version if version and not is_released(version, db_session) else None
 
 
 def sync(db_session, *, apply: bool, fetch=_fetch, min_players: int = MIN_PLAYERS) -> dict:

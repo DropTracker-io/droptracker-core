@@ -37,6 +37,7 @@ from db.group_rename import (
     rename_group,
 )
 from utils import group_config
+from utils.plugin_release import advertised_row, waiting_for
 from web_api.common import abort_problem, db_session, private_no_store, _rc
 from web_api.config_registry import (
     MANAGED_KEYS,
@@ -133,6 +134,20 @@ async def seasonal_status():
     return resp
 
 
+@config_bp.get("/plugin-release")
+async def plugin_release():
+    """The plugin version players can install. Public: the settings page locks
+    settings that wait for a newer one (``minPlugin`` in its registry)."""
+    def _read():
+        with db_session() as s:
+            row = advertised_row(s)
+            return (row.config_value or "").strip() if row is not None else None
+
+    resp = jsonify({"version": await asyncio.to_thread(_read)})
+    resp.headers["Cache-Control"] = "public, max-age=60"
+    return resp
+
+
 def _effective_stored_value(row: GroupConfiguration) -> str | None:
     """Mirror the HoF parser's precedence: config_value wins unless it's empty
     or suspiciously short, in which case the overflow long_value is used."""
@@ -188,6 +203,21 @@ async def get_group_config(group_id: int):
     return private_no_store(jsonify(payload))
 
 
+def _refuse_unreleased(group_id: int, body: dict) -> None:
+    """422 when ``body`` turns on a setting whose plugin version isn't out yet.
+    Turning one off, or saving one that is already on, is fine."""
+    wanted = [key for key, value in body.items()
+              if (get_config_field(key) or {}).get("min_plugin") and group_config.is_truthy(value)]
+    if not wanted:
+        return
+    with db_session() as s:
+        for key in wanted:
+            version = waiting_for(get_config_field(key), s)
+            if version and not group_config.is_truthy(group_config.get(s, group_id, key)):
+                abort_problem(422, "Setting not available yet",
+                              f"'{key}' can be turned on once plugin version {version} is out.")
+
+
 def apply_group_config_patch(user_id: int, group_id: int, body: dict) -> None:
     """PATCH /groups/{id}/config off the request: validates every key, then
     writes, audits and invalidates exactly as the site does. Also behind the
@@ -207,6 +237,8 @@ def apply_group_config_patch(user_id: int, group_id: int, body: dict) -> None:
                     user=user, permission="settings.edit")
 
         _check_hof()
+
+    _refuse_unreleased(group_id, body)
 
     # Pre-validate + coerce all provided keys before touching the DB.
     coerced = {}

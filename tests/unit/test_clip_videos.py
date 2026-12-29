@@ -33,6 +33,7 @@ def setup(root, s, monkeypatch):  # noqa: F811
                         "1" if group_id == 5 and key == cv.SETTING else None)
     monkeypatch.setattr(cv, "_next_wake", datetime.min)
     monkeypatch.setattr(cv, "_next_sync", datetime.min)
+    monkeypatch.setattr(cv, "_next_prune", datetime.max)
 
 
 def upload(s, player_id=1, moments=(DROP,)):  # noqa: F811
@@ -95,11 +96,12 @@ def test_from_message_to_video_and_gone_again(root, s, monkeypatch):  # noqa: F8
     assert (post.status, post.clip_id) == ("matched", clip_id)
     assert (root / "queue" / f"{clip_id}.group").read_text() == "1"
     assert cv.claim(s, NOW) is None
+    assert ("/m1/start", True) in calls and ("/m2/start", True) not in calls
 
     converted(root, clip_id)
     calls.clear()
     cv.tick(s)
-    assert ("/m1/start", True) in calls and ("/m2/start", True) not in calls
+    assert not calls, "the machine that prepared it asks for the video by itself"
     job = cv.claim(s, NOW)
     assert job == {"id": job["id"], "from": 1500, "name": "Mine", "moments": [DROP],
                    "max_bytes": cv.MAX_POST_BYTES}
@@ -268,3 +270,49 @@ async def test_only_the_machines_get_in(root, s, monkeypatch):  # noqa: F811
     assert (await client.post(f"/clip-render/{render_id}", headers=key, data=b"junk")).status_code == 422
     assert (await client.post(f"/clip-render/{render_id}", headers=key, data=MP4)).status_code == 200
     assert (await client.post(f"/clip-render/{render_id}", headers=key, data=MP4)).status_code == 404
+
+
+async def test_a_machine_makes_a_clip_playable(root, s, monkeypatch):  # noqa: F811
+    import api.routes.clip_render as route
+
+    monkeypatch.setattr(route, "get_db_session", lambda: s)
+    app = Quart(__name__)
+    app.register_blueprint(route.clip_render_bp)
+    client, key = app.test_client(), {"Authorization": "Bearer key"}
+    render = ready_render(root, s)
+    clip_id = upload(s)
+    pc.queue_conversion(1, clip_id)
+    path = f"/clip-render/prepare/{clip_id}"
+    for method, at in (("GET", path), ("POST", path), ("POST", path + "/failed")):
+        assert (await client.open(at, method=method)).status_code == 404  # No key.
+        assert (await client.open(at, method=method, headers=key)).status_code == 404  # Not claimed.
+
+    # Someone may be waiting to watch it, so it goes before the video.
+    job = await (await client.get("/clip-render/next?prepare=1", headers=key)).get_json()
+    assert job == {"kind": "prepare", "id": clip_id, "group": False, "max_bytes": pc.MAX_BUNDLE_BYTES}
+    assert (await (await client.get("/clip-render/next?prepare=1", headers=key)).get_json())["id"] == str(render.id)
+    got = await (await client.get(path, headers=key)).get_data()
+    assert got == (root / "1" / f"{clip_id}.json.gz").read_bytes()
+    assert (await client.post(path + "?from=900", headers=key, data=b"junk")).status_code == 422
+    assert (await client.post(path + "?from=900", headers=key, data=b"\x1f\x8bplay")).status_code == 200
+    assert pc.clip_state(1, clip_id)["start"] == 900
+
+    other = upload(s)
+    pc.queue_conversion(1, other)
+    assert (await client.get("/clip-render/next", headers=key)).status_code == 204  # An older worker.
+    await client.get("/clip-render/next?prepare=1", headers=key)
+    r = await client.post(f"/clip-render/prepare/{other}/failed", headers=key, data=b"no\nroom")
+    assert r.status_code == 200
+    assert (pc.clip_state(1, other)["error"], pc.clip_state(1, other)["retry"]) == ("no room", False)
+
+
+def test_an_opened_clip_starts_a_machine(root, s, monkeypatch):  # noqa: F811
+    calls = []
+    monkeypatch.setattr(cv, "_fly", lambda cfg, path, post=False: calls.append(path) or [])
+    clip_id = upload(s)
+    cv.tick(s)
+    assert "/m1/start" not in calls
+    (root / "render.json").write_text(json.dumps({**cv.config(), "paused": True}))
+    pc.queue_conversion(1, clip_id)
+    cv.tick(s)
+    assert "/m1/start" in calls, "opened clips work while videos are paused"

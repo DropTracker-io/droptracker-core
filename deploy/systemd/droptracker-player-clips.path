@@ -1,8 +1,0 @@
-[Unit]
-Description=DropTracker player clips: watch for clips to prepare
-
-[Path]
-DirectoryNotEmpty=/store/droptracker/disc/data/player_clips/queue
-
-[Install]
-WantedBy=multi-user.target

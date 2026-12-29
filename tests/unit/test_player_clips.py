@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import gzip
-import importlib.util
 import json
 import os
 import zlib
 from datetime import datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -148,79 +146,95 @@ def test_only_who_made_it_and_still_owns_the_account(root, s):
     assert pc.owned_clip(s, 7, clip_id) is None, "the next owner does not inherit clips"
 
 
-def load_converter(root):
-    spec = importlib.util.spec_from_file_location(
-        "convert_player_clips", Path(pc.__file__).parent.parent / "scripts" / "convert_player_clips.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.ROOT = root
-    return module
+PLAY = b"\x1f\x8bbundle"
 
 
-def test_open_convert_play_and_forget(root, s, monkeypatch):
-    conv = load_converter(root)
-    clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw(), custom=True))
+def test_open_convert_play_and_forget(root, s):
+    clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw([DROP]), custom=True))
+    assert pc.take_conversion() is None
     assert pc.request_conversion(s, clip)["state"] == "waiting"
     assert pc.request_conversion(s, clip)["state"] == "waiting"
-    assert [p.name for p in (root / "queue").iterdir()] == [clip.id]
+    assert pc.waiting_conversions() == 1
+    assert pc.conversion_source(clip.id) is None, "nobody was given it yet"
 
-    def away(*a, **k):
-        raise conv.Unreachable("the converter could not be reached")
-
-    monkeypatch.setattr(conv, "convert", away)
-    conv.main()
-    assert not list((root / "queue").iterdir()), "the path unit must not spin"
-    assert pc.clip_state(1, clip.id)["state"] == "failed"
-    assert pc.request_conversion(s, clip)["state"] == "waiting", "not the clip's fault: try again"
-
-    monkeypatch.setattr(conv, "convert", lambda clip_id, source, group: (1200, b"\x1f\x8bbundle"))
-    conv.main()
-    assert pc.request_conversion(s, clip) == {"state": "ready", "start": 1200, "error": None, "moments": []}
+    assert pc.take_conversion() == {"id": clip.id, "group": False, "max_bytes": pc.MAX_BUNDLE_BYTES}
+    assert pc.take_conversion() is None and pc.waiting_conversions() == 0
+    assert pc.conversion_source(clip.id).endswith(f"{clip.id}.json.gz")
+    with pytest.raises(pc.ClipError):
+        pc.finish_conversion(clip.id, b"junk", 0)
+    pc.finish_conversion(clip.id, PLAY, 1200)
+    assert pc.request_conversion(s, clip) == {"state": "ready", "start": 1200, "error": None, "moments": [DROP]}
+    assert not list((root / "queue").iterdir()) and not list((root / "claims").iterdir())
+    with pytest.raises(pc.ClipError):
+        pc.finish_conversion(clip.id, PLAY, 1200)
 
     bundle = root / "1" / f"{clip.id}.bundle.gz"
-    conv.prune(bundle.stat().st_mtime + 6 * 86400)
+    pc.prune(bundle.stat().st_mtime + 6 * 86400)
     assert bundle.exists()
-    conv.prune(bundle.stat().st_mtime + 8 * 86400)
+    pc.prune(bundle.stat().st_mtime + 8 * 86400)
     assert pc.clip_state(1, clip.id)["state"] == "stored", "the recording outlives it"
     assert (root / "1" / f"{clip.id}.json.gz").exists()
 
 
-def test_the_version_with_names_is_made_only_when_asked_for(root, s, monkeypatch):
-    conv = load_converter(root)
+def test_the_version_with_names_is_made_only_when_asked_for(root, s):
     clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw([DROP]), custom=True))
-    commands = []
-
-    def dev(command, **kwargs):
-        commands.append(command)
-        out = b"\x1f\x8bbundle" if command.startswith("cat replay") else b"clip x from 700 ms\n"
-        return SimpleNamespace(returncode=0, stdout=out)
-
-    monkeypatch.setattr(conv, "dev", dev)
     pc.queue_conversion(1, clip.id, group=True)
     pc.queue_conversion(1, clip.id)
-    conv.main()
-    baked = sorted(c for c in commands if "bake.sh" in c)
-    assert [c.startswith("GROUP_CLIP=1 ") for c in baked] == [".group" in c for c in baked] == [True, False]
+    jobs = [pc.take_conversion(), pc.take_conversion()]
+    assert {j["id"]: j["group"] for j in jobs} == {clip.id: False, clip.id + ".group": True}
+    pc.finish_conversion(clip.id + ".group", PLAY + b" names", 700)
+    assert pc.clip_state(1, clip.id)["state"] == "waiting", "the one with names is not the ordinary one"
+    pc.finish_conversion(clip.id, PLAY, 700)
     said = pc.clip_state(1, clip.id, group=True)
     assert (said["state"], said["start"], said["moments"]) == ("ready", 700, [DROP])
-    assert pc.clip_state(1, clip.id)["state"] == "ready"
+    assert (root / "1" / f"{clip.id}.bundle.gz").read_bytes() == PLAY
     group = root / "1" / f"{clip.id}.group.bundle.gz"
-    conv.prune(group.stat().st_mtime + 2 * 86400)
+    pc.prune(group.stat().st_mtime + 2 * 86400)
     assert not group.exists() and pc.clip_state(1, clip.id)["state"] == "ready"
 
 
-def test_an_unreadable_clip_is_not_tried_twice(root, s, monkeypatch):
-    conv = load_converter(root)
+def test_an_unreadable_clip_is_not_tried_twice(root, s):
     clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw(), custom=True))
     pc.request_conversion(s, clip)
-
-    def broken(*a, **k):
-        raise ValueError("the converter could not read it")
-
-    monkeypatch.setattr(conv, "convert", broken)
-    conv.main()
+    pc.take_conversion()
+    pc.fail_conversion(clip.id, "the converter could not read it", retry=False)
     assert pc.request_conversion(s, clip)["state"] == "failed"
     assert not list((root / "queue").iterdir())
+
+
+def test_a_machine_that_vanishes_loses_the_clip(root, s):
+    clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw(), custom=True))
+    pc.request_conversion(s, clip)
+    now = (root / "queue" / clip.id).stat().st_mtime
+    late = now + pc.CLAIM_SECONDS + 60
+    assert pc.take_conversion(now) and pc.waiting_conversions(late) == 1
+    assert pc.take_conversion(late)["id"] == clip.id
+    os.utime(root / "claims" / clip.id, (now, now))
+    assert pc.take_conversion(late) is None, "two machines tried"
+    assert pc.clip_state(1, clip.id)["state"] == "failed"
+    assert pc.request_conversion(s, clip)["state"] == "waiting", "not the clip's fault: try again"
+
+
+def test_nobody_waits_forever(root, s):
+    clip = s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw(), custom=True))
+    pc.request_conversion(s, clip)
+    now = (root / "queue" / clip.id).stat().st_mtime
+    pc.expire_conversions(now + pc.QUEUE_SECONDS - 5)
+    assert pc.clip_state(1, clip.id)["state"] == "waiting"
+    pc.expire_conversions(now + pc.QUEUE_SECONDS + 5)
+    assert pc.clip_state(1, clip.id)["retry"] is True
+
+
+def test_a_clip_deleted_while_it_waits_is_skipped(root, s):
+    a, b = (s.get(PlayerClip, pc.store_clip(s, player(s, 1), raw(), custom=True)) for _ in range(2))
+    pc.request_conversion(s, a)
+    pc.request_conversion(s, b)
+    (root / "1" / f"{a.id}.json.gz").unlink()
+    assert pc.take_conversion()["id"] == b.id
+    pc.delete_files(1, b.id)
+    with pytest.raises(pc.ClipError):
+        pc.finish_conversion(b.id, PLAY, 0)
+    assert not list((root / "queue").iterdir()) and not list((root / "claims").iterdir())
 
 
 def test_one_user_cannot_fill_the_queue(root, s, monkeypatch):

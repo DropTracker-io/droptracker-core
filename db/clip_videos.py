@@ -12,9 +12,11 @@ The steps, moved along by :func:`tick` in the core bot:
 1. The notification sender writes down the message it posted
    (:func:`record_post`). The clip arrives a little later; they are matched by
    the submission's guid.
-2. ``scripts/convert_player_clips.py`` prepares the playable file: ``preparing``.
-3. ``queued``: a Fly machine is started. It asks ``/clip-render/next`` for work
-   (:func:`claim`), sends the video back (:func:`finish`) and stops by itself.
+2. ``preparing``: a Fly machine is started. It asks ``/clip-render/next`` for
+   work and makes the recording playable (``db.player_clips``). Clips a player
+   opens on the website are made playable the same way, without a video.
+3. ``queued``: it is given the playable clip (:func:`claim`), sends the video
+   back (:func:`finish`), and stops by itself when there is nothing left.
 4. ``services/clip_video_posts.py`` adds the video to the Discord message.
 
 **Who sees names.** Only a ``post`` video is made with nearby players' names
@@ -27,7 +29,8 @@ are deleted as soon as the last message has the video.
     {"app": ..., "token": ..., "machines": [...],   the Fly app, its deploy token
      "key_sha256": ...,                             of the machines' own key
      "hourly_usd": 0.1833, "idle_usd_month": 0.38,  for the admin page's estimate
-     "paused": true}                                no new videos, for now
+     "paused": true}                                no new videos, for now;
+                                                    opened clips still work
 """
 from __future__ import annotations
 
@@ -641,18 +644,22 @@ def overview(s, now: datetime | None = None, days: int = 30) -> dict:
 # --------------------------------------------------------------------------- #
 # The regular pass
 # --------------------------------------------------------------------------- #
-_next_wake = _next_sync = datetime.min
+_next_wake = _next_sync = _next_prune = datetime.min
 
 
 def tick(s) -> list[dict]:
     """Everything but the Discord calls. Returns the messages to add videos to."""
-    global _next_wake, _next_sync
+    global _next_wake, _next_sync, _next_prune
+    clips.expire_conversions()
+    now = utcnow()
+    if now >= _next_prune:
+        _next_prune = now + timedelta(hours=1)
+        clips.prune()
     cfg = config()
     if cfg is None:
         return []
-    now = utcnow()
     match_posts(s, now)
-    queued = advance(s, now)
+    queued = advance(s, now) + clips.waiting_conversions()
     if queued and now >= _next_wake:
         _next_wake = now + timedelta(seconds=30)
         for problem in wake(cfg, queued):
