@@ -112,7 +112,22 @@ def _write(path: str, data: bytes) -> None:
     part = path + ".part"
     with open(part, "wb") as f:
         f.write(data)
+    # Open to both service accounts, like the folders: the web API marks a file
+    # as watched, and may not be the one that wrote it. CLIP_ROOT keeps others out.
+    os.chmod(part, 0o666)
     os.replace(part, path)
+
+
+def watched(path: str) -> None:
+    """Marks a prepared file as just watched, so it is kept a while longer.
+
+    A file another account wrote before files were opened up cannot be marked.
+    That must not stop its owner from watching it; it is only pruned sooner.
+    """
+    try:
+        os.utime(path)
+    except PermissionError:
+        pass
 
 
 def delete_files(player_id: int, clip_id: str) -> None:

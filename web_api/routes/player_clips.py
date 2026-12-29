@@ -158,7 +158,7 @@ async def get_my_clip_bundle(clip_id: str):
             abort_problem(409, "Not ready", "This clip has not been prepared yet.",
                           extra={"code": "not_ready"})
         path = clips.clip_path(clip.player_id, clip.id, ".bundle.gz")
-        os.utime(path)  # Watched, so the converter keeps it a while longer.
+        clips.watched(path)
         return path
 
     response = await send_file(await _with_clip(clip_id, _find, staff="log"),
@@ -207,7 +207,7 @@ async def get_my_clip_video_file(clip_id: str):
             abort_problem(409, "Not ready", "There is no video of this clip yet.",
                           extra={"code": "not_ready"})
         path = videos.video_path(render)
-        os.utime(path)
+        clips.watched(path)
         return path
 
     response = await send_file(await _with_clip(clip_id, _find), mimetype="video/mp4")
