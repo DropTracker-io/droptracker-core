@@ -239,6 +239,13 @@ class TestTasks:
         _submit(svc, s, ev, task, red)
         assert _score(s, red) == 30
 
+    def test_a_personal_best_is_never_two(self, svc, s):
+        ev, red, _b = _event(s)
+        task = _task(s, ev, "pb_target", "Zulrah", need=60)
+        _round(s, ev, credit=2, points=2)
+        _submit(svc, s, ev, task, red, kind="pb", target="Zulrah", npc="Zulrah")
+        assert _last(s).quantity == 1
+
     def test_scoped_to_one_task(self, svc, s):
         ev, red, _b = _event(s)
         a, b = _task(s, ev, need=1), _task(s, ev, need=1)

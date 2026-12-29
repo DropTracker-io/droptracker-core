@@ -445,6 +445,8 @@ Production is managed via systemd: `systemctl status 'droptracker-*'`. `STATE=de
 | XenForo integration | `db/xf/`, `services/xf_services.py` |
 | Events v2 (tasks, bingo, teams) | `services/event_engine.py`, `workers/event_consumer.py`, `web_api/routes/events.py`, `db/models/events.py` |
 | Loot Sweep events | `services/loot_sweep.py`, `docs/LOOT_SWEEP.md` |
+| Lightning rounds (timed bonuses inside any event kind) | `services/event_lightning.py` (rules, scoring, announcements, templates; read its header first), `web_api/routes/event_lightning.py`, tables `web_event_lightning_rounds` / `_awards` (web194a). A planned round is secret: every reader goes through `visible_rounds` or an admin gate. Web: `lightning-rounds-manager.tsx`, `lightning-rounds-card.tsx` |
+| Submit cards (up to 10 per clan, each its own channel and wording) | `db/models/submit_card.py`, `web_api/routes/submit_cards.py`, `services/submit_panel_core.py` / `submit_panel_discord.py` |
 | Board-game events | `services/boardgame_*.py`, `services/boardgen/` |
 | Event Discord surfaces | `services/event_notifications.py`, `event_board.py`, `event_team_discord.py`, `event_signup_discord.py` |
 | Discord Activity backend | `services/activity_launch*.py` (frontend lives in the web repo) |

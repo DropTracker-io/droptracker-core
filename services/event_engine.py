@@ -6798,8 +6798,10 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
 
         lightning = matching(event["lightning"], task["id"], envelope,
                              (matched_target, matched_npc))
-        # A bonus row's quantity is points or units of its rule, not kills.
+        # A bonus row's quantity is points or units of its rule, not kills;
+        # and one personal best or level reached is never two of them.
         if (lightning and bonus is None
+                and task.get("type") not in ("pb_target", "skill_target")
                 and (not _once_each(task) or event.get("kind") == "conquest")):
             credited = max(int(quantity or 1), 1)
             lightning_credit = credited * (max(r["credit"] for r in lightning) - 1)
