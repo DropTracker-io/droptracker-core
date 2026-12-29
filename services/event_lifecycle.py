@@ -177,6 +177,14 @@ def activation_blocker_items(session, event, now: Optional[datetime] = None) -> 
             "message": "The end date is in the past — move it into the future first.",
         })
 
+    if getattr(event, "kind", None) == "luck_ladder":
+        from services.luck_ladder_runtime import validate_activation
+
+        try:
+            validate_activation(session, event)
+        except ValueError as exc:
+            blockers.append({"code": "luck_ladder_setup", "target": "luck_ladder", "message": str(exc)})
+
     if getattr(event, "kind", None) == "loot_rush":
         from services.loot_rush_runtime import validate_activation
 
@@ -956,6 +964,10 @@ def final_standings(session, event_id: int, limit: int = 5) -> list:
     from db.models import COMPETITION_EVENT_KINDS, Event, EventTeam
 
     event = session.query(Event).filter(Event.id == event_id).first()
+    if event is not None and getattr(event, "kind", None) == "luck_ladder":
+        from services.luck_ladder_runtime import placements
+
+        return placements(session, event, limit)
     if event is not None and getattr(event, "kind", None) == "loot_rush":
         from services.loot_rush_runtime import placements
 
@@ -1462,6 +1474,11 @@ def end_event(session, event, *, actor_user_id=None,
                              "A draft event cannot be ended — it never started.")
     if event.status == "past":
         raise LifecycleError(409, "Already ended", "This event has already ended.")
+
+    if getattr(event, "kind", None) == "luck_ladder":
+        from services.luck_ladder_runtime import tick
+
+        tick(session, event, now, final=True)
 
     if getattr(event, "kind", None) == "loot_rush":
         # Freeze the standings before the flip, so the end announcement reads
@@ -2244,6 +2261,21 @@ def run_lifecycle_sweep(session, redis_conn=None, now: Optional[datetime] = None
             except Exception:
                 session.rollback()
             summary["failed"].append({"id": event_id, "detail": detail})
+
+    ladder_ids = [e.id for e in rows if getattr(e, "kind", None) == "luck_ladder" and e.status == "active"]
+    if ladder_ids:
+        from services.luck_ladder_runtime import tick
+
+        for event_id in ladder_ids:
+            try:
+                event = session.get(Event, event_id)
+                if event is not None and event.status == "active":
+                    tick(session, event, now)
+                session.commit()
+            except Exception:
+                session.rollback()
+                log.exception("Luck Ladder tick failed for event %s", event_id)
+                summary["failed"].append({"id": event_id, "detail": "Luck Ladder tick failed"})
 
     # Loot Rush: resolve each live event's new/changed drops (incremental;
     # see services/loot_rush_runtime). One event's failure never blocks another.

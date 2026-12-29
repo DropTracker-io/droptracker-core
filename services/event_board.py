@@ -504,7 +504,12 @@ async def _refresh_event_board_locked(bot, session, event, *,
             # SOTW/BOTW: player standings on an individual race (not its one
             # roster team); team standings on a team race.
             rush = None
-            if getattr(event, "kind", None) == "loot_rush":
+            if getattr(event, "kind", None) == "luck_ladder":
+                from services.luck_ladder_runtime import board_view as ladder_board
+
+                rush = ladder_board(session, event, top_n, loc)
+                standings = rush[1]
+            elif getattr(event, "kind", None) == "loot_rush":
                 from services.loot_rush_discord import board_view
 
                 rush = board_view(session, event, loc, limit=top_n)
