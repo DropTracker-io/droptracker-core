@@ -3135,6 +3135,7 @@ async def get_loot_sweep_receipts(event_id: int):
             abort_problem(400, "Bad request", "group must be an integer.")
 
     def _load():
+        nonlocal group_idx
         with db_session() as s:
             ev = s.query(Event).filter(Event.id == event_id).first()
             if not ev:

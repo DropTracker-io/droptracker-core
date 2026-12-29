@@ -141,6 +141,18 @@ def build_panel_card(card, loc: str = "en"):
     ]
 
 
+#: How long a card Discord refused waits before the next try (a channel the
+#: bot can't use stays that way until the clan changes something). Editing the
+#: card tries again at once.
+RETRY_SECONDS = 3600
+#: card id -> (what was tried, when it may be tried again)
+_refused: dict = {}
+
+
+def _why(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"[:200]
+
+
 async def _post_card(bot, card, loc: str = "en"):
     try:
         channel = await bot.fetch_channel(channel_id=card.channel_id)
@@ -148,36 +160,40 @@ async def _post_card(bot, card, loc: str = "en"):
             return None
         return await channel.send(components=build_panel_card(card, loc),
                                   allowed_mentions=AllowedMentions.none())
-    except Exception:
-        log.warning("[SubmitPanel] couldn't post card %s to channel %s", card.id, card.channel_id,
-                    exc_info=True)
+    except Exception as exc:
+        log.warning("[SubmitPanel] couldn't post card %s to channel %s: %s", card.id,
+                    card.channel_id, _why(exc))
         return None
 
 
-async def _edit_card(bot, card, loc: str = "en") -> bool:
+def _edit_payload(card, loc: str) -> dict:
+    from interactions.models.discord.message import process_message_payload
+
+    return process_message_payload(components=build_panel_card(card, loc),
+                                   allowed_mentions=AllowedMentions.none())
+
+
+async def _edit_card(bot, card, loc: str = "en") -> str:
+    """``ok``, ``gone`` (the message no longer exists) or ``failed``.
+
+    Edits by id without fetching the message first: reading it back needs Read
+    Message History, which a clan may not have given the bot. Only ``gone`` may
+    be answered with a new post; anything else would leave two cards up."""
     try:
-        channel = await bot.fetch_channel(channel_id=card.posted_channel_id)
-        if channel is None:
-            return False
-        posted = await channel.fetch_message(message_id=card.posted_message_id)
-        if posted is None:
-            return False
-        await posted.edit(components=build_panel_card(card, loc),
-                          allowed_mentions=AllowedMentions.none())
-        return True
-    except Exception:
-        log.warning("[SubmitPanel] couldn't edit card %s (%s/%s)", card.id, card.posted_channel_id,
-                    card.posted_message_id, exc_info=True)
-        return False
+        await bot.http.edit_message(_edit_payload(card, loc), int(card.posted_channel_id),
+                                    int(card.posted_message_id))
+        return "ok"
+    except Exception as exc:
+        if getattr(exc, "status", None) == 404:
+            return "gone"
+        log.warning("[SubmitPanel] couldn't edit card %s (%s/%s): %s", card.id,
+                    card.posted_channel_id, card.posted_message_id, _why(exc))
+        return "failed"
 
 
 async def _delete_message(bot, channel_id, message_id) -> None:
     try:
-        channel = await bot.fetch_channel(channel_id=channel_id)
-        if channel is None:
-            return
-        old = await channel.fetch_message(message_id=message_id)
-        await old.delete()
+        await bot.http.delete_message(int(channel_id), int(message_id))
     except Exception:
         log.debug("[SubmitPanel] couldn't delete stale card %s/%s", channel_id, message_id,
                   exc_info=True)
@@ -240,6 +256,7 @@ async def _reconcile_card(bot, session, card, loc: str) -> None:
     if card.deleted_at is not None:
         if posted:
             await _delete_message(bot, card.posted_channel_id, card.posted_message_id)
+        _refused.pop(card.id, None)
         session.delete(card)
         session.commit()
         return
@@ -247,17 +264,26 @@ async def _reconcile_card(bot, session, card, loc: str) -> None:
     if posted and card.posted_channel_id == card.channel_id:
         if card.posted_variant == variant:
             return
-        if await _edit_card(bot, card, loc):
+    attempt = (card.channel_id, variant)
+    tried, retry_at = _refused.get(card.id, (None, 0))
+    if tried == attempt and time.monotonic() < retry_at:
+        return
+    _refused[card.id] = (attempt, time.monotonic() + RETRY_SECONDS)
+    if posted and card.posted_channel_id == card.channel_id:
+        result = await _edit_card(bot, card, loc)
+        if result == "ok":
+            _refused.pop(card.id, None)
             card.posted_variant = variant
             session.commit()
+        if result != "gone":
             return
-        # The edit failed: the message is gone. Post afresh.
     elif posted:
         await _delete_message(bot, card.posted_channel_id, card.posted_message_id)
     channel_id = card.channel_id
     message = await _post_card(bot, card, loc)
     if message is None:
         return
+    _refused.pop(card.id, None)
     card.posted_channel_id = channel_id
     card.posted_message_id = str(message.id)
     card.posted_variant = variant

@@ -34,6 +34,7 @@ def panel(monkeypatch):
     mod = out["submit_panel_discord"]
     monkeypatch.setattr(mod, "group_locale", lambda s, g: "en")
     monkeypatch.setattr(mod, "build_panel_card", lambda card, loc="en": (card.title, loc))
+    monkeypatch.setattr(mod, "_edit_payload", lambda card, loc: (card.title, loc))
     monkeypatch.setattr(mod, "AllowedMentions", MagicMock())
     return mod
 
@@ -57,6 +58,25 @@ class _Bot:
     def __init__(self, *channels):
         self.log, self.messages, self.next_id = [], {}, 100
         self.channels = {str(c) for c in channels}
+        self.refuse = None           # a status every edit and delete answers with
+        self.http = SimpleNamespace(edit_message=self._edit, delete_message=self._delete)
+
+    def _message(self, channel_id, message_id):
+        key = (str(channel_id), str(message_id))
+        status = self.refuse or (None if key in self.messages else 404)
+        if status:
+            exc = RuntimeError(str(status))
+            exc.status = status
+            raise exc
+        return key
+
+    async def _edit(self, payload, channel_id, message_id):
+        self.messages[self._message(channel_id, message_id)] = payload
+        self.log.append(("edit", str(channel_id)))
+
+    async def _delete(self, channel_id, message_id):
+        del self.messages[self._message(channel_id, message_id)]
+        self.log.append(("delete", str(channel_id)))
 
     async def fetch_channel(self, channel_id):
         if str(channel_id) not in self.channels:
@@ -69,22 +89,7 @@ class _Bot:
             self.log.append(("post", cid))
             return SimpleNamespace(id=self.next_id)
 
-        async def fetch_message(message_id):
-            key = (cid, str(message_id))
-            if key not in self.messages:
-                raise RuntimeError("404 Unknown Message")
-
-            async def edit(components, allowed_mentions):
-                self.messages[key] = components
-                self.log.append(("edit", cid))
-
-            async def delete():
-                del self.messages[key]
-                self.log.append(("delete", cid))
-
-            return SimpleNamespace(edit=edit, delete=delete)
-
-        return SimpleNamespace(send=send, fetch_message=fetch_message)
+        return SimpleNamespace(send=send)
 
     def take(self):
         out, self.log = self.log, []
@@ -140,6 +145,44 @@ def test_one_bad_channel_does_not_stop_the_rest(panel, s):
     s.commit()
     _pass(panel, bot, s)
     assert bot.take() == [("post", "2")]
+
+
+def test_a_refused_edit_never_posts_a_second_card(panel, s):
+    bot = _Bot(1)
+    s.add(GroupSubmitCard(group_id=5, channel_id="1"))
+    s.commit()
+    _pass(panel, bot, s)
+    bot.take()
+    s.query(GroupSubmitCard).one().title = "New"
+    s.commit()
+    bot.refuse = 403
+    _pass(panel, bot, s)
+    assert bot.take() == [] and len(bot.messages) == 1
+
+
+def test_a_refused_card_waits_unless_it_is_edited(panel, s, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(panel, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    bot, tries = _Bot(), []
+    fetch = bot.fetch_channel
+
+    async def counted(channel_id):
+        tries.append(channel_id)
+        return await fetch(channel_id)
+    bot.fetch_channel = counted
+    s.add(GroupSubmitCard(group_id=5, channel_id="1"))
+    s.commit()
+    for _ in range(3):
+        _pass(panel, bot, s)
+    assert len(tries) == 1
+    s.query(GroupSubmitCard).one().title = "New"       # an edit tries at once
+    s.commit()
+    _pass(panel, bot, s)
+    assert len(tries) == 2
+    now[0] += panel.RETRY_SECONDS                      # the clan let the bot in
+    bot.channels.add("1")
+    _pass(panel, bot, s)
+    assert bot.take() == [("post", "1")]
 
 
 def _setting(s, gid, key, value):
