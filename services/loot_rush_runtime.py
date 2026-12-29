@@ -57,6 +57,7 @@ from db.models import (
     EventTeam,
     EventTeamMember,
     EventWindow,
+    ItemList,
     Player,
 )
 from db.models import EventLootRushCredit as Credit
@@ -196,6 +197,7 @@ class _Ctx:
     roster_json: dict
     roster_changed: bool
     added: set
+    collection_keys: set = field(default_factory=set)
     entrants: dict = field(default_factory=dict)
     # Set when any ledger row's outcome or credits changed (pending counts
     # move even when no GP does).
@@ -467,6 +469,7 @@ def _process(s, ctx, items, inputs=None, *, now=None):
             item.revision = (item.revision or 0) + 1
             ctx.touched = True
         item.outcome, item.reason, item.fingerprint = outcome, reason, fingerprint
+        ctx.collection_keys.update(before.keys() | after.keys())
         item.dirty = False
         if d is not None:
             item.received_at = d.date_added
@@ -720,6 +723,82 @@ def _pending_count(s, event_id):
     )
 
 
+PREVIEW_ITEMS = 3
+
+
+def _collections(s, event_id, team, keys):
+    """One item stack per entrant. Sum split GP before joining the physical
+    drop so two teammates sharing a drop never double its quantity."""
+    key = Credit.team_id if team else Credit.player_id
+    result = {}
+    for chunk in _batches(sorted(keys)):
+        per_drop = (
+            select(key.label("entrant"), Credit.drop_id, func.sum(Credit.gp).label("gp"))
+            .where(Credit.event_id == event_id, key.in_(chunk))
+            .group_by(key, Credit.drop_id)
+            .subquery()
+        )
+        value = func.sum(per_drop.c.gp)
+        query = (
+            select(per_drop.c.entrant, Drop.item_id, ItemList.item_name,
+                   func.sum(Drop.quantity), value, func.max(per_drop.c.gp))
+            .join_from(per_drop, Drop, Drop.drop_id == per_drop.c.drop_id)
+            .outerjoin(ItemList, ItemList.item_id == Drop.item_id)
+            .where(Drop.hidden.is_not(True), Drop.quantity > 0, Drop.item_id > 0)
+            .group_by(per_drop.c.entrant, Drop.item_id, ItemList.item_name)
+            .order_by(per_drop.c.entrant, value.desc(), Drop.item_id)
+        )
+        for entrant, item, name, quantity, gp, best in s.execute(query):
+            result.setdefault(entrant, []).append({
+                "item_id": item, "name": name or f"Item #{item}",
+                "quantity": str(int(quantity)), "gp": str(int(gp)), "best_gp": str(int(best)),
+            })
+    return result
+
+
+def _attach_collections(s, ctx, payload, rebuild, final):
+    # Reuse unchanged previews. Keep full stacks only in the frozen result,
+    # since the individual credits expire after the retention period.
+    previous = {r["competitor_id"]: r for r in (ctx.row.live_standings or {}).get("standings", [])}
+    rows = payload["standings"]
+    keys = set(ctx.collection_keys)
+    keys.update(r["competitor_id"] for r in rows
+                if rebuild or final or "items" not in previous.get(r["competitor_id"], {}))
+    stacks = _collections(s, ctx.event.id, ctx.team, keys)
+    for entry in rows:
+        k = entry["competitor_id"]
+        if k in keys:
+            items = stacks.get(k, [])
+            entry["items"] = items if final else items[:PREVIEW_ITEMS]
+            entry["item_count"] = len(items)
+        else:
+            entry["items"] = previous[k]["items"]
+            entry["item_count"] = previous[k]["item_count"]
+
+
+def collection_view(s, event, competitor_id=None):
+    """The event route checks the same access rules for previews and details."""
+    board = standings(s, event)
+    if not board:
+        return None
+    rows = board["standings"]
+    if competitor_id is None:
+        if board["status"] != "final":
+            return board
+        return {**board, "standings": [
+            {**r, "items": r["items"][:PREVIEW_ITEMS]} if "items" in r else r for r in rows
+        ]}
+    entry = next((r for r in rows if r["competitor_id"] == competitor_id), None)
+    if not entry or "items" not in entry:
+        return None
+    items = entry["items"]
+    if board["status"] != "final":
+        team = board["rules"]["competitors"] == "team"
+        items = _collections(s, event.id, team, {competitor_id}).get(competitor_id, [])
+    return {"event_id": event.id, "competitor_id": competitor_id,
+            "revision": board["revision"], "items": items}
+
+
 def _payload(ctx, tallies, pending, status, ends_at, as_of):
     names = {}
     for pid, v in ctx.roster_json.items():
@@ -790,11 +869,13 @@ def _publish(s, ctx, changes, now, *, rebuild=False, final=False, until=None, st
         int((until or ctx.end).timestamp()) if final else int(ctx.end.timestamp()),
         int((until or now).timestamp()) - int(final),
     )
+    _attach_collections(s, ctx, payload, rebuild, final)
     previous = dict(row.live_standings or {})
     revision = previous.pop("revision", 0)
     if payload != previous:
         revision += 1
-        row.live_standings = {**payload, "revision": revision}
+        if not final:
+            row.live_standings = {**payload, "revision": revision}
     payload["revision"] = revision
     if final:
         row.final_standings = payload
@@ -832,7 +913,7 @@ def tick(s, event, now):
     # Slot transitions must publish even if nobody has had a drop.
     display = public_tracking(row.config, int(now.timestamp()), ctx.rules.start)
     transition = any((row.live_standings or {}).get(k) != v for k, v in display.items())
-    if not (changes or ctx.touched or rebuild or ctx.roster_changed or transition):
+    if not (ctx.collection_keys or ctx.touched or rebuild or ctx.roster_changed or transition):
         if stamps:
             ctx_config = row.config
             locked = s.get(EventLootRush, event.id, with_for_update=True, populate_existing=True)

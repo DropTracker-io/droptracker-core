@@ -3983,16 +3983,19 @@ def competition_payload(s, ev):
 @events_bp.get("/events/<int:event_id>/loot-rush")
 async def get_loot_rush_standings(event_id: int):
     viewer_id = optional_user_id()
+    competitor_id = request.args.get("competitor_id", type=int)
+    if "competitor_id" in request.args and (not competitor_id or not 0 < competitor_id < 2**63):
+        abort_problem(400, "Invalid competitor", "Expected a positive competitor ID.")
 
     def _load():
-        from services.loot_rush_runtime import standings
+        from services.loot_rush_runtime import collection_view
 
         with db_session() as s:
             ev = _load_event_or_404(s, event_id)
             if _is_restricted(ev) and not _can_view_restricted(s, viewer_id, ev):
                 _deny_restricted(ev, viewer_id)
                 return None
-            return standings(s, ev)
+            return collection_view(s, ev, competitor_id)
 
     payload = await asyncio.to_thread(_load)
     if payload is None:

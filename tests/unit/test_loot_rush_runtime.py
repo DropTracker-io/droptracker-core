@@ -26,8 +26,10 @@ UPDATE web_events SET status='active' WHERE id=6;
 CREATE TABLE web_event_team_members(event_id INTEGER,player_id INTEGER,team_id INTEGER,joined_at DATETIME);
 CREATE TABLE web_event_teams(event_id INTEGER,id INTEGER,name TEXT);
 CREATE TABLE players(player_id INTEGER,player_name TEXT);
+CREATE TABLE items(item_id INTEGER PRIMARY KEY,item_name TEXT);
+INSERT INTO items VALUES (4151,'Abyssal whip'),(995,'Coins');
 CREATE TABLE drops(drop_id INTEGER PRIMARY KEY,player_id INTEGER,npc_id INTEGER,value BIGINT,
-  quantity INTEGER,date_added DATETIME,source TEXT,hidden BOOLEAN DEFAULT 0);
+  quantity INTEGER,date_added DATETIME,source TEXT,hidden BOOLEAN DEFAULT 0,item_id INTEGER DEFAULT 4151);
 CREATE TABLE drop_splits(id INTEGER PRIMARY KEY,group_id INTEGER,drop_id INTEGER,player_id INTEGER,
   split_value BIGINT,date_added DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE drop_group_moderation(id INTEGER PRIMARY KEY,group_id INTEGER,drop_id INTEGER,status TEXT);
@@ -38,7 +40,7 @@ INSERT INTO web_event_teams VALUES (6,10,'Red'),(6,20,'Blue');
 INSERT INTO players VALUES (1,'One'),(2,'Two'),(3,'Three'),(99,'Outsider');
 INSERT INTO web_event_team_members VALUES (6,1,10,'2026-01-01 00:00:00'),
   (6,2,10,'2026-01-01 00:00:00'),(6,3,20,'2026-01-01 00:02:00');
-INSERT INTO drops VALUES (100,1,12,500,2,'2026-01-01 00:05:00',NULL,0)
+INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES (100,1,12,500,2,'2026-01-01 00:05:00',NULL,0)
 """
 
 
@@ -116,6 +118,10 @@ def test_recorded_shares_mirror_the_clan_split_ledger(pilot, db):
     r.note_drop(db, 6, 100)
     result = settle(r, db, e)
     assert gp(result) == {"Red": 500, "Blue": 250}
+    for team, amount in [(10, "500"), (20, "250")]:
+        assert r.collection_view(db, e, team)["items"] == [
+            {"item_id": 4151, "name": "Abyssal whip", "quantity": "2", "gp": amount, "best_gp": amount}
+        ]
     assert credits(db) == {(100, 1): (10, 250), (100, 2): (10, 250), (100, 3): (20, 250)}
     assert result["pending_count"] == 0
 
@@ -160,6 +166,7 @@ def test_clan_moderation_pends_then_counts(pilot, db):
     r.note_drop(db, 6, 100)
     result = settle(r, db, e)
     assert result["pending_count"] == 1 and gp(result)["One"] == 0
+    assert r.collection_view(db, e, 1)["items"] == []
     db.execute(sa.text("UPDATE drop_group_moderation SET status='approved'"))
     r.mark_drops_changed(db, [100])
     result = settle(r, db, e)
@@ -221,7 +228,7 @@ def test_staff_review_of_a_confirmation(pilot, db):
 def test_largest_drop_recomputes_when_the_best_drop_goes(pilot, db):
     r, e = pilot
     configure(db, credit="full_value", competitors="individual", ranking="largest_drop")
-    db.execute(sa.text("INSERT INTO drops VALUES (101,1,12,300,1,'2026-01-01 00:06:00',NULL,0)"))
+    db.execute(sa.text("INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES (101,1,12,300,1,'2026-01-01 00:06:00',NULL,0)"))
     r.note_drop(db, 6, 100)
     r.note_drop(db, 6, 101)
     assert gp(settle(r, db, e))["One"] == 1000
@@ -243,7 +250,7 @@ def test_windows_join_cutoff_and_sources(pilot, db):
     r, e = pilot
     configure(db, credit="full_value", competitors="individual")
     db.execute(
-        sa.text("""INSERT INTO drops VALUES
+        sa.text("""INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES
     (101,1,11,50,1,'2026-01-01 00:00:00.000000',NULL,0),
     (102,1,11,70,1,'2026-01-01 01:00:00.000000',NULL,0),
     (103,3,11,90,1,'2026-01-01 00:01:00',NULL,0),
@@ -279,19 +286,19 @@ def test_departures_keep_credit_and_late_joiners_are_discovered(pilot, db):
     row.roster = roster
     db.flush()
     # A later team edit cannot move One's GP; their later drops do not count.
-    db.execute(sa.text("INSERT INTO drops VALUES (105,1,12,9000,2,'2026-01-01 00:30:00',NULL,0)"))
+    db.execute(sa.text("INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES (105,1,12,9000,2,'2026-01-01 00:30:00',NULL,0)"))
     r.note_drop(db, 6, 105)
     assert gp(settle(r, db, e)) == {"Red": 1000, "Blue": 0}
     # Someone added after the fact: their in-window drops are found at once.
     db.execute(sa.text("INSERT INTO web_event_team_members VALUES (6,99,20,'2026-01-01 00:00:00')"))
-    db.execute(sa.text("INSERT INTO drops VALUES (106,99,11,40,1,'2026-01-01 00:10:00',NULL,0)"))
+    db.execute(sa.text("INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES (106,99,11,40,1,'2026-01-01 00:10:00',NULL,0)"))
     assert gp(settle(r, db, e)) == {"Red": 1000, "Blue": 40}
 
 
 def test_finalize_freezes_and_never_waits_on_pending(pilot, db, monkeypatch):
     r, e = pilot
     configure(db, credit="full_value", competitors="individual")
-    db.execute(sa.text("INSERT INTO drops VALUES (101,2,12,7,1,'2026-01-01 00:07:00','manual',0)"))
+    db.execute(sa.text("INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES (101,2,12,7,1,'2026-01-01 00:07:00','manual',0)"))
     r.note_drop(db, 6, 100)
     r.note_drop(db, 6, 101)
     final = r.finalize(db, e, END)  # no settle wait at the end
@@ -352,7 +359,7 @@ def test_a_drop_still_committing_is_retried_not_dropped(pilot, db):
     r.note_drop(db, 6, 100, datetime.now())  # envelope ahead of its drop row
     settle(r, db, e)
     assert decision(db).outcome == "new" and decision(db).dirty
-    db.execute(sa.text("INSERT INTO drops VALUES (100,1,12,500,2,'2026-01-01 00:05:00',NULL,0)"))
+    db.execute(sa.text("INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES (100,1,12,500,2,'2026-01-01 00:05:00',NULL,0)"))
     assert gp(settle(r, db, e))["One"] == 1000
 
 
@@ -417,7 +424,7 @@ def test_rotation_reveal_gaps_and_final_replay(pilot, db):
     assert len(public_tracking(config, start + 900, start)["rotation"]) == 2
     db.execute(
         sa.text(
-            "INSERT INTO drops VALUES "
+            "INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES "
             "(101,1,12,222,1,'2026-01-01 00:10:00',NULL,0),"
             "(102,2,13,333,1,'2026-01-01 00:14:59',NULL,0),"
             "(103,2,13,444,1,'2026-01-01 00:15:00',NULL,0)"
@@ -436,7 +443,7 @@ def test_live_changes_preserve_or_recalculate_by_drop_time(pilot, db):
     e.allow_live_edits = True
     db.execute(
         sa.text(
-            "INSERT INTO drops VALUES "
+            "INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES "
             "(101,2,13,200,1,'2026-01-01 00:09:59',NULL,0),"
             "(102,2,13,300,1,'2026-01-01 00:10:00',NULL,0)"
         )
@@ -499,8 +506,43 @@ def test_late_submission_across_multiple_edits(pilot, db):
     tracking_edit(db, e, scope="future")
     tracking_edit(db, e, scope="future", revision=1, slots=[slot(0, 3600, 11)], at=1200)
     # All arrived late, but only the drop between the two cutoffs qualifies.
-    db.execute(sa.text("INSERT INTO drops VALUES "
+    db.execute(sa.text("INSERT INTO drops(drop_id,player_id,npc_id,value,quantity,date_added,source,hidden) VALUES "
                        "(101,2,13,200,1,'2026-01-01 00:09:59',NULL,0),"
                        "(102,2,13,300,1,'2026-01-01 00:10:00',NULL,0),"
                        "(103,2,13,400,1,'2026-01-01 00:20:00',NULL,0)"))
     assert gp(r.finalize(db, e, END)) == {"One": 1000, "Two": 300, "Three": 0}
+
+
+def test_collection_only_credited_stacks_and_frozen_details(pilot, db):
+    r, e = pilot
+    configure(db, competitors="individual", ranking="largest_drop", credit="full_value")
+    db.execute(sa.text("""
+        INSERT INTO drops VALUES
+        (101,1,12,100,3,'2026-01-01 00:06:00',NULL,0,4151),
+        (102,1,12,1,42,'2026-01-01 00:06:00',NULL,0,995),
+        (103,1,12,42,1,'2026-01-01 00:06:00',NULL,0,800),
+        (104,1,12,10,1,'2026-01-01 00:06:00',NULL,0,700),
+        (105,1,12,9000,1,'2026-01-01 00:06:00',NULL,1,600),
+        (106,1,99,9000,1,'2026-01-01 00:06:00',NULL,0,500),
+        (107,1,12,9000,1,'2026-01-01 01:06:00',NULL,0,400)
+    """))
+    for drop in range(100, 108):
+        r.note_drop(db, 6, drop)
+    settle(r, db, e)
+    row = r.collection_view(db, e)["standings"][0]
+    assert row["gp"] == "1000" and row["item_count"] == 4
+    assert [i["item_id"] for i in row["items"]] == [4151, 800, 995]
+    assert row["items"][0] == {
+        "item_id": 4151, "name": "Abyssal whip", "quantity": "5", "gp": "1300", "best_gp": "1000",
+    }
+    assert r.collection_view(db, e, 99) is None
+    items = r.collection_view(db, e, 1)["items"]
+    assert items == row["items"] + [
+        {"item_id": 700, "name": "Item #700", "quantity": "1", "gp": "10", "best_gp": "10"}
+    ]
+    r.finalize(db, e, END)
+    e.status = "past"
+    r.prune(db, END + timedelta(days=r.RETENTION_DAYS + 1))
+    db.execute(sa.text("DELETE FROM drops"))
+    assert r.collection_view(db, e)["standings"][0] == row
+    assert r.collection_view(db, e, 1)["items"] == items
