@@ -228,3 +228,29 @@ def test_enabled_for_ordinary_clans_without_test_group_membership(db, ladder, mo
     db.execute(sa.text("UPDATE web_event_types SET enabled=0 WHERE key='luck_ladder'"))
     registry.invalidate_cache()
     assert registry.creation_restricted(db, "luck_ladder", group_id=8)
+
+
+def test_later_ticks_only_look_at_new_rows_and_still_apply_changes(db, ladder, monkeypatch):
+    r, e = ladder
+    save(db, ladder, (2,))
+    drop(db, 1, 1, 7, minute=30)
+    assert rows(db, ladder)[0]["done"] == 1
+    monkeypatch.setattr(r, "ID_OVERLAP", 0)
+    # Received earlier in the game, stored later: found by its row, not its time.
+    drop(db, 1, 2, 5, minute=10)
+    drop(db, 99, 2, 5, minute=10)
+    assert rows(db, ladder)[0]["gp"] == "12"
+    # A known drop that is hidden stops counting; a late joiner brings theirs.
+    db.execute(sa.text("UPDATE drops SET hidden=1 WHERE drop_id=2"))
+    db.execute(sa.text("INSERT INTO players VALUES (99,'Late')"))
+    db.execute(sa.text("INSERT INTO web_event_team_members VALUES (6,99,20,'2026-01-01 00:00:00')"))
+    result = {x["id"]: x["gp"] for x in rows(db, ladder)}
+    assert result[1] == "7" and result[99] == "5"
+    # A row that only now names the boss is picked up by the final full scan.
+    drop(db, 1, 3, 50, boss=13)
+    rows(db, ladder)
+    db.execute(sa.text("UPDATE drops SET npc_id=11 WHERE npc_id=13"))
+    assert {x["id"]: x["gp"] for x in rows(db, ladder)}[1] == "7"
+    r.tick(db, e, NOW, final=True)
+    final = {x["id"]: x["gp"] for x in db.get(EventLuckLadder, 6).board["standings"]}
+    assert final[1] == "57" and e.id not in r._scans

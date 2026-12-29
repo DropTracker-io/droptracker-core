@@ -1,16 +1,56 @@
 """One leaderboard per clan event. Reads use published snapshots, never rescan
 on a page view. The lifecycle worker and organizer writes serialize per event.
+
+Finding an event's drops means walking every drop its players had since the
+start (8 s for 286 players over a month), too slow for a 60 s tick. So each
+process does that once per event, then only looks at drop rows added since;
+the drops it knows are re-read by primary key, so hiding, moderation and edits
+apply on the next tick. RESCAN_EVERY and the final tick walk everything again.
 """
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 
 from db.models import (AuditLog, Drop, DropGroupModeration, EventTeam, EventTeamMember,
                        EventWindow, ItemList, NpcList, Player)
 from db.models.events import EventLuckLadder as Ladder
 from services.luck_ladder import score, validate
 from utils.event_window import effective_window_start
+
+
+RESCAN_EVERY = timedelta(hours=6)
+# Rows can commit out of drop_id order, so each look back overlaps the last.
+ID_OVERLAP = 20_000
+# MariaDB stops using the player index for an IN list of 1000 or more.
+PLAYER_BATCH = 200
+ID_BATCH = 900
+_scans = {}
+
+
+def _batches(values, size):
+    values = sorted(values)
+    return (values[i:i + size] for i in range(0, len(values), size))
+
+
+def _candidate_ids(s, event, players, forms, start, now, full):
+    """drop_ids that may count for this event; the caller applies every rule."""
+    key = (frozenset(forms), start, event.ends_at)
+    scan = _scans.get(event.id)
+    if full or scan is None or scan["key"] != key or now - scan["at"] >= RESCAN_EVERY:
+        scan = dict(key=key, at=now, players=set(), ids=set(), top=0)
+    ids, top = set(scan["ids"]), s.scalar(select(func.max(Drop.drop_id))) or 0
+    if scan["players"]:
+        ids.update(d for d, pid in s.execute(
+            select(Drop.drop_id, Drop.player_id)
+            .where(Drop.drop_id > scan["top"] - ID_OVERLAP, Drop.npc_id.in_(list(forms)))
+        ) if pid in players)
+    for chunk in _batches(players - scan["players"], PLAYER_BATCH):
+        ids.update(s.scalars(select(Drop.drop_id).where(
+            Drop.player_id.in_(chunk), Drop.date_added >= start,
+            Drop.date_added < event.ends_at, Drop.npc_id.in_(list(forms)))))
+    _scans[event.id] = dict(scan, players=set(players), ids=ids, top=top)
+    return ids
 
 
 def validate_activation(s, event):
@@ -49,7 +89,7 @@ def _members(s, event, saved, now):
     return roster
 
 
-def _evidence(s, event, row, now):
+def _evidence(s, event, row, now, full=False):
     if not row.roster:
         return []
     start = effective_window_start(event.starts_at, event.activated_at)
@@ -64,6 +104,7 @@ def _evidence(s, event, row, now):
     forms = {npc: by_name[name] for npc, name in s.execute(
         select(NpcList.npc_id, NpcList.npc_name).where(NpcList.npc_name.in_(list(by_name)))
     ) if name in by_name}
+    players = {int(k) for k in row.roster}
     query = (
         select(Drop.drop_id, Drop.player_id, Drop.npc_id, Drop.kill_count, Drop.item_id,
                ItemList.item_name, Drop.quantity, Drop.value, Drop.date_added, Drop.source)
@@ -71,14 +112,17 @@ def _evidence(s, event, row, now):
         .outerjoin(DropGroupModeration, and_(DropGroupModeration.drop_id == Drop.drop_id,
                                              DropGroupModeration.group_id == event.group_id))
         .where(Drop.date_added >= start, Drop.date_added < min(now, event.ends_at),
-               Drop.player_id.in_([int(k) for k in row.roster]),
                Drop.npc_id.in_(list(forms)),
                Drop.hidden.is_not(True), Drop.quantity > 0, Drop.value >= 0, Drop.item_id > 0,
                (DropGroupModeration.status.is_(None) | (DropGroupModeration.status == "approved")))
-        .order_by(Drop.date_added, Drop.drop_id)
     )
+    drops = []
+    for chunk in _batches(_candidate_ids(s, event, players, forms, start, now, full), ID_BATCH):
+        drops.extend(d for d in s.execute(query.where(Drop.drop_id.in_(chunk)))
+                     if d.player_id in players)
+    drops.sort(key=lambda d: (d.date_added, d.drop_id))
     result = []
-    for d in s.execute(query):
+    for d in drops:
         if policy == "api_only" and d.source:
             continue
         stamp = d.date_added.isoformat()
@@ -102,7 +146,7 @@ def _evidence(s, event, row, now):
 def _publish(s, event, row, now, final=False):
     if row.finalized_at is None:
         row.roster = _members(s, event, row.roster, now)
-        evidence = _evidence(s, event, row, now)
+        evidence = _evidence(s, event, row, now, full=final)
         solo = event.formation_mode == "solo"
     else:
         evidence, solo = row.frozen, row.board["solo"]
@@ -110,6 +154,7 @@ def _publish(s, event, row, now, final=False):
     row.board, row.queue = board, queue
     if final:
         row.finalized_at = now
+        _scans.pop(event.id, None)
     if row.finalized_at:
         row.frozen = evidence if queue else None
     s.flush()
