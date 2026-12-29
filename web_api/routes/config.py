@@ -99,8 +99,9 @@ LONG_VALUE_KEYS = _with_mirrors(_LONG_VALUE_BASE_KEYS)
 # "never synced".
 _AUTO_PROVISION_KEY = "auto_provision_members"
 _WOM_SYNC_COOLDOWN_KEY = "last_wom_sync"
-# services/auto_nickname.py: turning this on renames members who already claimed.
-_AUTO_NICKNAMES_KEY = "auto_set_member_nicknames"
+# services/auto_nickname.py: turning this on, or changing the format while it is
+# on, renames members who already claimed. (switch, format), in that order.
+_NICKNAME_KEYS = ("auto_set_member_nicknames", "member_nickname_format")
 
 
 def _auto_provision_turned_on(coerced: dict, before) -> bool:
@@ -260,9 +261,13 @@ def apply_group_config_patch(user_id: int, group_id: int, body: dict) -> None:
             # Prior value of auto_provision_members, captured so the post-write
             # hook below can tell an off->on flip from a no-op re-save.
             provision_before = None
-            # Same for auto_set_member_nicknames: an off->on flip queues the
-            # bot's rename pass over members who claimed before it existed.
+            # Same for the nickname settings: a change queues the bot's rename
+            # pass over members who claimed before it.
             nicknames_before = None
+            if any(k in coerced for k in _NICKNAME_KEYS):
+                from services.auto_nickname import read_settings
+
+                nicknames_before = read_settings(s, group_id)
             for key, new_value in coerced.items():
                 # `group_name` is the group's actual name rather than a setting
                 # of its own: rename_group writes the canonical column, this
@@ -306,8 +311,6 @@ def apply_group_config_patch(user_id: int, group_id: int, body: dict) -> None:
                     changed_keys.add(key)
                 if key == _AUTO_PROVISION_KEY:
                     provision_before = before
-                elif key == _AUTO_NICKNAMES_KEY:
-                    nicknames_before = before
                 # Overflow-capable keys: the full value always lives in
                 # long_value; config_value only holds it when it fits (empty
                 # otherwise, so the short-value fallback in the HoF parser
@@ -375,12 +378,13 @@ def apply_group_config_patch(user_id: int, group_id: int, body: dict) -> None:
                     GroupConfiguration.config_key == _WOM_SYNC_COOLDOWN_KEY,
                 ).delete(synchronize_session=False)
 
-            if _AUTO_NICKNAMES_KEY in coerced:
-                from services.auto_nickname import enqueue_backfill_if_turned_on
+            if nicknames_before is not None:
+                from services.auto_nickname import enqueue_backfill_if_changed
 
-                enqueue_backfill_if_turned_on(s, group_id, nicknames_before,
-                                              coerced[_AUTO_NICKNAMES_KEY],
-                                              actor_user_id=user_id)
+                nicknames_after = tuple(coerced.get(k, was) for k, was in
+                                        zip(_NICKNAME_KEYS, nicknames_before))
+                enqueue_backfill_if_changed(s, group_id, nicknames_before, nicknames_after,
+                                            actor_user_id=user_id)
 
             s.commit()
 

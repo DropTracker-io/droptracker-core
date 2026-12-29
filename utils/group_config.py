@@ -55,6 +55,8 @@ SLAYER_EXCLUDED_MASTERS = "slayer_excluded_masters"
 POINTS_EPHEMERAL_MESSAGES = "points_ephemeral_messages"
 # Rename members to the RSN they claim (services/auto_nickname.py).
 AUTO_SET_MEMBER_NICKNAMES = "auto_set_member_nicknames"
+# "rsn" or "main_alts" ("Main | Alt", suggestion #305); only read while the above is on.
+MEMBER_NICKNAME_FORMAT = "member_nickname_format"
 # Hardcore Worlds (web151a). A group opts in with TRACK_HARDCORE_WORLDS; then
 # its hardcore submissions read ``hardcore_``-prefixed settings, unless
 # SHARE_HARDCORE_SETTINGS says to use the main ones (see _resolve_key). Both
@@ -85,6 +87,7 @@ ABSENT_DEFAULTS: Dict[str, str] = {
     NOTIFY_SLAYER_TASKS: "false",
     NOTIFY_QUESTS: "false",
     AUTO_SET_MEMBER_NICKNAMES: "false",
+    MEMBER_NICKNAME_FORMAT: "rsn",
     TRACK_HARDCORE_WORLDS: "false",
     SHARE_HARDCORE_SETTINGS: "false",
     "notify_levels": "false",

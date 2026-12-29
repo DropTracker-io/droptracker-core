@@ -1299,6 +1299,15 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "default": False,
     },
     {
+        "key": "member_nickname_format",
+        "label": "Nickname format",
+        "category": "profile",
+        "type": "select",
+        "help": "Used while the setting above is on. rsn: the claimed account's name. main_alts: the member's main account, then their other accounts in this clan, like \"Main | Alt\". Members pick their main in their account settings. Hidden accounts are never shown, and a name that doesn't fit Discord's 32 characters is left out. Changing this renames members who already claimed an account. Not used where GuildTracker sets the nicknames.",
+        "default": "rsn",
+        "options": ["rsn", "main_alts"],
+    },
+    {
         "key": "auto_provision_members",
         "label": "Auto-add WiseOldMan members",
         "category": "integration",

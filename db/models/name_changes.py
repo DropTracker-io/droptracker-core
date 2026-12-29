@@ -32,6 +32,7 @@ def _record_renames(session, _flush_context, _instances) -> None:
         from .player import Player
         from .stat_derived import PlayerNameChange
 
+        renamed_users = set()
         for row in list(session.dirty):
             if not isinstance(row, Player) or row.player_id is None:
                 continue
@@ -42,6 +43,16 @@ def _record_renames(session, _flush_context, _instances) -> None:
             if is_rename(old, new):
                 session.add(PlayerNameChange(player_id=row.player_id, old_name=str(old)[:20],
                                              new_name=str(new)[:20], created_at=datetime.utcnow()))
+                if row.user_id is not None:
+                    renamed_users.add(row.user_id)
+        if renamed_users:
+            # Discord nicknames that show this account (suggestion #305). Same
+            # transaction, so the job exists exactly when the rename does.
+            from services.auto_nickname import request_refresh
+
+            with session.no_autoflush:
+                for user_id in renamed_users:
+                    request_refresh(session, user_id, commit=False)
     except Exception:
         # History is a nicety; it must never be why a rename fails to save.
         pass

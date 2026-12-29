@@ -273,3 +273,15 @@ def user_changed(user_id) -> None:
         mark_user_dirty(int(user_id))
     except Exception:
         pass
+    # Clans whose nicknames show main and alts follow too (suggestion #305).
+    try:
+        from db.models.base import Session
+        from services.auto_nickname import request_refresh
+
+        own = Session()
+        try:
+            request_refresh(own, int(user_id))
+        finally:
+            own.close()
+    except Exception:
+        pass

@@ -72,7 +72,7 @@ def enqueue(
     ``kind='dm'`` sends a direct message; ``channel_id`` then holds the
     recipient's Discord **user** id and the drain opens the DM channel itself.
 
-    ``kind='rsn_nickname'`` / ``'nickname_backfill'`` are not messages: the
+    ``kind='rsn_nickname'`` / ``'nickname_backfill'`` / ``'nickname_refresh'`` are not messages: the
     drain hands them to ``services/auto_nickname``, which renames members in
     the background.
 
@@ -474,7 +474,7 @@ async def drain_once(bot, session_factory, limit: int = 20) -> int:
                     sent += 1
                     continue
 
-                if row.kind in ("rsn_nickname", "nickname_backfill"):
+                if row.kind in ("rsn_nickname", "nickname_backfill", "nickname_refresh"):
                     # Only starts the job: a backfill can run for minutes and
                     # must not hold up the rest of the queue.
                     from services.auto_nickname import handle_outbox_row

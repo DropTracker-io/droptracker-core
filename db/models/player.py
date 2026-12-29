@@ -183,8 +183,21 @@ class Player(Base):
             # Only add the group if no association exists
             self.groups.append(group)
             sess.commit()
+            self._refresh_nickname(sess, group.group_id)
             return True
         return False
+
+    def _refresh_nickname(self, sess, group_id) -> None:
+        """The member's accounts in this clan changed: a clan whose nicknames
+        show main and alts follows (services/auto_nickname). Best effort."""
+        if self.user_id is None or group_id == 2:  # 2: the global group
+            return
+        try:
+            from services.auto_nickname import request_refresh
+
+            request_refresh(sess, self.user_id)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _opted_out_of(self, sess, group_id) -> bool:
         """Whether this player opted out of ``group_id`` (db/group_opt_outs).
@@ -237,6 +250,7 @@ class Player(Base):
             self.groups.remove(group)
             self._drop_user_membership(sess, group.group_id)
             sess.commit()
+            self._refresh_nickname(sess, group.group_id)
             return True
         return False
 
