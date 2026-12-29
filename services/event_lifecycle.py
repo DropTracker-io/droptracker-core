@@ -2310,6 +2310,20 @@ def run_lifecycle_sweep(session, redis_conn=None, now: Optional[datetime] = None
                 session.rollback()
             summary["failed"].append({"id": event_id, "detail": detail})
 
+    # Lightning rounds that have just begun: announce each once (Discord, in
+    # game, open pages). Scoring doesn't wait for this.
+    from services import event_lightning
+
+    for event in rows:
+        if event.status != "active" or event.id in due["end"]:
+            continue
+        try:
+            if event_lightning.announce_started(session, event, now):
+                session.commit()
+        except Exception:
+            session.rollback()
+            log.exception("Sweep: lightning round announcement failed for event %s", event.id)
+
     # Whole-clan roster reconcile: players who joined a participating clan after
     # a clan_vs_clan (or whole-clan competition) event started get their team
     # row on the next tick, and players who left get their row removed. No-op

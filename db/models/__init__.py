@@ -187,6 +187,8 @@ from .subscriptions import (
     UserSubscription,
 )
 from .events import (
+    EventLightningAward,
+    EventLightningRound,
     Event,
     EventWindow,
     EventTask,
@@ -554,6 +556,8 @@ __all__ = [
     "ConquestBattle",
     "ConquestTroops",
     "ConquestHotZone",
+    "EventLightningAward",
+    "EventLightningRound",
     "ConquestTeamState",
     "EventBoardPosition",
     "EventCoinLedger",

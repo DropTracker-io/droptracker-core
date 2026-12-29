@@ -62,6 +62,7 @@ from db.models import (
 from db.models import EventLootRushCredit as Credit
 from db.models import EventLootRushDrop as Decision
 from services.loot_rush import Entrant, Rules, public_tracking, source_at
+from services.event_lightning import load_snapshots, loot_multiplier
 from services.split_credits import group_has_split_tracking
 from utils.event_window import effective_window_start
 
@@ -197,6 +198,9 @@ class _Ctx:
     roster_changed: bool
     added: set
     entrants: dict = field(default_factory=dict)
+    # Lightning rounds (suggestion #306): each multiplies the value of the
+    # drops that fall in it.
+    lightning: list = field(default_factory=list)
     # Set when any ledger row's outcome or credits changed (pending counts
     # move even when no GP does).
     touched: bool = False
@@ -298,6 +302,7 @@ def _context(s, event, now, row=None):
         changed,
         added,
     )
+    ctx.lightning = load_snapshots(s, [event.id]).get(event.id, [])
     ctx.entrants = {int(pid): Entrant(v[0], v[1], v[4]) for pid, v in roster.items()}
     return ctx
 
@@ -309,6 +314,7 @@ _DROP_COLUMNS = (
     Drop.drop_id,
     Drop.player_id,
     Drop.npc_id,
+    Drop.item_id,
     Drop.value,
     Drop.quantity,
     Drop.hidden,
@@ -317,22 +323,30 @@ _DROP_COLUMNS = (
 )
 
 
+def _multiplier(ctx, d):
+    if not ctx.lightning:
+        return 1
+    return loot_multiplier(ctx.lightning, d.date_added, d.npc_id, d.item_id)
+
+
 def _fingerprint(ctx, d, shares, mod):
-    payload = json.dumps(
-        [
-            d.player_id,
-            d.npc_id,
-            d.value,
-            d.quantity,
-            bool(d.hidden),
-            d.source,
-            str(d.date_added),
-            mod,
-            shares if ctx.rules.credit == "recorded_shares" else [],
-            ctx.settings,
-        ],
-        default=str,
-    )
+    parts = [
+        d.player_id,
+        d.npc_id,
+        d.value,
+        d.quantity,
+        bool(d.hidden),
+        d.source,
+        str(d.date_added),
+        mod,
+        shares if ctx.rules.credit == "recorded_shares" else [],
+        ctx.settings,
+    ]
+    multiplier = _multiplier(ctx, d)
+    if multiplier != 1:
+        # Only then, so adding a round never re-opens drops it doesn't touch.
+        parts.append(multiplier)
+    payload = json.dumps(parts, default=str)
     return hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()
 
 
@@ -383,6 +397,9 @@ def _resolve(ctx, d, shares, mod, review):
             if pid != d.player_id:
                 raw[pid] = max(int(gp), 0)
 
+    multiplier = _multiplier(ctx, d)
+    if multiplier != 1:
+        raw = {pid: min(gp * multiplier, MAX_GP) for pid, gp in raw.items()}
     ts = int(d.date_added.timestamp())
     credits = {
         pid: (ctx.key(pid) if ctx.team else None, gp)

@@ -355,6 +355,9 @@ EVENT_MESSAGE_TOGGLE_KEYS = (
     # services/event_team_discord), and phase / hot-zone news (default ON).
     "event_conquest_alert",
     "event_conquest_news",
+    # Lightning rounds (web194a, suggestion #306): a timed bonus started, or
+    # someone claimed its first-team bonus. Every kind.
+    "event_lightning",
 )
 
 # Message types that have a component-layout row in web_event_message_layouts:
@@ -1844,3 +1847,75 @@ class EventPointAward(Base):
     player_points_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class EventLightningRound(Base):
+    """A timed bonus inside an event (suggestion #306): between ``starts_at``
+    and ``ends_at``, submissions that match the scope count extra. Kept from
+    players until it starts. Rules and scoring: services/event_lightning.py."""
+
+    __tablename__ = "web_event_lightning_rounds"
+    __table_args__ = (
+        Index("ix_event_lightning_round", "event_id", "starts_at"),
+        {"extend_existing": True},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    event_id = Column(Integer, ForeignKey("web_events.id", ondelete="CASCADE"), nullable=False)
+    title = Column(String(100), nullable=False)
+    description = Column(String(500), nullable=False, default="", server_default="")
+    starts_at = Column(DateTime, nullable=False)
+    ends_at = Column(DateTime, nullable=False)
+    # Kills, items and XP count this many times.
+    credit_multiplier = Column(Integer, nullable=False, default=1, server_default="1")
+    # Points (troops on Conquest, coins too on a board game, loot value in a
+    # Loot Rush) earned are worth this many times as much.
+    points_multiplier = Column(Integer, nullable=False, default=1, server_default="1")
+    # Flat bonus for the first team (or player, in an individual race).
+    first_points = Column(Integer, nullable=False, default=0, server_default="0")
+    # JSON {"task_ids": [..], "targets": [{"type", "id", "name"}]}; an empty
+    # list means "anything".
+    scope = Column(Text, nullable=True)
+    announced_at = Column(DateTime, nullable=True)
+    winner_team_id = Column(Integer, nullable=True)
+    winner_player_id = Column(Integer, nullable=True)
+    winner_completion_id = Column(Integer, nullable=True)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class EventLightningAward(Base):
+    """One ledger row that landed inside a lightning round, and what the round
+    added to it. Written with the row (also while it waits for confirmation,
+    so a late approval still gets its bonus) and zeroed when it is revoked."""
+
+    __tablename__ = "web_event_lightning_awards"
+    __table_args__ = (
+        Index("uq_event_lightning_award", "round_id", "completion_id", unique=True),
+        Index("ix_event_lightning_award_completion", "completion_id"),
+        Index("ix_event_lightning_award_task", "event_id", "task_id", "team_id"),
+        {"extend_existing": True},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    round_id = Column(Integer, ForeignKey("web_event_lightning_rounds.id", ondelete="CASCADE"),
+                      nullable=False)
+    event_id = Column(Integer, nullable=False)
+    task_id = Column(Integer, nullable=False)
+    team_id = Column(Integer, nullable=True)
+    player_id = Column(Integer, nullable=True)
+    completion_id = Column(Integer, nullable=False)
+    # Kills/items/XP the round added to the ledger row's own quantity.
+    extra_credit = Column(BigInteger, nullable=False, default=0, server_default="0")
+    # Points from the multiplier, and the first-team bonus.
+    points = Column(Float, nullable=False, default=0, server_default="0")
+    first_points = Column(Integer, nullable=False, default=0, server_default="0")
+    # Task completions this row's points stand for (a revoke takes them back).
+    laps = Column(Integer, nullable=False, default=0, server_default="0")
+    # Conquest: extra troops.
+    troops = Column(Integer, nullable=False, default=0, server_default="0")
+    # SOTW/BOTW: the ledger row that carries the points (its standings are a
+    # pure fold of the ledger).
+    bonus_completion_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())

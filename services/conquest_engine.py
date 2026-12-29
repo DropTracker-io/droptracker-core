@@ -534,6 +534,16 @@ def apply_conquest(session, redis_conn, event: dict, task: dict, completion,
         multiplier *= 2
         boosts.append("comeback boost")
     earned *= multiplier
+    # A lightning round: its own multiplier on top, and maybe the bonus points
+    # for scoring first (compute_standings adds those).
+    lightning = None
+    if event.get("lightning"):
+        from services.event_lightning import award
+
+        lightning = award(session, event, completion, earned, troops=True,
+                          player_name=player_name)
+        if lightning:
+            earned += int(lightning["extra"])
 
     book = (session.query(ConquestTroops)
             .filter(ConquestTroops.tile_id == tile.id,
@@ -620,6 +630,8 @@ def apply_conquest(session, redis_conn, event: dict, task: dict, completion,
         notes += track_comebacks(session, event["id"], team_id, loser, settings, now)
     if bounty:
         notes.append(f"-# +{cq.fmt_points(bounty)} bounty points")
+    if lightning and lightning["extra"]:
+        notes.append(f"-# ⚡ {lightning['title']}: x{lightning['multiplier']} troops")
     session.flush()
 
     result.update(owner_team_id=tile.owner_team_id, defense=tile.defense,
@@ -791,6 +803,12 @@ def revoke_conquest(session, event: dict, task: dict, team_id, completion) -> di
     if rule is not None:
         lost = max(-cq.troops_for_progress(previous, current, threshold, rule.troops,
                                            once=bool(rule.once)), 0)
+    if event.get("lightning"):
+        from services.event_lightning import void
+
+        extra_troops = void(session, completion)["troops"]
+        if rule is not None:
+            lost += extra_troops
     if lost:
         book = (session.query(ConquestTroops)
                 .filter(ConquestTroops.tile_id == rule.tile_id,
@@ -1047,6 +1065,10 @@ def compute_standings(session, event, settings: Optional[dict] = None,
         session.query(ConquestBattle.team_id, func.sum(ConquestBattle.points))
         .filter(ConquestBattle.event_id == event.id, ConquestBattle.points > 0)
         .group_by(ConquestBattle.team_id).all()) if tid is not None}
+    from services.event_lightning import event_points
+
+    for tid, points in event_points(session, event.id).items():
+        bonus_points[tid] = bonus_points.get(tid, 0.0) + points
     team_ids = [tid for (tid,) in session.query(EventTeam.id)
                 .filter(EventTeam.event_id == event.id).all()]
     holds = []

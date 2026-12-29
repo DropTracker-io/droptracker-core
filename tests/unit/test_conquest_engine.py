@@ -65,6 +65,7 @@ def _build_models():
 BASE, M = _build_models()
 cq = _load("_conquest_rules_engine_ut", "services", "conquest.py")
 engine_mod = _load("_conquest_engine_ut", "services", "conquest_engine.py")
+lightning = _load("_conquest_lightning_ut", "services", "event_lightning.py")
 
 T0 = datetime(2026, 10, 1, 12, 0, 0)
 
@@ -113,8 +114,11 @@ def env(monkeypatch):
     services = sys.modules.get("services")
     monkeypatch.setitem(sys.modules, "services.conquest", cq)
     monkeypatch.setitem(sys.modules, "services.event_engine", fake_engine)
+    # The real module over this file's own models (it imports them lazily).
+    monkeypatch.setitem(sys.modules, "services.event_lightning", lightning)
     if services is not None:
         monkeypatch.setattr(services, "conquest", cq, raising=False)
+        monkeypatch.setattr(services, "event_lightning", lightning, raising=False)
         monkeypatch.setattr(services, "event_engine", fake_engine, raising=False)
     yield SimpleNamespace(s=session, ev=fake_engine)
     session.close()

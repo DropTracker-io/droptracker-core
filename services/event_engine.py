@@ -2642,6 +2642,17 @@ def load_matcher_state(session, now: Optional[datetime] = None) -> MatcherState:
             state.events[w.event_id].setdefault("windows", []).append(
                 (w.starts_at, w.ends_at))
 
+    # Lightning rounds: like the windows above, static data judged against each
+    # submission's own time; an edit bumps the matcher.
+    try:
+        from services.event_lightning import load_snapshots
+
+        for event_id, rounds in load_snapshots(session, event_ids).items():
+            if event_id in state.events:
+                state.events[event_id]["lightning"] = rounds
+    except ImportError:
+        pass  # unit-test stubs
+
     for task in session.query(EventTask).filter(EventTask.event_id.in_(event_ids)).all():
         if task.type not in AUTO_TASK_TYPES:
             continue
@@ -3941,6 +3952,7 @@ IN_GAME_FOLLOWS_EVENT_SWITCH = frozenset({
     "event_ended",
     "event_window_opened",
     "event_window_closed",
+    "event_lightning",
 })
 
 
@@ -4045,6 +4057,69 @@ APPLIED_BONUS_STATUSES = ("auto", "confirmed", "manual")
 # an end-of-event partial payout, not a line/blackout bonus. Duplicated, not
 # imported: the unit tests load this file standalone with services stubbed.
 PARTIAL_POINTS_GUID = "partial-points"
+
+
+def _attach_lightning(session, event: dict) -> dict:
+    """Give an event dict its lightning rounds (services/event_lightning).
+    The matcher snapshot already has them; this is for the paths that load the
+    event from the DB (confirm, revoke, live task edits)."""
+    try:
+        from services.event_lightning import load_snapshots
+
+        rounds = load_snapshots(session, [event["id"]]).get(event["id"])
+        if rounds:
+            event["lightning"] = rounds
+    except ImportError:
+        pass  # unit-test stubs
+    return event
+
+
+def _lightning_award(session, event: dict, completion, base, **kwargs):
+    """What lightning rounds add to what this ledger row just earned, or None
+    (always, for an event without rounds: no query at all)."""
+    if not event.get("lightning"):
+        return None
+    from services.event_lightning import award
+
+    return award(session, event, completion, base, **kwargs)
+
+
+def _lightning_note(result) -> Optional[str]:
+    if not result:
+        return None
+    from services.event_lightning import note_line
+
+    return note_line(result)
+
+
+def _lightning_task_points(session, event: dict, task_id, team_id):
+    """Points lightning rounds currently pay one team on one task."""
+    if not event.get("lightning"):
+        return 0
+    from services.event_lightning import task_points
+
+    return task_points(session, event["id"], task_id, team_id).get(team_id, 0)
+
+
+def _lightning_unwind(session, event: dict, task: dict, team_id, completion=None,
+                      lost: int = 0):
+    """Take lightning points back after a revoke or a live task edit, under
+    the team lock. Returns the new team score, or None when nothing moved."""
+    if not event.get("lightning") or team_id is None:
+        return None
+    from db.models import EventTeam
+    from services.event_lightning import unwind
+
+    points = unwind(session, event, task, team_id, completion, lost)
+    if not points:
+        return None
+    team = (session.query(EventTeam).filter(EventTeam.id == team_id)
+            .populate_existing().with_for_update().first())  # P0-7: locked score RMW
+    if team is None:
+        return None
+    team.score = round(float(team.score or 0) - points, 2)
+    session.flush()
+    return team.score
 
 
 def _resync_partial_points(session, event_row, task_id=None, team_id=None,
@@ -4987,6 +5062,13 @@ def _apply_loot_sweep(session, redis_conn, event: dict, task: dict, completion,
     progress.progress = new_total
     progress.completed = False
 
+    # A lightning round adds to what this receipt just earned. Kept apart from
+    # ``progress`` (the pure ledger total), like every other kind.
+    lightning = (_lightning_award(session, event, completion, delta, player_name=player_name)
+                 if delta > 0 else None)
+    if lightning:
+        delta = round(delta + lightning["total"], 2)
+
     team_score = None
     # Leader before this receipt scores; compared once at the end of the apply
     # (_announce_lead_change) instead of around the write itself.
@@ -5003,7 +5085,9 @@ def _apply_loot_sweep(session, redis_conn, event: dict, task: dict, completion,
     # Contribution split over the whole running total (by receipt share), so
     # end-of-event player points track who fed the sweep — rewritten each time.
     contributors = _task_contributors(session, task["id"], team_id, task)
-    _award_contribution_points(session, event, task, team_id, contributors, new_total)
+    _award_contribution_points(
+        session, event, task, team_id, contributors,
+        new_total + _lightning_task_points(session, event, task["id"], team_id))
 
     # A "milestone" = a group or the whole set just completed (a bonus was
     # earned). Groups/sets are the announce-worthy moments; the per-receipt
@@ -5105,6 +5189,8 @@ def _apply_loot_sweep(session, redis_conn, event: dict, task: dict, completion,
             "source_type": completion.source_type,
             "proof_url": completion.proof_url,
         }
+        if lightning:
+            base["lightning"] = _lightning_note(lightning)
         if detail:
             base["group_label"] = detail["group_label"]
             base["npcs"] = detail["npcs"]
@@ -5201,8 +5287,14 @@ def _revoke_loot_sweep(session, event: dict, task: dict, team_id, completion) ->
             team.score = round(float(team.score or 0) + delta, 2)
             team_score = team.score
 
+    after_lightning = _lightning_unwind(session, event, task, team_id, completion)
+    if after_lightning is not None:
+        team_score = after_lightning
+
     contributors = _task_contributors(session, task["id"], team_id, task)
-    _award_contribution_points(session, event, task, team_id, contributors, new_total)
+    _award_contribution_points(
+        session, event, task, team_id, contributors,
+        new_total + _lightning_task_points(session, event, task["id"], team_id))
 
     session.flush()
     frame = {"kind": "revoke", "event_id": event["id"], "task_id": task["id"],
@@ -5650,6 +5742,16 @@ def _apply_competition(session, redis_conn, event: dict, task: dict, completion,
                                          rows=event_rows)
     else:
         prev_race, curr_race = prev_fold, curr_fold
+    lightning = _competition_lightning(session, event, task, completion, config,
+                                       prev_race, curr_race, player_name)
+    if lightning is not None:
+        event_rows = [r for r in event_rows if r.id != lightning.id] + [lightning]
+        team_rows = [r for r in event_rows if r.team_id == team_id]
+        curr_fold, _ = _competition_fold(session, task, team_id, include=completion,
+                                         rows=team_rows)
+        curr_race = (_competition_fold(session, task, None, include=completion,
+                                       rows=event_rows)[0]
+                     if config.is_team_race else curr_fold)
     curr_gained, _curr_total = team_totals(curr_fold, config)
     progress.progress = curr_gained
     progress.completed = False
@@ -5707,6 +5809,29 @@ def _apply_competition(session, redis_conn, event: dict, task: dict, completion,
                               "competition": True,
                           })
     return result
+
+
+def _competition_lightning(session, event: dict, task: dict, completion, config,
+                           prev_race: dict, curr_race: dict, player_name):
+    """The ledger row carrying what lightning rounds add to this row, or None.
+    The base is what the row did for the player's points, so XP that doesn't
+    reach the next point yet is worth nothing yet, multiplied or not."""
+    if not event.get("lightning") or completion.player_id is None:
+        return None
+    from services.competition import player_points
+
+    before = prev_race.get(completion.player_id)
+    after = curr_race.get(completion.player_id)
+    base = ((player_points(after, config) if after else 0)
+            - (player_points(before, config) if before else 0))
+    if config.ranking_mode != "points" or base <= 0:
+        return None
+    result = _lightning_award(session, event, completion, base, player_name=player_name)
+    if not result or result["total"] <= 0:
+        return None
+    from services.event_lightning import competition_row
+
+    return competition_row(session, event, task, completion, result)
 
 
 def _competition_side_effects(session, event: dict, task: dict, completion,
@@ -5898,6 +6023,10 @@ def _revoke_competition(session, event: dict, task: dict, team_id, completion) -
                         EventProgress.team_id == team_id)
                 .populate_existing().with_for_update()
                 .first())
+    if event.get("lightning"):
+        # The bonus row goes with the row it was for, before the fold.
+        from services.event_lightning import void
+        void(session, completion)
     curr_fold, config = _competition_fold(session, task, team_id)
     curr_gained, curr_total = team_totals(curr_fold, config)
 
@@ -6077,6 +6206,13 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
     points_each = int(task.get("points") or 0)
     # One big drop can finish several laps of a repeatable task at once.
     points = points_each * gained
+    # Finished inside a lightning round: more points, and maybe the bonus for
+    # being first. A board game pays both in coins too (below).
+    lightning = _lightning_award(session, event, completion, points, laps=gained,
+                                 player_name=player_name)
+    if lightning:
+        points += (lightning["extra"] if event.get("kind") == "board_game"
+                   else lightning["total"])
     # Leader BEFORE any of this apply's score writes — the task's own points
     # here AND the bingo line/blackout bonuses _complete_bingo_cells awards
     # below. Compared once at the end (_announce_lead_change): comparing around
@@ -6116,7 +6252,9 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
             from services.boardgame_engine import handle_board_completion
 
             board = handle_board_completion(
-                session, redis_conn, event, task, team_id, player_id)
+                session, redis_conn, event, task, team_id, player_id,
+                **({"coin_multiplier": lightning["multiplier"],
+                    "coin_bonus": lightning["first"]} if lightning else {}))
         except Exception:
             import logging
 
@@ -6168,8 +6306,10 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
     contributors = _task_contributors(session, task["id"], team_id)
     # Shares cover everything the task has paid so far: every lap of a
     # repeatable task, split by each player's share of the running total.
-    _award_contribution_points(session, event, task, team_id, contributors,
-                               points_each * new_count)
+    _award_contribution_points(
+        session, event, task, team_id, contributors,
+        points_each * new_count
+        + _lightning_task_points(session, event, task["id"], team_id))
 
     notification = {
         "task_id": task["id"],
@@ -6193,7 +6333,8 @@ def apply_ledger_row(session, redis_conn, event: dict, task: dict, completion,
         notification["max_completions"] = cap
     # Manual awards carry the organizer's reason — surface it so the
     # completion message can say WHY credit was granted, not just "manual".
-    _note = display_note(completion.note)
+    _note = " | ".join(n for n in (display_note(completion.note),
+                                   _lightning_note(lightning)) if n)
     if _note:
         notification["note"] = _note
     if _list_kind(task) == "point_collection":
@@ -6650,6 +6791,20 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
     if _once_each(task) and event.get("kind") != "conquest":
         quantity = 1  # a stack is still one of that item
 
+    # Lightning rounds (suggestion #306), judged on the submission's own time.
+    lightning, lightning_credit = [], 0
+    if event.get("lightning"):
+        from services.event_lightning import matching
+
+        lightning = matching(event["lightning"], task["id"], envelope,
+                             (matched_target, matched_npc))
+        # A bonus row's quantity is points or units of its rule, not kills.
+        if (lightning and bonus is None
+                and (not _once_each(task) or event.get("kind") == "conquest")):
+            credited = max(int(quantity or 1), 1)
+            lightning_credit = credited * (max(r["credit"] for r in lightning) - 1)
+            quantity = credited + lightning_credit
+
     data = envelope.get("data") or {}
     status = completion_status(event, task, envelope, path_idx)
     guid = envelope.get("guid")
@@ -6710,6 +6865,11 @@ def record_match(session, redis_conn, event: dict, task: dict, team_id: int,
             "Ledger insert out of range: event=%s task=%s team=%s qty=%s",
             event["id"], task["id"], team_id, quantity)
         return None
+
+    if lightning:
+        from services.event_lightning import link
+
+        link(session, lightning, event, task, completion, lightning_credit)
 
     player_name = envelope.get("player_name")
     if status == "pending":
@@ -7051,7 +7211,8 @@ def apply_completion(session, completion) -> Optional[dict]:
     ]
     result = apply_ledger_row(
         session, getattr(redis_client, "client", None),
-        _event_to_dict(event), _task_to_dict(task), completion, cells=cells)
+        _attach_lightning(session, _event_to_dict(event)), _task_to_dict(task),
+        completion, cells=cells)
     _resync_partial_points(session, event, task.id, completion.team_id)
     return result
 
@@ -7190,7 +7351,7 @@ def _revoke_ledger_row(session, completion) -> Optional[dict]:
     task_row = session.query(EventTask).filter(EventTask.id == completion.task_id).first()
     if event_row is None or task_row is None:
         return None
-    event = _event_to_dict(event_row)
+    event = _attach_lightning(session, _event_to_dict(event_row))
     task = _task_to_dict(task_row)
     team_id = completion.team_id
     # Taking points BACK hands the lead over just as much as scoring does, and
@@ -7291,13 +7452,19 @@ def _revoke_ledger_row(session, completion) -> Optional[dict]:
         if team is not None:
             team.score = int(team.score or 0) + points * (new_count - old_count)
             team_score = team.score
+    after_lightning = _lightning_unwind(session, event, task, team_id, completion,
+                                        old_count - new_count)
+    if after_lightning is not None:
+        team_score = after_lightning
 
     # Keep per-player contribution points honest: still complete → shares are
     # redistributed over the surviving ledger; no longer complete → deleted.
     if new_count:
         _award_contribution_points(
             session, event, task, team_id,
-            _task_contributors(session, task["id"], team_id), points * new_count)
+            _task_contributors(session, task["id"], team_id),
+            points * new_count
+            + _lightning_task_points(session, event, task["id"], team_id))
     elif old_count:
         from db.models import EventPlayerPoints
         (session.query(EventPlayerPoints)
@@ -7666,7 +7833,7 @@ def _recompute_task_rollups(session, event_row, task_row, *,
                            EventCompletion, EventPlayerPoints, EventProgress,
                            EventTeam)
 
-    event = _event_to_dict(event_row)
+    event = _attach_lightning(session, _event_to_dict(event_row))
     task = _task_to_dict(task_row)
 
     if (task.get("type") in ("custom", "ehp_target", "ehb_target") and not regroup) or \
@@ -7760,7 +7927,8 @@ def _recompute_task_rollups(session, event_row, task_row, *,
                     team_score = team.score
             _award_contribution_points(
                 session, event, task, team_id,
-                _task_contributors(session, task["id"], team_id, task), new_total)
+                _task_contributors(session, task["id"], team_id, task),
+                new_total + _lightning_task_points(session, event, task["id"], team_id))
             teams_summary[team_id] = {
                 "progress": new_total, "completed": False,
                 "was_completed": was_completed, "score_delta": delta,
@@ -7820,6 +7988,20 @@ def _recompute_task_rollups(session, event_row, task_row, *,
             if team is not None:
                 team.score = int(team.score or 0) + score_delta
                 team_score = team.score
+        if event.get("lightning"):
+            from services.event_lightning import reprice
+
+            after_lightning = _lightning_unwind(session, event, task, team_id,
+                                                lost=max(old_count - new_count, 0))
+            repriced = reprice(session, event, task, team_id, new_points)
+            if repriced:
+                team = (session.query(EventTeam).filter(EventTeam.id == team_id)
+                        .populate_existing().with_for_update().first())  # P0-7
+                if team is not None:
+                    team.score = round(float(team.score or 0) + repriced, 2)
+                    after_lightning = team.score
+            if after_lightning is not None:
+                team_score = after_lightning
 
         # Per-player contribution points follow the completed flag (Task 18
         # semantics): complete → idempotent rewrite at the NEW points value
@@ -7828,7 +8010,8 @@ def _recompute_task_rollups(session, event_row, task_row, *,
             _award_contribution_points(
                 session, event, task, team_id,
                 _task_contributors(session, task["id"], team_id),
-                new_points * new_count)
+                new_points * new_count
+                + _lightning_task_points(session, event, task["id"], team_id))
         elif old_count:
             (session.query(EventPlayerPoints)
              .filter(EventPlayerPoints.task_id == task["id"],

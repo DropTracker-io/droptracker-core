@@ -41,6 +41,7 @@ def modules():
         for name in (
             "loot_rush",
             "split_credits",
+            "event_lightning",
             "loot_rush_runtime",
             "event_notifications",
             "event_message_layouts",

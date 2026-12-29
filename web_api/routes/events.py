@@ -7543,6 +7543,13 @@ async def delete_task(event_id: int, task_id: int):
             ):
                 if c.team_id is not None:
                     deltas[c.team_id] = deltas.get(c.team_id, 0) + max(int(c.quantity or 0), 0)
+            # What lightning rounds paid on this task goes with it, and so does
+            # the task's place in their scope. A round only about this task has
+            # nothing left to be about.
+            from services.event_lightning import drop_task
+
+            for team_id_, paid in drop_task(s, event_id, task_id).items():
+                deltas[team_id_] = deltas.get(team_id_, 0) + paid
             if retro != "keep_scores":
                 for team_id_, delta in deltas.items():
                     team = s.query(EventTeam).filter(EventTeam.id == team_id_).first()

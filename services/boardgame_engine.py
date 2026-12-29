@@ -541,7 +541,9 @@ def seed_positions(session, event) -> int:
 
 def handle_board_completion(session, redis_conn, event: dict, task: dict,
                             team_id: int, player_id=None,
-                            rng: Optional[random.Random] = None) -> Optional[dict]:
+                            rng: Optional[random.Random] = None, *,
+                            coin_multiplier: int = 1,
+                            coin_bonus: int = 0) -> Optional[dict]:
     """Board side-effects of a newly-completed task (called from
     event_engine.apply_ledger_row inside the caller's transaction):
     coins → ``awaiting_roll`` → auto-roll when configured. Returns a summary
@@ -563,7 +565,12 @@ def handle_board_completion(session, redis_conn, event: dict, task: dict,
 
     team = session.query(EventTeam).filter(EventTeam.id == team_id).first()
     difficulty = task.get("difficulty")
-    coins = coin_reward(settings, difficulty)
+    # A lightning round's multiplier and first-team bonus.
+    coins = coin_reward(settings, difficulty) * max(int(coin_multiplier), 1)
+    if team is not None and coin_bonus > 0:
+        award_coins(session, event["id"], team, int(coin_bonus), "bonus",
+                    ref_type="task", ref_id=task["id"])
+        board["lightning_coins"] = int(coin_bonus)
     if team is not None and coins > 0:
         # An armed coin boost (shop, web45a) multiplies this completion.
         try:

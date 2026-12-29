@@ -263,7 +263,15 @@ def snapshot_event(s, ev: Event) -> dict:
         # The Conquest map (regions, territories, rules, borders, hot zones,
         # settings, art); None for every other kind.
         "conquest": conquest,
+        # Lightning rounds (web194a), as offsets from the event's start.
+        "lightning": _lightning().to_template(s, ev, ref_by_task_id),
     }
+
+
+def _lightning():
+    from services import event_lightning
+
+    return event_lightning
 
 
 def _snapshot_conquest(s, ev: Event, ref_by_task_id: dict, ref_by_team_id: dict) -> dict:
@@ -564,6 +572,22 @@ def instantiate_template(
         _instantiate_conquest(s, ev, payload["conquest"], task_id_by_ref,
                               {i: tm.id for i, tm in team_by_ref.items()}, skipped,
                               user_id=user_id)
+
+    rounds = payload.get("lightning") or []
+    if rounds:
+        s.flush()
+        ranking = None
+        if is_competition:
+            race = payload.get("competition")
+            ranking = _lightning().ranking_mode_of(
+                race.get("config") if isinstance(race, dict) else None)
+        lost = _lightning().from_template(s, ev, rounds, task_id_by_ref,
+                                          ranking_mode=ranking, user_id=user_id)
+        if lost:
+            skipped.append({
+                "index": -3, "label": "Lightning rounds",
+                "reason": f"{lost} of {len(rounds)} didn't fit the new dates or tasks and "
+                          "were left out. Plan them again in the event manager."})
 
     return ev, skipped
 

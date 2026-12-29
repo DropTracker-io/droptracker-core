@@ -203,6 +203,10 @@ def _unstub(monkeypatch):
     monkeypatch.setattr(etr, "AuditLog", FakeAudit)
     monkeypatch.setattr(etr, "func", MagicMock())
     monkeypatch.setattr(etr, "sa_or", lambda *a: True)
+    # Lightning rounds have their own round trip in test_event_lightning.
+    monkeypatch.setattr(etr, "_lightning", lambda: SimpleNamespace(
+        to_template=lambda *a: [], from_template=lambda *a, **k: 0,
+        ranking_mode_of=lambda cfg: None))
     monkeypatch.setattr(
         "web_api.routes.event_task_validation.validate_task_payload",
         _default_validate,

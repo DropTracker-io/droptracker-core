@@ -133,6 +133,8 @@ AUDIENCE_FOR_TYPE = {
     # participant wants "the weekend is live" in-game as much as on Discord.
     "event_window_opened": AUDIENCE_EVENT,
     "event_window_closed": AUDIENCE_EVENT,
+    # A lightning round started, or its first-team bonus was claimed.
+    "event_lightning": AUDIENCE_EVENT,
 }
 
 # Types a player may switch off on the website (P1 UI writes
@@ -193,6 +195,7 @@ PRIORITY_FOR_TYPE = {
     # event starting/ending as far as a player in game is concerned.
     "event_window_opened": PRIORITY_HIGH,
     "event_window_closed": PRIORITY_HIGH,
+    "event_lightning": PRIORITY_HIGH,
     # Board game: a move or a roll prompt is an action to take, not a
     # headline — the completion that earned the roll carries the weight.
     "event_board_turn": PRIORITY_NORMAL,

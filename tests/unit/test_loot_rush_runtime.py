@@ -8,7 +8,12 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
-from db.models import EventLootRush, EventLootRushCredit, EventLootRushDrop
+from db.models import (
+    EventLightningRound,
+    EventLootRush,
+    EventLootRushCredit,
+    EventLootRushDrop,
+)
 from tests.unit.test_loot_rush_setup import CONFIG, db, load, modules, save  # noqa: F401
 
 # The ledger's settle clock is the database's wall clock, so ticks run in the
@@ -27,7 +32,8 @@ CREATE TABLE web_event_team_members(event_id INTEGER,player_id INTEGER,team_id I
 CREATE TABLE web_event_teams(event_id INTEGER,id INTEGER,name TEXT);
 CREATE TABLE players(player_id INTEGER,player_name TEXT);
 CREATE TABLE drops(drop_id INTEGER PRIMARY KEY,player_id INTEGER,npc_id INTEGER,value BIGINT,
-  quantity INTEGER,date_added DATETIME,source TEXT,hidden BOOLEAN DEFAULT 0);
+  quantity INTEGER,date_added DATETIME,source TEXT,hidden BOOLEAN DEFAULT 0,
+  item_id INTEGER GENERATED ALWAYS AS (npc_id * 100) VIRTUAL);
 CREATE TABLE drop_splits(id INTEGER PRIMARY KEY,group_id INTEGER,drop_id INTEGER,player_id INTEGER,
   split_value BIGINT,date_added DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE drop_group_moderation(id INTEGER PRIMARY KEY,group_id INTEGER,drop_id INTEGER,status TEXT);
@@ -45,6 +51,8 @@ INSERT INTO drops VALUES (100,1,12,500,2,'2026-01-01 00:05:00',NULL,0)
 @pytest.fixture
 def pilot(modules, db, monkeypatch):  # noqa: F811
     load("utils/event_window.py", "utils.event_window", monkeypatch)
+    load("services/event_lightning.py", "services.event_lightning", monkeypatch)
+    EventLightningRound.__table__.create(db.connection())
     runtime = load("services/loot_rush_runtime.py", "services.loot_rush_runtime", monkeypatch)
     save(modules, db, dict(CONFIG, credit="recorded_shares"), group_id=8, event_id=6)
     for sql in SCHEMA.split(";"):
@@ -100,6 +108,21 @@ def test_intake_waits_for_settle_then_credits_full_value(pilot, db):
     assert decision(db).outcome == "new" and gp(first)["One"] == 0
     assert gp(settle(r, db, e)) == {"One": 1000, "Two": 0, "Three": 0}
     assert credits(db) == {(100, 1): (None, 1000)}
+
+
+def test_a_lightning_round_multiplies_the_drops_inside_it(pilot, db):
+    r, e = pilot
+    configure(db, credit="full_value", competitors="individual", ranking="total_gp")
+    db.execute(sa.text("INSERT INTO drops VALUES (101,1,12,300,1,'2026-01-01 00:40:00',NULL,0)"))
+    assert gp(settle(r, db, e))["One"] == 1300
+    untouched = decision(db, 101).fingerprint
+    # Added after the drops were in (a late start, or a restored template): the
+    # next reconcile re-prices what it covers and nothing else.
+    db.add(EventLightningRound(event_id=6, title="Triple", starts_at=START,
+                               ends_at=START + timedelta(minutes=10), points_multiplier=3))
+    db.flush()
+    assert gp(r.tick(db, e, later(7 * 60)))["One"] == 3300
+    assert decision(db, 101).fingerprint == untouched
 
 
 def test_recorded_shares_mirror_the_clan_split_ledger(pilot, db):

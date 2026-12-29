@@ -316,6 +316,25 @@ def _base(notification_type, event_name, data):
         return _display(title, name + suffix, tag, tone, _Card(kind, title, name).detail(detail),
                         emphasis=event_name)
 
+    if notification_type == "event_lightning":
+        from services.event_lightning import effect_lines
+
+        name = clean(data.get("title")) or "Lightning round"
+        if data.get("variant") == "won":
+            who = team or player or "Someone"
+            unit = "coins" if data.get("event_kind") == "board_game" else "pts"
+            bonus = f"+{abbrev(_pos(data.get('first')) or 0)} {unit}"
+            return _display("Lightning bonus claimed", f"{name}: {who} was first ({bonus})",
+                            "LIGHTNING", TONE_LEAD,
+                            _Card(KIND_LEAD, "First!", who).detail(name).right("Bonus:", bonus),
+                            emphasis=team or player)
+        effects = ", ".join(effect_lines(data))
+        scope = clean(data.get("scope_line"))
+        text = f"Lightning round: {name}! {effects}" + (f" ({scope})" if scope else "")
+        return _display("Lightning round!", text, "LIGHTNING", TONE_ACTION,
+                        _Card(KIND_STARTED, "Lightning round", name).detail(clean(effects)),
+                        emphasis=name)
+
     if notification_type in ("event_line", "event_blackout"):
         who = team or "Your team"
         bonus = _int(data.get("bonus_points"))

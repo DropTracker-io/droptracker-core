@@ -652,6 +652,14 @@ DEFAULT_LAYOUTS = {
             _EVENT_BUTTON,
         ],
     },
+    "event_lightning": {
+        "accent_color": "#F1C40F",
+        "blocks": [
+            {"type": "text", "content": "## {lightning_headline}"},
+            {"type": "text", "content": "{lightning_detail}"},
+            _EVENT_BUTTON,
+        ],
+    },
 }
 
 
@@ -777,6 +785,11 @@ TOKEN_DOCS = {
     "toll_line": {"help": "Set when an armed coin toll collected from passed teams",
                   "sample": "\U0001FA99 Coin toll: collected `50` coins from 2 teams "
                             "on the way."},
+    "lightning_headline": {"help": "The lightning round's title",
+                           "sample": "⚡ Double Callisto"},
+    "lightning_detail": {"help": "What the round does and when it ends, or who claimed "
+                                 "its first-team bonus",
+                         "sample": "**Kills and items count x2**\nEnds in 2 hours"},
     "conquest_headline": {"help": "Conquest: what happened, in one line",
                           "sample": "⚔️ **Team Bandos** captured **Zulrah** from "
                                     "**Team Zamorak**"},
@@ -1089,6 +1102,12 @@ TYPE_META = {
         "label": "Conquest: news", "group": "Conquest",
         "description": "A new phase begins, or a region becomes a hot zone.",
         "tokens": ("conquest_headline", "conquest_detail_line", "region_name"),
+        "standings": False,
+    },
+    "event_lightning": {
+        "label": "Lightning round", "group": "Lifecycle",
+        "description": "A timed bonus started, or someone claimed its first-team bonus.",
+        "tokens": ("lightning_headline", "lightning_detail"),
         "standings": False,
     },
     "event_conquest_summary": {
@@ -1822,6 +1841,12 @@ def notification_context(notification_type: str, data: dict,
                 "conquest_summary_block", "conquest_icon", "tile_label",
                 "region_name"):
         put(key, data.get(key))
+    if notification_type == "event_lightning":
+        from services.event_lightning import compose
+
+        lightning = compose(data, loc)
+        put("lightning_headline", lightning["headline"])
+        put("lightning_detail", lightning["detail"])
     if notification_type == "event_board_turn":
         team = (data.get("team_name")
                 or (f"Team {data.get('team_id')}" if data.get("team_id") else None)
@@ -1919,6 +1944,9 @@ def notification_context(notification_type: str, data: dict,
             if data.get("player_name"):
                 context["sweep_by_line"] = tr("-# by **{player}**", loc,
                                               player=data['player_name'])
+            if data.get("lightning"):
+                context["sweep_by_line"] = "\n".join(
+                    v for v in (context.get("sweep_by_line"), f"-# {data['lightning']}") if v)
         else:  # group / set completion
             context["sweep_bonus"] = fmt_pts(data.get("bonus_points"))
             n = int(data.get("completion_n") or 1)

@@ -96,6 +96,7 @@ KIND_FOR_TYPE = {
     # goes hot.
     "event_conquest_alert": "completions",
     "event_conquest_news": "leaderboard",
+    "event_lightning": "announcements",
 }
 
 EVENT_NOTIFICATION_TYPES = tuple(KIND_FOR_TYPE)
@@ -151,6 +152,7 @@ _COLORS = {
     "event_conquest_summary": 0x5865F2,  # blurple — the periodic map update
     "event_conquest_alert": 0xED4245,    # alarm red — your land is under attack
     "event_conquest_news": 0xF39C12,     # hot orange — phases and hot zones
+    "event_lightning": 0xF1C40F,
 }
 
 
@@ -210,6 +212,8 @@ DEFAULT_MESSAGE_TOGGLES = {
     "event_conquest_summary": True,
     "event_conquest_alert": False,
     "event_conquest_news": True,
+    # Lightning rounds (suggestion #306): secret until this post.
+    "event_lightning": True,
 }
 
 # Loot Sweep messaging sub-config defaults (message_config["loot_sweep"]).
@@ -1264,6 +1268,15 @@ def event_embed_spec(notification_type: str, data: dict, standings=None,
         spec["description"] = "\n".join(str(v) for v in lines if v) or None
         if data.get("conquest_icon"):
             spec["thumbnail"] = data["conquest_icon"]
+
+    elif notification_type == "event_lightning":
+        from services.event_lightning import compose
+
+        text = compose(data, loc)
+        spec["title"] = f"⚡ {text['title']}"
+        spec["description"] = "\n".join(
+            [f"**{data.get('title') or ''}**", text["detail"]]
+            + ([f"[{tr('View the event', loc)}]({url})"] if url else []))
 
     else:
         # Unknown event type — generic card so nothing crashes.

@@ -71,7 +71,8 @@ def _category_for(action: str) -> str:
         return "revoke"
     if action.startswith("event.task."):
         return "task"
-    if action in ("event.settings.update", "event.delete"):
+    if action in ("event.settings.update", "event.delete") or \
+            action.startswith("event.lightning."):
         return "settings"
     if (action.startswith("event.team.") or action.startswith("event.member.")
             or action.startswith("event.leadership.")):
@@ -472,6 +473,11 @@ _ACTION_VERB = {
     "event.task.update": "edited task",
     "event.task.delete": "deleted task",
     "event.settings.update": "changed event settings",
+    "event.lightning.create": "planned a lightning round",
+    "event.lightning.update": "changed a lightning round",
+    "event.lightning.start": "started a lightning round",
+    "event.lightning.end": "ended a lightning round",
+    "event.lightning.delete": "removed a lightning round",
     "event.delete": "deleted the event",
     "event.team.update": "updated a team",
     "event.team.delete": "deleted a team",
