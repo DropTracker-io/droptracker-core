@@ -150,6 +150,9 @@ class TestRules:
         for kind in ("standard", "bingo", "board_game", "loot_sweep", "conquest"):
             assert len(el.effects_for(kind)) == 3, kind
         assert el.effects_for("loot_rush") == ("points_multiplier",)
+        assert el.effects_for("luck_ladder") == ()
+        with pytest.raises(el.LightningError):
+            self._clean(svc, kind="luck_ladder")
         assert el.effects_for("botw", "gained") == ("credit_multiplier",)
         assert len(el.effects_for("sotw", "points")) == 3
         with pytest.raises(el.LightningError):

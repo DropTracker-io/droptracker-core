@@ -2,8 +2,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "web194a_luck_ladder"
-down_revision = "web193a_clip_videos"
+revision = "web195a_luck_ladder"
+down_revision = "web194a_cards_lightning"
 branch_labels = depends_on = None
 
 

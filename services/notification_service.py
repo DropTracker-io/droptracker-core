@@ -4185,6 +4185,15 @@ class NotificationService:
                 from services.loot_rush_discord import announcement
 
                 standings = announcement(db_session, event, group_locale(db_session, event.group_id), data)
+            elif (getattr(event, "kind", None) == "luck_ladder"
+                    and notification_type in ("event_ended", "event_window_closed",
+                                              "event_ending_soon")):
+                # Ranked by GP from its own board; team scores stay at 0.
+                from services.luck_ladder_runtime import board_view
+
+                standings = board_view(
+                    db_session, event, 3 if notification_type == "event_ending_soon" else 5,
+                    group_locale(db_session, event.group_id))[1]
             elif notification_type in ('event_lead_change', 'event_ended',
                                      'event_window_closed', 'event_ending_soon'):
                 limit = (3 if notification_type in ('event_lead_change',

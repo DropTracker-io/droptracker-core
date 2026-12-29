@@ -17,7 +17,7 @@ def ladder(db, monkeypatch):
     load("utils/event_window.py", "utils.event_window", monkeypatch)
     load("services/luck_ladder.py", "services.luck_ladder", monkeypatch)
     runtime = load("services/luck_ladder_runtime.py", "services.luck_ladder_runtime", monkeypatch)
-    migration = load("alembic/versions/web194a_luck_ladder.py", "_ll_migration", monkeypatch)
+    migration = load("alembic/versions/web195a_luck_ladder.py", "_ll_migration", monkeypatch)
     for sql in """
         UPDATE npc_list SET npc_name='Clue Scroll (Hard)' WHERE npc_id=12;
         INSERT INTO npc_list VALUES (14,'Boss');

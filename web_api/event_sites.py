@@ -182,7 +182,7 @@ def template_for(ev) -> dict:
     blocks = [_block("hero", "event_hero"), _block("glance", "event_stats")]
     # Races between players read best as a player leaderboard; anything
     # fought between teams or clans as team standings.
-    if kind in ("sotw", "botw", "loot_sweep", "loot_rush") and mode != "clan_vs_clan":
+    if kind in ("sotw", "botw", "loot_sweep", "loot_rush", "luck_ladder") and mode != "clan_vs_clan":
         blocks.append(_block("leaderboard", "event_leaderboard", limit=25))
     else:
         blocks.append(_block("standings", "event_team_standings"))

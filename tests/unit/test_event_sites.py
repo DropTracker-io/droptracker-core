@@ -74,7 +74,7 @@ def test_event_block_props_normalize():
 @pytest.mark.parametrize("kind,has_bingo", [
     ("standard", False), ("standard", True), ("bingo", False), ("board_game", False),
     ("conquest", False), ("sotw", False), ("botw", False), ("loot_sweep", False),
-    ("loot_rush", False), ("something_new", False),
+    ("loot_rush", False), ("luck_ladder", False), ("something_new", False),
 ])
 def test_every_kind_has_a_valid_template(kind, has_bingo):
     ev = SimpleNamespace(kind=kind, has_bingo=has_bingo)

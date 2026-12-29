@@ -65,7 +65,10 @@ def ranking_mode_of(config) -> Optional[str]:
 
 def effects_for(kind: Optional[str], ranking_mode: Optional[str] = None) -> tuple:
     """Which of the three bonuses an event kind can use. A SOTW/BOTW ranked by
-    gains has no points to add to."""
+    gains has no points to add to; a Luck Ladder ranks real loot values (least
+    GP can win), so no bonus applies to it."""
+    if kind == "luck_ladder":
+        return ()
     if kind == "loot_rush":
         return ("points_multiplier",)
     if kind in ("sotw", "botw") and ranking_mode != "points":

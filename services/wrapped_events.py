@@ -41,6 +41,7 @@ KIND_LABELS = {
     "botw": "Boss of the Week",
     "conquest": "Conquest",
     "loot_rush": "Loot Rush",
+    "luck_ladder": "Luck Ladder",
 }
 
 
