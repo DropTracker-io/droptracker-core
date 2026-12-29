@@ -173,7 +173,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "label": "Announcements channel",
         "category": "channels",
         "type": "channel",
-        "help": "Channel where published announcements are syndicated (FRONTEND_PLAN.md §10).",
+        "help": "Announcements you choose to post to Discord are sent to this channel.",
         "default": None,
     },
     # Channel for the standing "Open DropTracker" card (the Discord Activity

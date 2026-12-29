@@ -482,7 +482,7 @@
   "Channel for {feature}…": "Kanaal voor {feature}…",
   "Channel where drop notifications are posted.": "Kanaal waar drop-meldingen worden geplaatst.",
   "Channel where member join/leave log messages are posted. Leave unset to disable.": "Kanaal waar berichten over leden die joinen of vertrekken worden geplaatst. Laat leeg om uit te zetten.",
-  "Channel where published announcements are syndicated (FRONTEND_PLAN.md §10).": "Kanaal waar gepubliceerde aankondigingen naartoe worden doorgestuurd (FRONTEND_PLAN.md §10).",
+  "Announcements you choose to post to Discord are sent to this channel.": "Aankondigingen die je op Discord wilt plaatsen, worden naar dit kanaal gestuurd.",
   "Channel where the Hall of Fame leaderboards are posted.": "Kanaal waar de Hall of Fame-ranglijsten worden geplaatst.",
   "Channel where the lootboard image is posted/updated.": "Kanaal waar de lootboard-afbeelding wordt geplaatst en bijgewerkt.",
   "Channel where the PvP lootboard is posted and kept up to date. It shows only loot from player kills.": "Kanaal waar de PvP-lootboard wordt geplaatst en bijgehouden. Die toont alleen loot van player kills.",
