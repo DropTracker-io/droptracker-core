@@ -1,4 +1,4 @@
-"""Luck Ladder pilot. Apply before upgrading the workers and API."""
+"""Luck Ladder for eligible clan organizers. Apply before upgrading the workers and API."""
 import sqlalchemy as sa
 from alembic import op
 
@@ -24,7 +24,7 @@ def upgrade():
     op.execute(
         "INSERT INTO web_event_types (`key`, label, description, enabled, admin_only, sort) "
         "VALUES ('luck_ladder','Luck Ladder','Race for the most or least GP within fixed "
-        "kill limits at each boss. Play solo or in teams.',1,1,10)"
+        "kill limits at each boss. Play solo or in teams.',1,0,10)"
     )
 
 

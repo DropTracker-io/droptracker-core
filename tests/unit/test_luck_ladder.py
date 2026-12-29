@@ -23,8 +23,9 @@ def ladder(db, monkeypatch):
         INSERT INTO npc_list VALUES (14,'Boss');
         UPDATE web_events SET kind='luck_ladder' WHERE id=6;
         CREATE TABLE web_event_types(key TEXT PRIMARY KEY,label TEXT,description TEXT,
-            enabled BOOLEAN,admin_only BOOLEAN,sort INTEGER);
-        CREATE TABLE web_event_type_test_groups(type_key TEXT);
+            enabled BOOLEAN,admin_only BOOLEAN,sort INTEGER,created_at DATETIME,updated_at DATETIME);
+        CREATE TABLE web_event_type_test_groups(id INTEGER PRIMARY KEY,type_key TEXT,group_id INTEGER,
+            added_by_user_id INTEGER,created_at DATETIME);
         CREATE TABLE web_event_team_members(event_id INTEGER,player_id INTEGER,team_id INTEGER,joined_at DATETIME);
         CREATE TABLE web_event_teams(event_id INTEGER,id INTEGER,name TEXT);
         CREATE TABLE players(player_id INTEGER,player_name TEXT);
@@ -215,3 +216,15 @@ def test_source_windows_and_review_tokens(db, ladder):
     assert r.placements(db, e, 1)[0]["score"] == 10
     with pytest.raises(ValueError):
         r.update(db, e, 1, dict(revision=1, token="stale", decision="verify"), NOW)
+
+
+def test_enabled_for_ordinary_clans_without_test_group_membership(db, ladder, monkeypatch):
+    registry = load("services/event_types.py", "_ladder_registry", monkeypatch)
+    entry, = registry.creatable_kinds(db, is_superadmin=False, group_id=8)
+    assert entry["key"] == "luck_ladder" and entry["enabled"]
+    assert not entry["admin_only"] and entry["creatable"]
+    assert not registry.creation_restricted(db, "luck_ladder", group_id=7)
+    # A site admin can still pause new events using the normal registry.
+    db.execute(sa.text("UPDATE web_event_types SET enabled=0 WHERE key='luck_ladder'"))
+    registry.invalidate_cache()
+    assert registry.creation_restricted(db, "luck_ladder", group_id=8)
