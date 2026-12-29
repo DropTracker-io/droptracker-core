@@ -53,6 +53,11 @@ def create_app() -> Quart:
     logging.getLogger('hypercorn.access').disabled = True
 
     # Core config
+    # Quart stops reading a request at 16 MiB unless told otherwise, and a
+    # playable clip from the render machines can be larger (see
+    # db.player_clips.MAX_BUNDLE_BYTES). nginx still holds every other path to
+    # 16 MB, and each route checks its own limit.
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024
     app.config["JWT_SECRET_KEY"] = os.getenv("JWT_TOKEN_KEY")
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(days=1)
 

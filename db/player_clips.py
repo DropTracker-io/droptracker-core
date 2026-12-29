@@ -52,8 +52,11 @@ MIN_FREE_BYTES = 20 * 1024 ** 3
 #: Clips waiting for the converter: for one user, and altogether.
 MAX_WAITING_USER, MAX_WAITING = 3, 40
 
-#: What a converter may send back; our nginx takes 16 MB.
-MAX_BUNDLE_BYTES = 15_000_000
+#: What a converter may send back. A clip that crosses two maps (a death and
+#: where the player woke up) in a busy place comes to 19 MB, so there is room
+#: to spare. nginx takes 64 MB on /clip-render/ and 16 MB elsewhere, and
+#: api/__init__.py lets the intake API read that much.
+MAX_BUNDLE_BYTES = 60_000_000
 #: A machine silent for this long has lost the clip, and how many may try.
 CLAIM_SECONDS, MAX_CLAIMS = 6 * 60, 2
 #: Nobody waits longer than this for a machine to take a clip.
