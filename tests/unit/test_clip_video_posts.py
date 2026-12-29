@@ -240,7 +240,10 @@ async def test_a_screenshot_above_the_post_can_move_inside_too(post, png):
 
 
 @pytest.mark.parametrize("content, embeds", [("hi", [EMBED]), ("a line", [])])
-async def test_the_button_swaps_back_and_forth(post, png, content, embeds):
+async def test_the_button_swaps_back_and_forth(post, png, monkeypatch, content, embeds):
+    monkeypatch.setitem(sys.modules, "interactions", SimpleNamespace(Extension=object, listen=lambda *_: lambda f: f))
+    for name in ("interactions.api", "interactions.api.events"):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
     message = {"id": "20", "content": content, "embeds": embeds, "components": [
         {"type": 1, "id": 4, "components": [{"type": 2, "id": 5, "style": 5, "label": "Site", "url": "https://x"}]}]}
     if not embeds:
@@ -299,3 +302,15 @@ async def test_staff_changes_reach_a_card(post, png, layout):
     assert shown(hidden["components"]) == media and "Eldritch" not in str(hidden)
     assert ("clip_view" in str(hidden)) is (layout == "switch_button")
     assert {a["id"] for a in hidden["attachments"]} == {"900", "901"}
+
+
+async def test_a_video_that_was_made_again_replaces_the_old_one(post, png):
+    old = {"id": "8", "filename": "clip.mp4", "size": 5}
+    http = Http({"id": "20", "embeds": [EMBED], "attachments": [old]})
+    await posts.add_video(http, post)
+    (kind, payload, names, video), = http.calls
+    assert kind == "edit" and names == ["0_Eldritch_orb_a1.png", "clip.mp4"] and video == MP4
+    assert [a["id"] for a in payload["attachments"]] == [0, 1]  # The old video is not kept.
+    http = Http({"id": "20", "embeds": [EMBED], "attachments": [{**old, "size": len(MP4)}]})
+    await posts.add_video(http, post)
+    assert http.calls == []

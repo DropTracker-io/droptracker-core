@@ -162,6 +162,14 @@ async def _status_of(work):
         return None, int(status)
 
 
+def _outdated(message, path: str) -> bool:
+    """Whether the video above a post is another file than this one. Not told
+    for a video inside a post: Discord gives no size for it."""
+    there = [a.get("size") for a in message.get("attachments") or [] if a.get("filename") == FILE_NAME]
+    return (not int(message.get("flags") or 0) & _COMPONENTS_V2
+            and any(size and size != os.path.getsize(path) for size in there))
+
+
 async def add_video(http, post: dict) -> None:
     """Put the video on one message. Raises ``LookupError`` if it is gone."""
     channel, message_id = post["channel_id"], post["message_id"]
@@ -170,7 +178,10 @@ async def add_video(http, post: dict) -> None:
         raise LookupError(f"the message cannot be read (HTTP {status})")
     if not message:
         raise RuntimeError(f"the message could not be read (HTTP {status})")
-    if clip_card.has_video(message):
+    if _outdated(message, post["path"]):  # Made again since: this one takes its place.
+        message = {**message, "attachments": [a for a in message["attachments"]
+                                              if a.get("filename") != FILE_NAME]}
+    elif clip_card.has_video(message):
         return  # An earlier try got through after all.
 
     if not int(message.get("flags") or 0) & _COMPONENTS_V2:
