@@ -294,6 +294,16 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "default": False,
         "min_plugin": "6.1.50",
     },
+    # utils/clip_card.LAYOUTS
+    {
+        "key": "clip_video_layout",
+        "label": "Where the video and screenshot go",
+        "category": "style",
+        "type": "select",
+        "help": "For posts that get a video clip. Video above: the screenshot stays where your design has it. Video inside: they trade places. Both above: neither is in the post. Switch button: the post shows one at a time, and a button under it swaps them for everyone. With the video inside or a switch button, the post is redrawn when the video arrives, so its fields are listed under each other. A post without a screenshot always gets its video above.",
+        "default": "video_above",
+        "options": ["video_above", "video_inside", "both_above", "switch_button"],
+    },
     # services/combined_notifications.py
     {
         "key": "combine_notification_types",

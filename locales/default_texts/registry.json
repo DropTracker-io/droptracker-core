@@ -75,6 +75,8 @@
   "Slayer tasks",
   "Add video clips to notifications",
   "When a member records a clip with the DropTracker plugin, a short video of the moment is added to the post about a minute later. The video shows nearby players and their names, but no chat. Members choose in the plugin whether they record.",
+  "Where the video and screenshot go",
+  "For posts that get a video clip. Video above: the screenshot stays where your design has it. Video inside: they trade places. Both above: neither is in the post. Switch button: the post shows one at a time, and a button under it swaps them for everyone. With the video inside or a switch button, the post is redrawn when the video arrives, so its fields are listed under each other. A post without a screenshot always gets its video above.",
   "Combine these into one post",
   "Post a batch as one message instead of one per item. Drops: every item from one kill that passes your minimum goes in one post. Collection logs and combat achievements: the ones a member gets together go in one post. A combined post waits a few seconds for the rest of the batch. Your design shows the most valuable item (or highest tier task), and the full list is added as a field unless you place it yourself with {item_list} or {task_list}.",
   "Picture on a combined drop post",

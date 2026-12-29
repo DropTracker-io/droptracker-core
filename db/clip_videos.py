@@ -48,6 +48,8 @@ from db import player_clips as clips
 #: The groups every player is in, or that only holds defaults.
 SHARED_GROUPS = (1, 2)
 SETTING = "post_clip_videos"
+#: Where the video and the screenshot go in the post (``utils.clip_card.LAYOUTS``).
+LAYOUT_SETTING = "clip_video_layout"
 #: Notification rows about one player's own submission.
 POST_TYPES = frozenset({"drop", "pb", "ca", "clog", "pet", "level_up", "quest",
                         "diary", "death", "slayer"})
@@ -373,6 +375,7 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
     """Messages whose video is ready. Settles the ones that will not get one."""
     from db.models import ClipPost, PlayerClip
     from utils import group_config
+    from utils.i18n import group_locale
 
     out = []
     for post in (s.query(ClipPost).filter(ClipPost.status == "matched")
@@ -390,7 +393,9 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
                 post.status, post.error = "failed", "the video is gone"
             elif len(out) < limit:
                 out.append({"id": post.id, "channel_id": post.channel_id,
-                            "message_id": post.message_id, "path": video_path(render)})
+                            "message_id": post.message_id, "path": video_path(render),
+                            "layout": group_config.get(s, post.group_id, LAYOUT_SETTING),
+                            "locale": group_locale(s, post.group_id)})
         elif now - post.created_at > VIDEO_WAIT + CLIP_WAIT:
             post.status, post.error = "failed", "it took too long"
     s.commit()

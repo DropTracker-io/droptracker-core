@@ -59,7 +59,7 @@ from db.models import (
 )
 from db.models.drop_split import DropSplit
 from services.redis_updates import RedisLootTracker, loot_tracker, get_player_list_loot_sum
-from utils import group_config
+from utils import clip_card, group_config
 from utils.redis import redis_client
 from utils.site_urls import player_link
 from utils.i18n import LOCALES, ctx_locale, group_locale, tr, tr_default
@@ -486,7 +486,7 @@ async def _rebuild_and_edit_message(bot, drop, player, item, npc, notified, db,
         if channel:
             msg = await channel.fetch_message(int(notified.message_id))
             if msg:
-                await msg.edit(embeds=[_inline_image(new_embed, msg)])
+                await _set_embed(bot, msg, new_embed)
     except Exception as e:
         print(f"[EntryModifier] Could not edit message {notified.message_id}: {e}")
 
@@ -729,6 +729,27 @@ def _inline_image(embed: Embed, msg) -> Embed:
     embed_image_to_attachment(embed, names)
     return embed
 
+
+async def _clip_card_of(bot, msg) -> dict | None:
+    """The raw message, if a video was put inside it (utils/clip_card.py).
+
+    Such a post looks like an embed but has none, and can't be given one."""
+    if not int(getattr(msg, "flags", 0) or 0) & clip_card.V2:
+        return None
+    raw = await bot.http.get_message(msg.channel.id, msg.id)
+    return raw if raw and clip_card.is_card(raw) else None
+
+
+async def _set_embed(bot, msg, embed: Embed) -> None:
+    """Give a notification a new embed; its screenshot and video stay."""
+    card = await _clip_card_of(bot, msg)
+    if card is None:
+        await msg.edit(embeds=[_inline_image(embed, msg)])
+    else:
+        await bot.http.edit_message(clip_card.with_embed(card, _embed_to_dict(embed)),
+                                    msg.channel.id, msg.id)
+
+
 async def _try_replace_embed(bot, channel_id: str, message_id: str, new_embed: Embed):
     """Replace the embed(s) on a message entirely (used for hide)."""
     try:
@@ -736,7 +757,7 @@ async def _try_replace_embed(bot, channel_id: str, message_id: str, new_embed: E
         if channel:
             msg = await channel.fetch_message(int(message_id))
             if msg:
-                await msg.edit(embeds=[_inline_image(new_embed, msg)])
+                await _set_embed(bot, msg, new_embed)
     except Exception as e:
         print(f"[EntryModifier] Could not replace embed on message {message_id}: {e}")
 
@@ -748,7 +769,7 @@ async def _try_restore_embed(bot, channel_id: str, message_id: str, embed: Embed
         if channel:
             msg = await channel.fetch_message(int(message_id))
             if msg:
-                await msg.edit(embeds=[_inline_image(embed, msg)])
+                await _set_embed(bot, msg, embed)
     except Exception as e:
         print(f"[EntryModifier] Could not restore embed on message {message_id}: {e}")
 
@@ -761,6 +782,11 @@ async def _fetch_message_embed(bot, channel_id: str, message_id: str) -> Embed |
             msg = await channel.fetch_message(int(message_id))
             if msg and msg.embeds:
                 return msg.embeds[0]
+            card = await _clip_card_of(bot, msg) if msg else None
+            if card and clip_card.note(card):  # All that is read from it.
+                embed = Embed()
+                embed.add_field(name="History", value=clip_card.note(card), inline=False)
+                return embed
     except Exception as e:
         print(f"[EntryModifier] Could not fetch embed from message {message_id}: {e}")
     return None
@@ -779,6 +805,10 @@ async def _update_history_field(bot, channel_id: str, message_id: str, line: str
         if not channel:
             return
         msg = await channel.fetch_message(int(message_id))
+        card = await _clip_card_of(bot, msg) if msg else None
+        if card:
+            await bot.http.edit_message(clip_card.with_note(card, line, loc), msg.channel.id, msg.id)
+            return
         if not msg or not msg.embeds:
             return
 

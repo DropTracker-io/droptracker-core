@@ -3,9 +3,13 @@
 The core bot calls :func:`run_once` every few seconds. All bookkeeping and the
 rules are in ``db.clip_videos``; this file only talks to Discord.
 
-The video is added to the message itself, next to its screenshot. Where that
-is not possible (Discord does not allow it on Components V2 messages, or it
-refuses the edit) the video is sent as a reply that pings nobody.
+The video is added to the message itself. Where it and the screenshot go is
+the clan's choice: next to each other above the post, or inside it, for which
+``utils.clip_card`` rebuilds the post. A choice that does not work for a post
+(no screenshot, too long, refused by Discord) falls back to the video above
+it. Where the message cannot be changed at all (it was a Components V2 message
+already, or Discord refuses the edit) the video is sent as a reply that pings
+nobody.
 
 A screenshot shown inside the embed is an uploaded file that Discord leaves
 out of the message's ``attachments``, so an edit cannot name it to keep it. It
@@ -20,9 +24,10 @@ import tempfile
 import urllib.request
 
 from db import clip_videos
+from utils import clip_card
 
-FILE_NAME = "clip.mp4"
-_COMPONENTS_V2 = 1 << 15
+FILE_NAME = clip_card.VIDEO
+_COMPONENTS_V2 = clip_card.V2
 _UPLOADED = re.compile(
     r"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/attachments/\d+/\d+/([\w.-]+)")
 #: What an embed may be sent with; Discord adds more to the ones it returns.
@@ -44,10 +49,6 @@ def _in_session(work, *args, **kwargs):
         s.close()
 
 
-def _has_video(message) -> bool:
-    return any(a.get("filename") == FILE_NAME for a in message.get("attachments") or [])
-
-
 def _fetch(url: str) -> bytes:
     request = urllib.request.Request(
         url, headers={"User-Agent": "DiscordBot (https://www.droptracker.io, 1.0)"})
@@ -58,11 +59,8 @@ def _fetch(url: str) -> bytes:
     return data
 
 
-async def _own_pictures(message) -> tuple[list | None, dict]:
-    """The message's embeds ready to be sent again, and the files they show.
-
-    ``(None, {})`` when no embed shows an uploaded file: leave them alone then.
-    """
+async def _own_pictures(message) -> tuple[list, dict]:
+    """The message's embeds ready to be sent again, and the files they show."""
     embeds, files = [], {}
     for embed in message.get("embeds") or []:
         embed = {k: embed[k] for k in _EMBED_KEYS if embed.get(k) not in (None, [], "")}
@@ -79,7 +77,59 @@ async def _own_pictures(message) -> tuple[list | None, dict]:
             if part in embed:
                 embed[part] = {k: v for k, v in embed[part].items() if not k.startswith("proxy_")}
         embeds.append(embed)
-    return (embeds, files) if files else (None, {})
+    return embeds, files
+
+
+async def _take_screenshot(message, embeds: list, files: dict) -> str | None:
+    """Take the screenshot out of the message, to be placed somewhere else.
+
+    It is the file above the post, or else the large image of an embed. Changes
+    ``embeds`` and ``files``. Returns its URL, None if there is no screenshot
+    or more than that is attached.
+    """
+    attached = message.get("attachments") or []
+    if attached:
+        ending = os.path.splitext(attached[0].get("filename") or "")[1].lower()
+        if len(attached) > 1 or ending not in clip_card.IMAGE_ENDINGS:
+            return None
+        data = await asyncio.to_thread(_fetch, attached[0]["url"])
+    else:
+        embed = next((e for e in embeds if (e.get("image") or {}).get("url")), None)
+        if embed is None:
+            return None
+        url = embed.pop("image")["url"]
+        old = url.removeprefix("attachment://")
+        if old not in files:
+            return url  # A picture on some website: it can only be linked to.
+        data, ending = files.pop(old), os.path.splitext(old)[1].lower()
+    files[clip_card.SHOT + ending] = data
+    return f"attachment://{clip_card.SHOT}{ending}"
+
+
+async def _arranged(message, layout: str, locale: str) -> tuple[dict, dict] | None:
+    """``(payload, files)`` of the edit for the clan's layout.
+
+    None when that is no different from the video above the post, or it cannot
+    be done for this one.
+    """
+    if layout not in clip_card.LAYOUTS or layout == clip_card.DEFAULT_LAYOUT:
+        return None
+    if not message.get("embeds") and layout != "switch_button":
+        return None  # Plain text: both are above or below it as it is.
+    if message.get("attachments") and layout == "both_above":
+        return None
+    embeds, files = await _own_pictures(message)
+    shot = await _take_screenshot(message, embeds, files)
+    if shot is None:
+        return None
+    if layout == "both_above":
+        return ({"embeds": embeds}, files) if shot.startswith("attachment://") else None
+    if layout == "switch_button" and not shot.startswith("attachment://"):
+        return None
+    try:
+        return clip_card.build(message, embeds, shot, layout, locale), files
+    except clip_card.DoesNotFit:
+        return None
 
 
 async def _upload(call, payload: dict, path: str, pictures: dict | None = None, keep=()):
@@ -120,23 +170,29 @@ async def add_video(http, post: dict) -> None:
         raise LookupError(f"the message cannot be read (HTTP {status})")
     if not message:
         raise RuntimeError(f"the message could not be read (HTTP {status})")
-    if _has_video(message):
+    if clip_card.has_video(message):
         return  # An earlier try got through after all.
 
     if not int(message.get("flags") or 0) & _COMPONENTS_V2:
         try:
+            arranged = await _arranged(message, post.get("layout"), post.get("locale") or "en")
             embeds, pictures = await _own_pictures(message)
         except (OSError, ValueError) as exc:  # Never risk the screenshot: reply.
             print(f"clip videos: screenshot of message {message_id} not read: {exc}")
         else:
-            edited, status = await _status_of(_upload(
-                lambda payload, files: http.edit_message(payload, channel, message_id, files=files),
-                {"embeds": embeds} if embeds else {}, post["path"], pictures,
-                [{"id": a["id"]} for a in message.get("attachments") or []]))
-            if edited:
-                return
-            if status is None or status >= 500 or status == 429:
-                raise RuntimeError(f"Discord did not take the video (HTTP {status})")
+            attached = [{"id": a["id"]} for a in message.get("attachments") or []]
+            edits = [(*arranged, ())] if arranged else []
+            edits.append(({"embeds": embeds} if pictures else {}, pictures, attached))
+            for payload, files, keep in edits:
+                edited, status = await _status_of(_upload(
+                    lambda payload, files: http.edit_message(payload, channel, message_id, files=files),
+                    payload, post["path"], files, keep))
+                if edited:
+                    return
+                if status is None or status >= 500 or status == 429:
+                    raise RuntimeError(f"Discord did not take the video (HTTP {status})")
+                print(f"clip videos: message {message_id} refused an edit "
+                      f"({post.get('layout')}): HTTP {status}")
 
     sent, status = await _status_of(_upload(
         lambda payload, files: http.create_message(payload, channel, files=files),
