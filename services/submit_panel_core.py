@@ -30,7 +30,9 @@ SUBMIT_BUTTON_LABEL = msg("Submit")
 TYPE_SELECT_ID = "dtsubmit:type"
 MODAL_PREFIX = "dtsubmit:modal:"
 
-#: The standalone Submit card's settings and bookkeeping rows.
+#: The single card's old settings and bookkeeping rows. The channel key is
+#: still how the feature hub and the Discord panel ask for a card; the bot
+#: moves all four into ``group_submit_cards`` (web194a).
 PANEL_CHANNEL_KEY = "submit_panel_channel"
 PANEL_MESSAGE_KEY = "submit_panel_message"
 PANEL_REF_KEY = "submit_panel_message_id"
@@ -75,14 +77,13 @@ _SHORT = 1
 _MAX_SELECT_OPTIONS = 25
 
 
-def panel_variant(message: Optional[str]) -> str:
-    """Short fingerprint of the card's text: a changed message edits the card."""
-    text = (message or "").strip() or DEFAULT_PANEL_MESSAGE
-    return "m" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+DEFAULT_PANEL_TITLE = msg("Submit an entry")
 
 
-def panel_text(message: Optional[str]) -> str:
-    return (message or "").strip() or DEFAULT_PANEL_MESSAGE
+def card_variant(title, message, button_label, color, loc: str = "en") -> str:
+    """Short fingerprint of what a card shows: a change edits the message."""
+    shown = "\x1f".join(str(v or "").strip() for v in (title, message, button_label, color, loc))
+    return "c" + hashlib.sha1(shown.encode("utf-8")).hexdigest()[:12]
 
 
 def modal_custom_id(sub_type: str) -> str:

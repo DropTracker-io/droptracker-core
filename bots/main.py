@@ -1271,7 +1271,7 @@ async def activity_launch_cards():
         await reconcile_all(bot, Session)
     except Exception as e:
         print(f"Couldn't reconcile activity launch cards: {e}")
-    # The standalone Submit card (submit_panel_channel), same bookkeeping.
+    # The clans' own Submit cards (group_submit_cards), same bookkeeping.
     try:
         from services.submit_panel_discord import reconcile_all as reconcile_submit_cards
         await reconcile_submit_cards(bot, Session)

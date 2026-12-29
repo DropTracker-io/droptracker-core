@@ -54,6 +54,7 @@ from .group_configuration import GroupConfiguration
 from .group_notification import GroupNotification
 from .group_notification_blacklist import GroupNotificationBlacklist
 from .group_notification_always_list import GroupNotificationAlwaysList
+from .submit_card import GroupSubmitCard
 from .notified_submission import NotifiedSubmission
 from .notification_queue import NotificationQueue
 from .player_npc_kc import PlayerNpcKc
@@ -350,6 +351,7 @@ __all__ = [
     "GroupNotification",
     "GroupNotificationBlacklist",
     "GroupNotificationAlwaysList",
+    "GroupSubmitCard",
     "NotifiedSubmission",
     "NotificationQueue",
     "PlayerNpcKc",

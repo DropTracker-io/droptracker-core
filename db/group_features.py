@@ -197,6 +197,13 @@ def _is_on(s, group_id: int, feature: Dict[str, Any], cfg: Dict[str, str]) -> bo
         from db.models.embed import GroupEmbed
 
         return s.query(GroupEmbed.embed_id).filter(GroupEmbed.group_id == group_id).first() is not None
+    if key == "submit_card" and s is not None:
+        from db.models import GroupSubmitCard
+
+        # A channel just picked is not a card yet, but it will be in a minute.
+        return _channel_set(cfg.get(feature["channel_key"])) or s.query(GroupSubmitCard.id).filter(
+            GroupSubmitCard.group_id == group_id,
+            GroupSubmitCard.deleted_at.is_(None)).first() is not None
     if key == "clan_chat_bridge":
         return _truthy(cfg.get("clan_chat_bridge_enabled")) and _channel_set(cfg.get("channel_id_clan_chat_bridge"))
     if key == "voice_counters":

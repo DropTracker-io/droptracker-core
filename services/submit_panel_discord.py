@@ -1,7 +1,7 @@
 """The in-Discord Submit button (suggestion #198): cards, flow and modal.
 
 Members tap **Submit** on the Activity launcher card (``submit_on_launch_card``)
-or on a standalone Submit card (``submit_panel_channel``), pick what they are
+or on one of the clan's Submit cards (``group_submit_cards``), pick what they are
 submitting, and fill in a modal with an optional screenshot. The submission
 goes through the same checks and the same intake endpoint as ``/submit``
 (``commands/submissions.py``): only accounts the member has claimed, the shared
@@ -17,7 +17,6 @@ otherwise log a traceback for every submit). Pure pieces live in
 """
 from __future__ import annotations
 
-import functools
 import logging
 import secrets
 import time
@@ -25,6 +24,7 @@ import time
 import httpx
 from interactions import (
     ActionRow,
+    AllowedMentions,
     Button,
     ButtonStyle,
     Extension,
@@ -81,7 +81,7 @@ _LINK_HINT = msg(
 #: (core.TYPE_CHOICES, core.SUBMIT_BUTTON_LABEL) and is translated where it is
 #: shown here; marked again so the translation checker knows these strings.
 _CORE_TEXTS = (
-    msg("Submit"),
+    msg("Submit"), msg("Submit an entry"),
     msg("Drop"), msg("An item you received"),
     msg("Collection log slot"), msg("A new collection log unlock"),
     msg("Personal best"), msg("A new best kill time"),
@@ -110,60 +110,64 @@ def _raw_locale(data: dict, discord_id) -> str:
 
 # ── cards ────────────────────────────────────────────────────────────────────
 
-def submit_button(loc: str = "en") -> Button:
-    return Button(style=ButtonStyle.GREEN, label=tr(core.SUBMIT_BUTTON_LABEL, loc),
+def submit_button(loc: str = "en", label=None) -> Button:
+    return Button(style=ButtonStyle.GREEN,
+                  label=(label or "").strip() or tr(core.SUBMIT_BUTTON_LABEL, loc),
                   custom_id=core.SUBMIT_BUTTON_ID)
 
 
-def _panel_text(message, loc: str = "en") -> str:
-    """The group's own card text as written, or the default in ``loc``."""
-    custom = (message or "").strip()
-    return custom if custom else tr_default(core.DEFAULT_PANEL_MESSAGE, loc)
-
-
-def build_panel_card(message, loc: str = "en"):
-    """The standalone Submit card (Components V2), in the group's language."""
+def build_panel_card(card, loc: str = "en"):
+    """One Submit card (Components V2): the clan's own wording as written, or
+    the default in the group's language ``loc``."""
     from interactions.models import (
         ContainerComponent,
         SeparatorComponent,
         TextDisplayComponent,
     )
 
+    title = (card.title or "").strip() or tr(core.DEFAULT_PANEL_TITLE, loc)
+    message = (card.message or "").strip() or tr_default(core.DEFAULT_PANEL_MESSAGE, loc)
+    accent = {"accent_color": int(card.color[1:], 16)} if card.color else {}
     return [
         ContainerComponent(
-            TextDisplayComponent(content=tr("## Submit an entry", loc)),
-            TextDisplayComponent(content=_panel_text(message, loc)),
+            TextDisplayComponent(content=f"## {title}"),
+            TextDisplayComponent(content=message),
             SeparatorComponent(divider=True),
-            ActionRow(submit_button(loc)),
+            ActionRow(submit_button(loc, card.button_label)),
             TextDisplayComponent(
                 content=tr("-# Powered by the [DropTracker](https://www.droptracker.io)", loc)),
+            **accent,
         )
     ]
 
 
-async def _post_panel(bot, message, channel_id, variant=None, loc: str = "en"):
+async def _post_card(bot, card, loc: str = "en"):
     try:
-        channel = await bot.fetch_channel(channel_id=channel_id)
+        channel = await bot.fetch_channel(channel_id=card.channel_id)
         if channel is None:
             return None
-        return await channel.send(components=build_panel_card(message, loc))
+        return await channel.send(components=build_panel_card(card, loc),
+                                  allowed_mentions=AllowedMentions.none())
     except Exception:
-        log.warning("[SubmitPanel] couldn't post card to channel %s", channel_id, exc_info=True)
+        log.warning("[SubmitPanel] couldn't post card %s to channel %s", card.id, card.channel_id,
+                    exc_info=True)
         return None
 
 
-async def _edit_panel(bot, message, channel_id, message_id, variant, loc: str = "en") -> bool:
+async def _edit_card(bot, card, loc: str = "en") -> bool:
     try:
-        channel = await bot.fetch_channel(channel_id=channel_id)
+        channel = await bot.fetch_channel(channel_id=card.posted_channel_id)
         if channel is None:
             return False
-        posted = await channel.fetch_message(message_id=message_id)
+        posted = await channel.fetch_message(message_id=card.posted_message_id)
         if posted is None:
             return False
-        await posted.edit(components=build_panel_card(message, loc))
+        await posted.edit(components=build_panel_card(card, loc),
+                          allowed_mentions=AllowedMentions.none())
         return True
     except Exception:
-        log.warning("[SubmitPanel] couldn't edit card %s/%s", channel_id, message_id, exc_info=True)
+        log.warning("[SubmitPanel] couldn't edit card %s (%s/%s)", card.id, card.posted_channel_id,
+                    card.posted_message_id, exc_info=True)
         return False
 
 
@@ -179,54 +183,109 @@ async def _delete_message(bot, channel_id, message_id) -> None:
                   exc_info=True)
 
 
+def import_settings(session) -> int:
+    """Turn ``submit_panel_*`` settings into cards and clear them.
+
+    Carries over the one card a clan could have before web194a, message and
+    all, and adds the card asked for in the feature hub or the Discord panel.
+    A channel that already has a card, or a clan at the limit, adds nothing.
+    Returns how many cards were added."""
+    from datetime import datetime
+
+    from db.models import GroupConfiguration, GroupSubmitCard
+    from db.models.submit_card import MAX_SUBMIT_CARDS
+    from services.activity_launch_core import clean_channel, parse_ref
+
+    rows = (
+        session.query(GroupConfiguration)
+        .filter(GroupConfiguration.config_key.in_((
+            core.PANEL_CHANNEL_KEY, core.PANEL_REF_KEY,
+            core.PANEL_VARIANT_KEY, core.PANEL_MESSAGE_KEY)))
+        .order_by(GroupConfiguration.id.desc())
+        .all()
+    )
+    groups: dict = {}
+    for r in rows:  # descending: the lowest id wins, as for every reader
+        groups.setdefault(r.group_id, {})[r.config_key] = r.config_value or r.long_value
+    added = 0
+    for group_id, stored in groups.items():
+        channel = clean_channel(stored.get(core.PANEL_CHANNEL_KEY))
+        ref_channel, ref_message = parse_ref(stored.get(core.PANEL_REF_KEY))
+        cards = (session.query(GroupSubmitCard)
+                 .filter(GroupSubmitCard.group_id == group_id,
+                         GroupSubmitCard.deleted_at.is_(None)).all())
+        wanted = (bool(channel) and len(cards) < MAX_SUBMIT_CARDS
+                  and all(c.channel_id != channel for c in cards))
+        posted = bool(ref_channel and ref_message)
+        if wanted or posted:
+            session.add(GroupSubmitCard(
+                group_id=group_id, channel_id=channel or ref_channel,
+                message=(stored.get(core.PANEL_MESSAGE_KEY) or "").strip()[:1000],
+                posted_channel_id=ref_channel if posted else None,
+                posted_message_id=ref_message if posted else None,
+                # Cleared channel, message still up: the bot takes it down.
+                deleted_at=None if wanted else datetime.utcnow()))
+            added += 1 if wanted else 0
+    for r in rows:
+        session.delete(r)
+    if rows:
+        session.commit()
+    return added
+
+
+async def _reconcile_card(bot, session, card, loc: str) -> None:
+    """Bring one card's message in line with its row. DB reads only when
+    nothing changed."""
+    posted = bool(card.posted_channel_id and card.posted_message_id)
+    if card.deleted_at is not None:
+        if posted:
+            await _delete_message(bot, card.posted_channel_id, card.posted_message_id)
+        session.delete(card)
+        session.commit()
+        return
+    variant = core.card_variant(card.title, card.message, card.button_label, card.color, loc)
+    if posted and card.posted_channel_id == card.channel_id:
+        if card.posted_variant == variant:
+            return
+        if await _edit_card(bot, card, loc):
+            card.posted_variant = variant
+            session.commit()
+            return
+        # The edit failed: the message is gone. Post afresh.
+    elif posted:
+        await _delete_message(bot, card.posted_channel_id, card.posted_message_id)
+    channel_id = card.channel_id
+    message = await _post_card(bot, card, loc)
+    if message is None:
+        return
+    card.posted_channel_id = channel_id
+    card.posted_message_id = str(message.id)
+    card.posted_variant = variant
+    session.commit()
+
+
 async def reconcile_all(bot, session_factory) -> None:
-    """Keep each group's standalone Submit card in step with its settings:
-    post it, move it, edit it when the message changes, remove it when the
-    channel is cleared. DB reads only in steady state."""
-    from db.models import GroupConfiguration
-    from services.activity_launch_core import clean_channel, reconcile_group
+    """Keep every clan's Submit cards in step with their rows: post, move,
+    edit, remove."""
+    from db.models import GroupSubmitCard
 
     session = session_factory()
     try:
-        rows = (
-            session.query(GroupConfiguration)
-            .filter(GroupConfiguration.config_key.in_((
-                core.PANEL_CHANNEL_KEY, core.PANEL_REF_KEY,
-                core.PANEL_VARIANT_KEY, core.PANEL_MESSAGE_KEY)))
-            .all()
-        )
-        channels, refs, variants, messages = {}, {}, {}, {}
-        for r in rows:
-            if r.config_key == core.PANEL_CHANNEL_KEY:
-                channels[r.group_id] = clean_channel(r.config_value)
-            elif r.config_key == core.PANEL_REF_KEY:
-                refs[r.group_id] = r
-            elif r.config_key == core.PANEL_VARIANT_KEY:
-                variants[r.group_id] = r
-            else:
-                messages[r.group_id] = r.config_value
-        for group_id in set(channels) | set(refs):
-            message = messages.get(group_id)
+        import_settings(session)
+        locales: dict = {}
+        # Ids first: a commit expires every loaded row, and an admin may edit
+        # or remove a card while an earlier one is being posted.
+        for (card_id,) in session.query(GroupSubmitCard.id).order_by(GroupSubmitCard.id).all():
             try:
-                # The card is read by the whole server: the group's language.
-                # A non-English language is part of the variant, so switching
-                # it edits the card like a changed message does.
-                loc = group_locale(session, group_id)
-                variant = core.panel_variant(message)
-                if loc != "en":
-                    variant = f"{variant}-{loc}"
-                await reconcile_group(
-                    session, group_id, channels.get(group_id), refs.get(group_id),
-                    post_card=functools.partial(_post_panel, bot, message, loc=loc),
-                    delete_message=functools.partial(_delete_message, bot),
-                    variant=variant,
-                    variant_row=variants.get(group_id),
-                    edit_card=functools.partial(_edit_panel, bot, message, loc=loc),
-                    ref_key=core.PANEL_REF_KEY,
-                    variant_key=core.PANEL_VARIANT_KEY,
-                )
+                card = session.get(GroupSubmitCard, card_id)
+                if card is None:
+                    continue
+                if card.group_id not in locales:
+                    locales[card.group_id] = group_locale(session, card.group_id)
+                await _reconcile_card(bot, session, card, locales[card.group_id])
             except Exception:
-                log.exception("[SubmitPanel] reconcile failed for group %s", group_id)
+                session.rollback()
+                log.exception("[SubmitPanel] reconcile failed for card %s", card_id)
     finally:
         session.close()
 

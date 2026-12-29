@@ -189,8 +189,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     },
     # Submit button (suggestion #198): members send a drop, PB or other entry
     # from a button instead of remembering /submit. Either on the launcher
-    # card above, or on its own card in a channel of the group's choosing.
-    # The bot keeps the cards in step (services/submit_panel.py).
+    # card above, or on cards of its own in the group's channels.
     {
         "key": "submit_on_launch_card",
         "label": "Submit button on the launcher card",
@@ -199,22 +198,17 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "help": "Add a Submit button to the Open DropTracker card, so members can send a drop, PB or other entry without a slash command.",
         "default": False,
     },
+    # A way in, not a setting that stays: the bot turns it into a row in
+    # group_submit_cards and clears it (submit_panel_discord.import_settings).
+    # The feature hub and the Discord panel add a card through it; the website
+    # edits the cards themselves (web_api/routes/submit_cards.py).
     {
         "key": "submit_panel_channel",
-        "label": "Submit card channel",
+        "label": "Add a Submit card",
         "category": "channels",
         "type": "channel",
-        "help": "Post a card with a Submit button in this channel. The bot keeps one card here and moves or removes it when you change this.",
+        "help": "Posts a card with a Submit button in this channel. A clan can have up to 10. Change a card's title, text and button, or remove it, on the group settings page of the website.",
         "default": None,
-    },
-    {
-        "key": "submit_panel_message",
-        "label": "Submit card message",
-        "category": "channels",
-        "type": "string",
-        "help": "Optional. The text on the Submit card. Leave blank for the default.",
-        "default": "",
-        "max_length": 250,
     },
 
     # --- Notification style ---

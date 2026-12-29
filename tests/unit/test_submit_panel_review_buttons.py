@@ -167,10 +167,12 @@ class TestPayloadFields:
                                  _parse_ms) == {"item_name": "Pet snakeling", "npc_name": None, "kc": 1203}
 
 
-def test_panel_variant_tracks_the_text():
-    assert sp.panel_variant(None) == sp.panel_variant("") == sp.panel_variant("  ")
-    assert sp.panel_variant("Send loot!") != sp.panel_variant(None)
-    assert sp.panel_text(" ") == sp.DEFAULT_PANEL_MESSAGE
+def test_card_variant_tracks_everything_shown():
+    base = sp.card_variant("", "", "", "")
+    assert base == sp.card_variant(None, "  ", None, None) and len(base) <= 32
+    for other in (("T", "", "", ""), ("", "M", "", ""), ("", "", "B", ""), ("", "", "", "#ffffff"),
+                  ("", "", "", "", "nl")):
+        assert sp.card_variant(*other) != base
 
 
 # ── review buttons ───────────────────────────────────────────────────────────
@@ -473,11 +475,6 @@ class TestRoleConfig:
         reg = self._reg()
         with pytest.raises(reg.ConfigValidationError):
             reg.coerce_to_storage("review_role_id", "Staff")
-
-    def test_submit_message_is_capped(self):
-        reg = self._reg()
-        with pytest.raises(reg.ConfigValidationError):
-            reg.coerce_to_storage("submit_panel_message", "x" * 251)
 
 
 # ── services/event_review (shared by the site and the buttons) ───────────────
