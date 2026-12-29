@@ -9,6 +9,7 @@ web API.
 from __future__ import annotations
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Column,
     Float,
@@ -150,7 +151,7 @@ EVENT_MODES = ("standard", "clan_vs_clan")
 # allowlist) — see services/event_types.py. Existing events of a disabled
 # kind keep running; the gate binds at creation only.
 EVENT_KINDS = ("standard", "bingo", "board_game", "loot_sweep", "sotw", "botw",
-               "conquest", "loot_rush")
+               "conquest", "loot_rush", "luck_ladder")
 
 # The kinds implemented by services/competition.py (one hidden "competition"
 # task, individual standings, optional WOM linkage). Kept here so the model
@@ -1844,3 +1845,18 @@ class EventPointAward(Base):
     player_points_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class EventLuckLadder(Base):
+    __tablename__ = "web_event_luck_ladder"
+
+    event_id = Column(Integer, ForeignKey("web_events.id", ondelete="CASCADE"), primary_key=True)
+    revision = Column(Integer, nullable=False)
+    config = Column(JSON, nullable=False)
+    roster = Column(JSON)
+    decisions = Column(JSON)
+    board = Column(JSON)
+    queue = Column(JSON)
+    # Only needed when a closed event still has unresolved evidence.
+    frozen = Column(JSON)
+    finalized_at = Column(DateTime)

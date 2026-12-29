@@ -6833,6 +6833,10 @@ def handle_envelope(session, redis_conn, state: MatcherState, envelope: dict,
         if not accepts_submission_source(event, envelope):
             continue
 
+        if event.get("kind") == "luck_ladder":
+            # Scored from canonical drop rows by the lifecycle worker.
+            continue
+
         # Loot Rush has no tasks: note the drop in the event's ledger (one
         # duplicate-safe insert, no event lock); the lifecycle sweep scores it.
         if event.get("kind") == "loot_rush":

@@ -3980,6 +3980,56 @@ def competition_payload(s, ev):
     return payload
 
 
+@events_bp.get("/events/<int:event_id>/luck-ladder")
+async def get_luck_ladder(event_id: int):
+    viewer = optional_user_id()
+
+    def _load():
+        from db.models.events import EventLuckLadder
+
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            if _is_restricted(ev) and not _can_view_restricted(s, viewer, ev):
+                _deny_restricted(ev, viewer)
+                return None
+            if ev.kind != "luck_ladder" or ev.status not in ("active", "past"):
+                return None
+            row = s.get(EventLuckLadder, event_id)
+            return row.board if row else None
+
+    result = await asyncio.to_thread(_load)
+    if result is None:
+        abort_problem(404, "Not found", "Luck Ladder standings unavailable.")
+    return private_no_store(jsonify(result))
+
+
+@events_bp.route("/events/<int:event_id>/luck-ladder/config", methods=["GET", "PUT"])
+async def manage_luck_ladder(event_id: int):
+    actor = current_user_id()
+    write = request.method == "PUT"
+    body = await request.get_json(silent=True) if write else None
+
+    def _manage():
+        from db.models.events import EventLuckLadder
+        from services.luck_ladder_runtime import admin_view, update
+
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            _assert_event_admin(s, actor, ev)
+            if ev.kind != "luck_ladder":
+                abort_problem(404, "Not found", "Luck Ladder unavailable.")
+            if not write:
+                return admin_view(s.get(EventLuckLadder, event_id))
+            try:
+                result = update(s, ev, actor, body)
+            except ValueError as exc:
+                abort_problem(422, "Invalid Luck Ladder change", str(exc))
+            s.commit()
+            return result
+
+    return private_no_store(jsonify(await asyncio.to_thread(_manage)))
+
+
 @events_bp.get("/events/<int:event_id>/loot-rush")
 async def get_loot_rush_standings(event_id: int):
     viewer_id = optional_user_id()
@@ -5030,6 +5080,8 @@ async def create_event():
     ping_config = _parse_ping_config(body.get("pings"))
     if mode == "clan_vs_clan" and kind in COMPETITION_EVENT_KINDS:
         abort_problem(*_COMPETITION_CLAN_LOCK)
+    if kind == "luck_ladder" and (mode != "standard" or group_id is None):
+        abort_problem(422, "Luck Ladder", "Create Luck Ladder from a single clan.")
     if kind == "loot_rush" and (mode != "standard" or group_id is None):
         abort_problem(422, "Loot Rush runs inside one clan",
                       "A Loot Rush is a single-clan event: create it from your clan.")
@@ -5503,6 +5555,10 @@ async def update_event(event_id: int):
                     if (new_kind in COMPETITION_EVENT_KINDS
                             and (getattr(ev, "mode", None) or "standard") == "clan_vs_clan"):
                         abort_problem(*_COMPETITION_CLAN_LOCK)
+                    if new_kind == "luck_ladder" and (
+                            (getattr(ev, "mode", None) or "standard") != "standard"
+                            or ev.group_id is None):
+                        abort_problem(422, "Luck Ladder", "Create Luck Ladder from a single clan.")
                     if new_kind == "loot_rush" and (
                             (getattr(ev, "mode", None) or "standard") != "standard"
                             or ev.group_id is None):

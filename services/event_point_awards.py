@@ -1083,7 +1083,7 @@ def award_auto(session, event, *, now: Optional[datetime] = None) -> list:
     failure never loses another's award. Returns announcement results for the
     clans that paid out."""
     # Pilot GP standings must never pay clan points, including deferred retries.
-    if getattr(event, "kind", None) == "loot_rush":
+    if getattr(event, "kind", None) in ("loot_rush", "luck_ladder"):
         return []
 
     from db.models import EventPointConfig
