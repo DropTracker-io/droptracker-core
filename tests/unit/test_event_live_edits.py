@@ -167,6 +167,9 @@ def _wire_events(monkeypatch, session, user_id=7):
     monkeypatch.setattr(evr, "_bump", lambda *a, **k: None)
     monkeypatch.setattr(evr, "_assert_event_admin", lambda *a, **k: None)
     monkeypatch.setattr(evr, "AuditLog", _AuditRow)
+    # No lightning rounds here; test_event_lightning covers a task that has some.
+    monkeypatch.setitem(sys.modules, "services.event_lightning",
+                        SimpleNamespace(drop_task=lambda *_a: {}))
 
 
 def _fake_engine(monkeypatch, result=None):

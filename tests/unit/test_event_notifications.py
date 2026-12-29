@@ -10,6 +10,8 @@ import importlib.util
 import os
 import sys
 
+import pytest
+
 _MODULE_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "services", "event_notifications.py",
@@ -18,6 +20,19 @@ _spec = importlib.util.spec_from_file_location("_event_notifications_under_test"
 en = importlib.util.module_from_spec(_spec)
 sys.modules["_event_notifications_under_test"] = en
 _spec.loader.exec_module(en)
+
+_lightning_spec = importlib.util.spec_from_file_location(
+    "_event_lightning_notifications_ut",
+    os.path.join(os.path.dirname(_MODULE_PATH), "event_lightning.py"))
+_lightning = importlib.util.module_from_spec(_lightning_spec)
+_lightning_spec.loader.exec_module(_lightning)
+
+
+@pytest.fixture(autouse=True)
+def _real_lightning(monkeypatch):
+    """The spec builder imports it lazily; services is a stub package here."""
+    monkeypatch.setitem(sys.modules, "services.event_lightning", _lightning)
+
 
 ALL_TYPES = (
     "event_started", "event_ended",
@@ -37,6 +52,8 @@ ALL_TYPES = (
     "event_conquest_capture", "event_conquest_battle",
     "event_conquest_region", "event_conquest_summary",
     "event_conquest_alert", "event_conquest_news",
+    # Lightning rounds (web194a).
+    "event_lightning",
 )
 
 
@@ -80,6 +97,7 @@ class TestKindMapping:
             "event_conquest_summary": "leaderboard",
             "event_conquest_alert": "completions",
             "event_conquest_news": "leaderboard",
+            "event_lightning": "announcements",
         }
 
     def test_all_families_covered(self):

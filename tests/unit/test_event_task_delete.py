@@ -15,6 +15,7 @@ query is caught as a regression.
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +33,9 @@ def client():
 
 
 def _wire(monkeypatch, session, user_id=7):
+    # No lightning rounds here; test_event_lightning covers a task that has some.
+    monkeypatch.setitem(sys.modules, "services.event_lightning",
+                        SimpleNamespace(drop_task=lambda *_a: {}))
     monkeypatch.setattr(evr, "current_user_id", lambda: user_id)
     monkeypatch.setattr(evr, "db_session", lambda: _SessionCM(session))
     monkeypatch.setattr(evr, "_bump", lambda *a, **k: None)
