@@ -847,7 +847,7 @@ def _competition_final_standings(session, event, limit: int) -> list:
     ``score_text`` so renderers can say "2.48M XP" instead of a bare number
     labelled "pts". An individual race lists its top PLAYERS (its one roster
     team would be a single meaningless line); a team race lists its TEAMS."""
-    from services.competition import score_text, team_score_text
+    from services.competition import score_text, standings_table, team_score_text
 
     data = competition_standings(session, event)
     config = data["config"]
@@ -859,6 +859,8 @@ def _competition_final_standings(session, event, limit: int) -> list:
             "name": row["name"],
             "score": row["score"],
             "score_text": team_score_text(row["score"], config),
+            "is_team": True,
+            "table": standings_table(row, config, team=True),
         } for row in data["teams"][:limit]]
     team = data["team"]
     out = []
@@ -869,6 +871,7 @@ def _competition_final_standings(session, event, limit: int) -> list:
             "name": row["player_name"],
             "score": value,
             "score_text": score_text(value, config),
+            "table": standings_table(row, config),
         })
     return out
 
@@ -1011,6 +1014,29 @@ def _competition_metric_line(session, event) -> Optional[str]:
         return metric_line(CompetitionConfig(task.config))
     except Exception:
         return None
+
+
+def _competition_start_extra(session, event) -> dict:
+    """What a race's start announcement adds: how points are scored, and on an
+    individual race no team count ("Teams 1" was the hidden roster team)."""
+    from db.models import COMPETITION_EVENT_KINDS
+
+    if (getattr(event, "kind", None) or "standard") not in COMPETITION_EVENT_KINDS:
+        return {}
+    try:
+        from services.competition import CompetitionConfig, scoring_lines
+        from services.competition_setup import competition_task
+
+        task = competition_task(session, event.id)
+        if task is None:
+            return {}
+        config = CompetitionConfig(task.config)
+        extra = {"scoring_lines": scoring_lines(config)}
+        if not config.is_team_race:
+            extra["team_count"] = None
+        return extra
+    except Exception:
+        return {}
 
 
 def _pot_advertise_line(session, event, team_count, *, ended=False, winner=None):
@@ -1427,6 +1453,7 @@ def activate_event(session, event, *, actor_user_id=None, user=None,
     _metric_line = _competition_metric_line(session, event)
     if _metric_line:
         started_extra["competition_metric_line"] = _metric_line
+    started_extra.update(_competition_start_extra(session, event))
     event_engine._enqueue_notification(
         session, "event_started", ev_dict,
         _representative_player_id(session, event.id),

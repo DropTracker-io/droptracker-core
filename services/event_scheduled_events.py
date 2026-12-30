@@ -21,11 +21,14 @@ lazy-imported inside functions.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 # Discord scheduled-event field limits.
 NAME_MAX = 100
 DESCRIPTION_MAX = 1000
+COVER_MAX_BYTES = 8 * 1024 * 1024
 
 # EXTERNAL scheduled events require an end time; used when ends_at is unset
 # (or not after starts_at).
@@ -91,6 +94,8 @@ def desired_guild_ids(event, participant_guild_ids=()) -> set:
 
     if hidden_before_start(event) or getattr(event, "status", None) == "past":
         return set()
+    if getattr(event, "discord_event_policy", None) == "none":
+        return set()  # the organiser doesn't want one (suggestion #312)
     if (
         getattr(event, "status", None) == "draft"
         and getattr(event, "discord_event_policy", "on_activate") != "immediate"
@@ -122,6 +127,35 @@ def guild_sync_plan(desired: set, existing: dict) -> dict:
             if g not in desired and status != "delete_pending"
         ),
     }
+
+
+_CUT_EMOJI_RE = re.compile(r"<(?:a?(?::\w*(?::\d*)?)?)?$")
+
+
+def discord_description(text) -> str:
+    """The event description as the Discord event's text: capped at Discord's
+    limit, without leaving half of a custom emoji (``<:name:12``) at the cut."""
+    text = text or ""
+    if len(text) <= DESCRIPTION_MAX:
+        return text
+    return _CUT_EMOJI_RE.sub("", text[:DESCRIPTION_MAX])
+
+
+async def fetch_cover(url) -> Optional[bytes]:
+    """The banner's bytes for Discord, or None when it can't be read: a
+    missing picture must not stop the event itself from syncing."""
+    try:
+        import aiohttp
+
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.read()
+                return data if 0 < len(data) <= COVER_MAX_BYTES else None
+    except Exception:
+        return None
 
 
 def schedulable(event) -> bool:

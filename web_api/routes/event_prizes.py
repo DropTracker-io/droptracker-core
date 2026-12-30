@@ -59,7 +59,22 @@ from web_api.common import (
     private_no_store,
     with_cache_headers,
 )
-from web_api.deps import current_user_id, json_body, optional_user_id
+from web_api.deps import (
+    assert_group_permission,
+    current_user_id,
+    json_body,
+    manageable_guild_ids,
+    optional_user_id,
+)
+from services.event_bank import (
+    bank_countable,
+    counts_in_bank,
+    prizes_state,
+    record_prizes,
+    refresh_board,
+    sync_event_bank,
+    undo_prizes,
+)
 from services.event_prizes import (
     MAX_BUYIN_AMOUNT,
     effective_prize_config,
@@ -337,7 +352,11 @@ def _pot_payload(s, ev, viewer_id) -> dict:
             "show_contributors": cfg["show_contributors"],
             "allow_leader_mark": cfg["allow_leader_mark"],
             "payout_active_only": cfg["payout_active_only"],
+            "count_in_bank": cfg["count_in_bank"],
         },
+        # Whether the setting can apply at all: a pot shared by several clans
+        # belongs in no single bank.
+        "can_count_in_bank": bank_countable(ev),
         "per_team": per_team,
         "unassigned": {
             "total": money(unassigned_paid),
@@ -398,6 +417,9 @@ async def get_payouts(event_id: int):
                 w["member_remainder"] = money(w["member_remainder"])
                 for m in w["members"]:
                     m["amount"] = money(m["amount"])
+            state = prizes_state(s, ev)
+            plan["bank"] = {**state, "paid_out": money(state["paid_out"]),
+                            "recorded_at": _ts(state["recorded_at"])}
             return plan
 
     payload = await asyncio.to_thread(_load)
@@ -484,7 +506,11 @@ async def record_buyin(event_id: int):
                 before=None,
                 after=_snapshot(row),
             ))
+            s.flush()
+            bank_changed = sync_event_bank(s, ev, user_id)
             s.commit()
+            if bank_changed:
+                refresh_board(ev)
             return row.id
 
     buyin_id = await asyncio.to_thread(_apply)
@@ -575,7 +601,11 @@ async def update_buyin(event_id: int, buyin_id: int):
                 before=before,
                 after=_snapshot(row),
             ))
+            s.flush()
+            bank_changed = sync_event_bank(s, ev, user_id)
             s.commit()
+            if bank_changed:
+                refresh_board(ev)
 
     await asyncio.to_thread(_apply)
     _bump(event_id)
@@ -635,12 +665,79 @@ async def delete_buyin(event_id: int, buyin_id: int):
                 before=before,
                 after=after,
             ))
+            s.flush()
+            bank_changed = sync_event_bank(s, ev, user_id)
             s.commit()
+            if bank_changed:
+                refresh_board(ev)
             return ever_paid
 
     voided = await asyncio.to_thread(_apply)
     _bump(event_id)
     return private_no_store(jsonify({"ok": True, "voided": voided}))
+
+
+# --------------------------------------------------------------------------- #
+# Prizes out of the clan bank (services/event_bank.py)
+# --------------------------------------------------------------------------- #
+def _bank_event(s, user_id, event_id: int, manage_ids) -> Event:
+    """The locked event, for someone who manages both it and the bank."""
+    ev = _load_event_or_404(s, event_id)
+    _assert_event_admin(s, user_id, ev)
+    if not counts_in_bank(ev):
+        abort_problem(409, "Not in the clan bank",
+                      "Buy-ins for this event don't count in the clan bank.")
+    assert_group_permission(s, user_id, ev.group_id, "bank.manage", manage_ids)
+    return (s.query(Event).filter(Event.id == event_id)
+            .populate_existing().with_for_update().first())
+
+
+@event_prizes_bp.post("/events/<int:event_id>/payouts/record")
+async def record_event_prizes(event_id: int):
+    """The winners have their GP: take it out of the clan bank."""
+    user_id = current_user_id()
+    manage_ids = manageable_guild_ids(user_id)
+
+    def _apply():
+        from services.event_payouts import payout_plan
+
+        with db_session() as s:
+            ev = _bank_event(s, user_id, event_id, manage_ids)
+            plan = payout_plan(s, ev)
+            if not plan["final"]:
+                abort_problem(409, "Event still running",
+                              "Prizes can be recorded once the event has ended.")
+            if prizes_state(s, ev)["recorded"]:
+                abort_problem(409, "Already recorded",
+                              "The prizes for this event are already recorded as paid.")
+            total = record_prizes(s, ev, plan, user_id)
+            if not total:
+                abort_problem(422, "Nothing to pay", "No one is owed a prize for this event.")
+            s.commit()
+            refresh_board(ev)
+            return total
+
+    total = await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return private_no_store(jsonify({"ok": True, "paid_out": money(total)}))
+
+
+@event_prizes_bp.delete("/events/<int:event_id>/payouts/record")
+async def undo_event_prizes(event_id: int):
+    user_id = current_user_id()
+    manage_ids = manageable_guild_ids(user_id)
+
+    def _apply():
+        with db_session() as s:
+            ev = _bank_event(s, user_id, event_id, manage_ids)
+            removed = undo_prizes(s, ev, user_id)
+            s.commit()
+            if removed:
+                refresh_board(ev)
+
+    await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return private_no_store(jsonify({"ok": True}))
 
 
 # --------------------------------------------------------------------------- #

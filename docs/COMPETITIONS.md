@@ -86,6 +86,17 @@ Following the loot_sweep recipe — almost no new storage:
       "kinds": ["drop", "clog", "pet"], // envelope pre-filter
       "scope": ["Zulrah"] },            // display only
 
+    // A drop bonus that prices each item on its own (suggestion #312). The
+    // task is an item list with per-item points; `drops.mode` picks the fold:
+    // "every" (each drop pays) or "distinct" (each item pays once per player,
+    // optional "set_bonus" for the full list). max_awards caps DROPS, not
+    // points. A rule without `drops` folds exactly as it always has.
+    { "id": 5, "type": "task", "points": 1, "max_awards": 10,
+      "drops": { "mode": "every" },
+      "task": { "type": "item_collection", "target_value": 1,
+                "config": { "kind": "point_collection", "items": [
+                  { "item_name": "Magic fang", "points": 25 }, ...] } } },
+
     // Gained milestones. Zero ledger rows — folded straight off `gained`, so
     // they cannot double-count and need no matcher.
     { "id": 4, "type": "milestone", "step": 100, "points": 10,
@@ -377,6 +388,32 @@ group alone.
 - Board image: `_competition_signature` (ordered per-player gained/bonus)
   drives the screenshot cache; the web page `/board-image/{id}` renders
   `CompetitionStandingsSnapshot` (top 10).
+
+### Race defaults and the simplified step (suggestion #312)
+
+- The Discord step and tab of a race show one short list (start, results, live
+  standings, new leader, bonuses, reminders, staff alerts) instead of every
+  event toggle (`components/event-discord-race.tsx`). New races start with these
+  defaults; events that already exist keep what they had stored.
+- The start post lists how to score (`services/competition.py::scoring_lines`)
+  and the prize pot.
+- `discord_event_policy: "none"` means no Discord server event. Switching to it
+  removes one that already exists.
+- Banner (every event kind): `web_events.banner_url`, cropped to 5:2 by
+  `utils/event_banner.py`, also the Discord event's cover.
+  `web_event_guilds.cover_url` remembers what was sent, so it is only uploaded
+  again when it changes.
+
+## Buy-ins in the clan bank
+
+`prize_config.count_in_bank` (off by default, any event kind, needs
+`bank.manage` to flip) mirrors paid buy-ins and pot donations into
+`group_bank_entries` as `event_buyin` rows (`services/event_bank.py`). They count
+in the balance but not as donations, and the bank page can't edit them while the
+event exists. A coffer deposit by the same player for the same amount is matched
+to the buy-in, not added twice. A leader depositing several players' buy-ins under
+their own name is NOT matched. After the event, "Record prizes as paid" takes the
+prizes out (`POST /events/{id}/payouts/record`, `DELETE` to undo).
 
 ## Web
 

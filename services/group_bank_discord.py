@@ -165,7 +165,11 @@ def activity_line(kind: str, source: Optional[str], amount, name: Optional[str],
         return f"{value} withdrawn" + (f" by {who}" if name else "")
     if kind == "payout":
         return f"{who} was paid {value}" if name else f"{value} paid out"
+    if kind == "event_buyin":
+        return f"{who} bought in for {value}" + (f" to **{md_escape(event)}**" if event else "")
     if kind == "event_transfer":
+        if int(amount or 0) > 0:
+            return f"{value} came back from an event prize pot"
         if not event:
             return f"{value} moved into an event prize pot"
         if outside_event:
@@ -183,7 +187,7 @@ def entry_embed(*, group_id: int, group_name: str, kind: str, source: Optional[s
     ``balance`` is in the entry's own asset: GP, or the bond balance."""
     from utils.site_urls import group_url
 
-    inflow = kind == "donation" or (kind == "adjustment" and int(amount or 0) >= 0)
+    inflow = kind in ("donation", "event_buyin") or (kind == "adjustment" and int(amount or 0) >= 0)
     is_bond = asset == "bond"
     embed = {
         "title": "Clan bank donation" if kind == "donation" else "Clan bank",

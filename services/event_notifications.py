@@ -185,6 +185,11 @@ DEFAULT_MESSAGE_TOGGLES = {
     "event_line": True,
     "event_blackout": True,
     "event_lead_change": True,
+    # SOTW/BOTW: the same news as an in-game message. Its own switch, because
+    # a pop-up for the whole clan is a bigger thing than a Discord post. A
+    # stored config without the key follows event_lead_change (what every
+    # config written before it meant) — see effective_message_config.
+    "event_lead_change_in_game": True,
     "event_pending": True,
     "event_activation_failed": True,
     "event_end_failed": True,
@@ -236,11 +241,57 @@ DEFAULT_MESSAGE_CONFIG = {
     # board_image: the board picture (bingo grid, board-game map, SOTW/BOTW
     # standings table) attached to the live board and to the start/end
     # announcements. Default on; off = text only (ticket #581).
+    # style (SOTW/BOTW): "picture" = the medal list with the board picture,
+    # what every race had before; "table" = a fixed-width table with KC, bonus
+    # and points columns.
     "leaderboard": {"live": True, "top_n": 10, "show_tasks": True, "lootboard": True,
-                    "board_image": True},
+                    "board_image": True, "style": "picture"},
 }
 
 LEADERBOARD_TOP_N_RANGE = (3, 25)
+LEADERBOARD_STYLES = ("table", "picture")
+
+
+def competition_default_message_config() -> dict:
+    """What a NEW Skill/Boss of the Week starts with (suggestion #312): the
+    start, the end, a live table and new leaders on Discord; no reminders, no
+    bonus chatter, nothing popping up in game. Stored on the event when it is
+    created, so races that already exist keep whatever they had."""
+    config = effective_message_config(None)
+    config["toggles"].update({
+        "event_lead_change": True,
+        "event_lead_change_in_game": False,
+        "event_competition_bonus": False,
+        "event_starting_soon": False,
+        "event_ending_soon": False,
+        "event_pending": True,
+        "event_activation_failed": True,
+        "event_end_failed": True,
+    })
+    config["leaderboard"].update({"style": "table", "board_image": False})
+    return config
+
+
+def solo_lead_posts(raw_json) -> bool:
+    """Whether an individual race announces new leaders at all.
+
+    Races never did before suggestion #312, while their stored configs all say
+    ``event_lead_change: true`` (the default nobody was asked about). So only a
+    config that carries the newer in-game key counts: one written by the setup
+    or settings screen that shows both switches."""
+    import json
+
+    data = raw_json
+    if not isinstance(data, dict):
+        try:
+            data = json.loads(raw_json or "")
+        except (ValueError, TypeError):
+            return False
+    toggles = data.get("toggles") if isinstance(data, dict) else None
+    if not isinstance(toggles, dict) or "event_lead_change_in_game" not in toggles:
+        return False
+    return bool(toggles.get("event_lead_change", True)
+                or toggles.get("event_lead_change_in_game"))
 
 
 def effective_message_config(raw_json) -> dict:
@@ -274,6 +325,9 @@ def effective_message_config(raw_json) -> dict:
         for key, value in toggles.items():
             if key in DEFAULT_MESSAGE_TOGGLES:
                 config["toggles"][key] = bool(value)
+        if "event_lead_change_in_game" not in toggles:
+            config["toggles"]["event_lead_change_in_game"] = (
+                config["toggles"]["event_lead_change"])
 
     mode = data.get("task_progress")
     if mode in TASK_PROGRESS_MODES:
@@ -301,6 +355,8 @@ def effective_message_config(raw_json) -> dict:
             config["leaderboard"]["lootboard"] = bool(board["lootboard"])
         if "board_image" in board:
             config["leaderboard"]["board_image"] = bool(board["board_image"])
+        if board.get("style") in LEADERBOARD_STYLES:
+            config["leaderboard"]["style"] = board["style"]
         try:
             top_n = int(board.get("top_n"))
         except (TypeError, ValueError):

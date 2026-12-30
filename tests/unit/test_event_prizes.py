@@ -113,7 +113,7 @@ class TestPotSummary:
         out = ep.pot_summary(_S(), _event(buyins_enabled=False))
         assert out == {
             "enabled": False, "total": 0, "advertise": False,
-            "distribution": "first_only", "top_n": 1, "per_team": {},
+            "count_in_bank": False, "default_buyin": 0, "distribution": "first_only", "top_n": 1, "per_team": {},
         }
 
     def test_enabled_sums_paid_per_team(self):
@@ -618,3 +618,9 @@ class TestConfirmOnDisable:
         )
         assert r.status_code == 422
         assert not s.committed
+
+
+def test_a_reopened_draft_can_read_its_default_buy_in():
+    """Guided setup saves this value back, so it has to be served."""
+    ev = SimpleNamespace(id=1, buyins_enabled=False, prize_config='{"default_buyin": 5000000}')
+    assert ep.pot_summary(None, ev)["default_buyin"] == 5_000_000

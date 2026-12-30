@@ -4208,8 +4208,16 @@ class NotificationService:
                         from services.event_lifecycle import (
                             _competition_final_standings,
                         )
-                        standings = _competition_final_standings(
-                            db_session, event, limit)
+                        from services.event_board import styled_standings
+
+                        # The table style covers the final standings; the short
+                        # top-3 posts keep their medals.
+                        race_config = effective_message_config(
+                            getattr(event, "message_config", None))
+                        table = notification_type == 'event_ended'
+                        standings = styled_standings(
+                            _competition_final_standings(db_session, event, limit),
+                            race_config if table else {})
                     except Exception:
                         standings = []
                 else:

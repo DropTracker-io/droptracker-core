@@ -224,6 +224,7 @@ class TestBoundsMirror:
         assert etv.COMP_MIN_TIME_THRESHOLD_MS == comp.MIN_TIME_THRESHOLD_MS
         assert etv.COMP_MAX_TIME_THRESHOLD_MS == comp.MAX_TIME_THRESHOLD_MS
         assert etv.COMP_RANKING_MODES == comp.RANKING_MODES
+        assert etv.COMP_DROP_SCORING_MODES == comp.DROP_SCORING_MODES
         assert etv.COMP_FORMATS == comp.COMPETITION_FORMATS
         assert etv.COMP_TEAM_SCORING_MODES == comp.TEAM_SCORING_MODES
         assert etv.COMP_MAX_RULE_NEED == comp.MAX_RULE_NEED
@@ -326,6 +327,40 @@ class TestEmbeddedTaskRules:
         assert rule["progress_kind"] == "points" and rule["need"] == 500
         # Weighted pools accumulate, so repeats are allowed.
         assert rule["max_awards"] == 3
+
+    _PRICED = {"type": "item_collection", "target_value": 30,
+               "config": {"kind": "point_collection",
+                          "items": [{"item_name": "Tanzanite fang", "points": 20},
+                                    {"item_name": "Magic fang", "points": 10}]}}
+
+    def test_drops_priced_one_by_one(self, _stub_items):
+        rule = _botw(bonus_rules=[_task_rule(
+            self._PRICED, points=99, unlimited=True,
+            drops={"mode": "distinct", "set_bonus": 100})])["bonus_rules"][0]
+        assert rule["drops"] == {"mode": "distinct", "set_bonus": 100}
+        # The items carry the points; the rule's own number and goal are spent.
+        assert (rule["points"], rule["need"], rule["task"]["target_value"]) == (1, 1, 1)
+        assert rule["unlimited"] is True
+        assert rule["task"]["config"]["item_npcs"]["Magic fang"] == ["Zulrah"]
+
+    def test_priced_drops_accept_a_single_item(self, _stub_items):
+        task = {"type": "item_collection", "target_value": 1,
+                "config": {"kind": "point_collection",
+                           "items": [{"item_name": "Magic fang", "points": 10}]}}
+        rule = _botw(bonus_rules=[_task_rule(
+            task, drops={"mode": "every"})])["bonus_rules"][0]
+        assert rule["drops"] == {"mode": "every"}
+
+    @pytest.mark.parametrize("task,drops", [
+        (None, {"mode": "sometimes"}),
+        (None, {"mode": "every", "set_bonus": 5}),
+        (None, {"mode": "distinct", "set_bonus": -5}),
+        ({"type": "item_collection", "target": "Magic fang", "target_value": 1},
+         {"mode": "every"}),
+    ])
+    def test_bad_drop_scoring_is_refused(self, _stub_items, task, drops):
+        with pytest.raises(ProblemException):
+            _botw(bonus_rules=[_task_rule(task or self._PRICED, drops=drops)])
 
     def test_loot_value_is_scoped(self, _stub_items):
         cfg = _botw(bonus_rules=[_task_rule(

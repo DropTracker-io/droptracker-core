@@ -100,6 +100,7 @@ COMP_MAX_NPCS = 10
 COMP_MAX_BONUS_RULES = 12
 COMP_MIN_BONUS_POINTS = 1
 COMP_MAX_BONUS_POINTS = 10_000_000
+COMP_DROP_SCORING_MODES = ("every", "distinct")
 COMP_MAX_AWARDS_PER_PLAYER = 100
 COMP_MIN_GAINED_PER_POINT = 1
 COMP_MAX_GAINED_PER_POINT = 1_000_000_000
@@ -1524,6 +1525,31 @@ def _validated_bonus_task(s, raw_task, *, metric_kind: str,
     }
 
 
+def _validated_drop_scoring(raw, derived: dict) -> dict:
+    """The ``drops`` block of a bonus that prices each listed item on its
+    own: ``{"mode": "every"|"distinct", "set_bonus": int?}``. Needs a list
+    with points per item (``point_collection``)."""
+    if not isinstance(raw, dict) or raw.get("mode") not in COMP_DROP_SCORING_MODES:
+        abort_problem(422, "Invalid drop bonus",
+                      f"drops.mode must be one of {list(COMP_DROP_SCORING_MODES)}.")
+    if ((derived["task"].get("config") or {}).get("kind") != "point_collection"):
+        abort_problem(422, "Invalid drop bonus",
+                      "This way of scoring needs a list of items with points "
+                      "for each one.")
+    out = {"mode": raw["mode"]}
+    set_bonus = raw.get("set_bonus")
+    if set_bonus:
+        if raw["mode"] != "distinct":
+            abort_problem(422, "Invalid drop bonus",
+                          "Only a list where each item counts once can pay a "
+                          "set bonus.")
+        out["set_bonus"] = _strict_int(
+            set_bonus, lo=1, hi=COMP_MAX_BONUS_POINTS, title="Invalid drop bonus",
+            detail=f"The set bonus must be between 1 and "
+                   f"{COMP_MAX_BONUS_POINTS:,} points.")
+    return out
+
+
 def _strict_int(value, *, lo: int, hi: int, title: str, detail: str) -> int:
     """A whole number in [lo, hi] or a 422 (no silent clamping: these are
     numbers an organiser typed and must see refused, not changed)."""
@@ -1792,6 +1818,13 @@ def validated_competition_config(s, event_kind: str, raw) -> dict:
                 canonical_npcs=canonical_npcs, scope_labels=scope_labels,
                 skill=out.get("skill"))
             rule.update(derived)
+            if rr.get("drops") is not None:
+                # Points come from the items, so the rule's own number and the
+                # list's points goal have nothing left to say.
+                rule["drops"] = _validated_drop_scoring(rr["drops"], derived)
+                rule["points"] = COMP_MIN_BONUS_POINTS
+                rule["need"] = 1
+                rule["task"]["target_value"] = 1
             if (derived["progress_kind"] not in COMP_REPEATABLE_PROGRESS_KINDS
                     or derived["task"]["type"] in COMP_SINGLE_AWARD_TASK_TYPES):
                 # A set / percent fold saturates, so a second award could never

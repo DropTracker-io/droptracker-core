@@ -45,6 +45,7 @@ DEFAULT_PRIZE_CONFIG = {
     "show_contributors": True,    # list RSN+amounts publicly, vs a total-only headline
     "allow_leader_mark": False,   # team leaders may tick their OWN team's buy-ins
     "payout_active_only": False,  # payouts split only across members who took part
+    "count_in_bank": False,       # paid buy-ins count in the clan bank (services/event_bank.py)
 }
 
 
@@ -94,7 +95,7 @@ def effective_prize_config(raw_json, team_count: Optional[int] = None) -> dict:
     if splits is not None:
         config["splits"] = splits
     for key in ("advertise", "show_contributors", "allow_leader_mark",
-                "payout_active_only"):
+                "payout_active_only", "count_in_bank"):
         if key in data:
             config[key] = bool(data[key])
     return _clamp_top_n(config, team_count)
@@ -128,6 +129,8 @@ def pot_summary(session, ev, team_count: Optional[int] = None) -> dict:
             "enabled": False,
             "total": 0,
             "advertise": False,
+            "count_in_bank": bool(cfg["count_in_bank"]),
+            "default_buyin": cfg["default_buyin"],
             "distribution": cfg["distribution"],
             "top_n": cfg["top_n"],
             "per_team": {},
@@ -150,6 +153,8 @@ def pot_summary(session, ev, team_count: Optional[int] = None) -> dict:
         "enabled": True,
         "total": total,
         "advertise": bool(cfg["advertise"]),
+        "count_in_bank": bool(cfg["count_in_bank"]),
+        "default_buyin": cfg["default_buyin"],
         "distribution": cfg["distribution"],
         "top_n": cfg["top_n"],
         "per_team": per_team,
@@ -200,7 +205,7 @@ def normalize_prize_input(body) -> Optional[dict]:
             return None
         out["splits"] = splits
     for key in ("advertise", "show_contributors", "allow_leader_mark",
-                "payout_active_only"):
+                "payout_active_only", "count_in_bank"):
         if key in body:
             if not isinstance(body[key], bool):
                 return None

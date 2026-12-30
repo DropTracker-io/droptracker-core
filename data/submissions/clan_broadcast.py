@@ -413,6 +413,20 @@ def _mark_bank_board_dirty(group_id):
     mark_board_dirty(group_id)
 
 
+def _is_event_buyin(session, row) -> bool:
+    """Whether this deposit is an event buy-in staff had already ticked, which
+    it then stands for (services/event_bank.py). In a savepoint of its own: a
+    failed match must never cost the deposit itself."""
+    from services.event_bank import adopt_coffer_deposit
+
+    try:
+        with session.begin_nested():
+            return adopt_coffer_deposit(session, row)
+    except Exception as e:
+        print(f"Couldn't match coffer deposit {row.id} to a buy-in: {e}")
+        return False
+
+
 def _process_coffer(session, use_external_session, broadcast_data, relayer, clan_slug,
                     message, parsed, mirror_note=""):
     """Book a relayed coffer deposit or withdrawal into the clan bank of every
@@ -504,6 +518,8 @@ def _process_coffer(session, use_external_session, broadcast_data, relayer, clan
                 continue
             booked += 1
             booked_groups.append(gid)
+            if kind == "donation" and _is_event_buyin(session, row):
+                continue
             if status == "confirmed":
                 # Discord activity post (suggestion #230), committed with the row.
                 _queue_bank_posts(session, gid, [row])

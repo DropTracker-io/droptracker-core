@@ -160,6 +160,11 @@ ENDED_TOMBSTONE_TTL_SECONDS = 48 * 3600
 # announces, so expiry costs nothing.
 LEAD_WATERMARK_KEY = "events:{event_id}:leadteam"
 LEAD_WATERMARK_TTL_SECONDS = 30 * 24 * 3600
+#: Individual SOTW/BOTW: the last leader announced, and at most one post per
+#: ten minutes (suggestion #312).
+SOLO_LEAD_KEY = "events:{event_id}:leadplayer"
+SOLO_LEAD_COOLDOWN_KEY = "events:{event_id}:leadcooldown"
+SOLO_LEAD_COOLDOWN_SECONDS = 600
 # Pre-start parking (2026-09-25). A scheduled draft goes live on the
 # lifecycle sweep, up to a minute after its starts_at — and until then it is
 # not in the matcher state, so a roster member's drop in that gap used to be
@@ -3958,9 +3963,13 @@ IN_GAME_FOLLOWS_EVENT_SWITCH = frozenset({
 
 def _event_broadcast_in_game_wanted(event: dict, notification_type: str) -> bool:
     """Whether an event-wide announcement may go out in game: the event's
-    switch for that message, the one that also mutes its Discord post."""
+    switch for that message, the one that also mutes its Discord post. SOTW and
+    BOTW have a separate in-game switch for lead changes (suggestion #312)."""
     if notification_type not in IN_GAME_FOLLOWS_EVENT_SWITCH:
         return True
+    if (notification_type == "event_lead_change"
+            and (event or {}).get("kind") in ("sotw", "botw")):
+        notification_type = "event_lead_change_in_game"
     try:
         from services.event_notifications import (effective_message_config,
                                                   should_send_event_message)
@@ -4949,6 +4958,106 @@ def _announce_lead_change(session, event: dict, previous_leader, player_id=None,
     return payload
 
 
+def _solo_leader(per_player: dict, config) -> Optional[dict]:
+    """Who is alone in front of an individual race, by how much, and who is
+    behind them. None while nobody has scored or the top score is shared."""
+    from services.competition import rank_value
+
+    ordered = sorted(((rank_value(entry, config), pid)
+                      for pid, entry in per_player.items()),
+                     key=lambda t: (-t[0], t[1]))
+    if not ordered or ordered[0][0] <= 0:
+        return None
+    if len(ordered) > 1 and ordered[1][0] == ordered[0][0]:
+        return None
+    runner = ordered[1] if len(ordered) > 1 and ordered[1][0] > 0 else None
+    return {"player_id": ordered[0][1], "value": ordered[0][0],
+            "runner_up_id": runner[1] if runner else None,
+            "runner_up_value": runner[0] if runner else 0}
+
+
+def _claim_solo_lead(event_id, player_id, previous_id) -> bool:
+    """Whether to announce ``player_id`` as an individual race's new leader.
+
+    Two Redis keys: who was announced last, and a cooldown. A lead that moves
+    during the cooldown is not announced and not recorded, so the next score
+    after it compares with the last leader players were actually told about: a
+    see-saw posts once, not every kill. The first leader of a race isn't news
+    and is only recorded. Without Redis nothing posts, because nothing could
+    hold the limit."""
+    try:
+        from utils.redis import redis_client
+
+        conn = getattr(redis_client, "client", None)
+        if conn is None:
+            return False
+        mark = SOLO_LEAD_KEY.format(event_id=int(event_id))
+        known = conn.get(mark)
+        if isinstance(known, bytes):
+            known = known.decode("utf-8", "replace")
+        baseline = known if known is not None else (
+            str(int(previous_id)) if previous_id is not None else None)
+        if baseline is None or str(baseline) == str(int(player_id)):
+            if known is None:
+                conn.set(mark, str(int(player_id)), ex=LEAD_WATERMARK_TTL_SECONDS)
+            return False
+        if known is None:
+            conn.set(mark, baseline, ex=LEAD_WATERMARK_TTL_SECONDS, nx=True)
+        if not conn.set(SOLO_LEAD_COOLDOWN_KEY.format(event_id=int(event_id)), "1",
+                        ex=SOLO_LEAD_COOLDOWN_SECONDS, nx=True):
+            return False
+        conn.set(mark, str(int(player_id)), ex=LEAD_WATERMARK_TTL_SECONDS)
+        return True
+    except Exception:
+        return False
+
+
+def _announce_solo_lead(session, event: dict, config, prev_race: dict,
+                        curr_race: dict) -> Optional[dict]:
+    """``event_lead_change`` for an individual race: "New leader: X, 412
+    points, 14 ahead of Y". Only for races set up with the newer switches
+    (:func:`services.event_notifications.solo_lead_posts`)."""
+    try:
+        from services.event_notifications import solo_lead_posts
+    except ImportError:  # unit-test stubs
+        return None
+    if solo_lead_posts(event.get("message_config")) is not True:
+        return None
+    leader = _solo_leader(curr_race, config)
+    if leader is None:
+        return None
+    previous = _solo_leader(prev_race, config)
+    if not _claim_solo_lead(event["id"], leader["player_id"],
+                            previous["player_id"] if previous else None):
+        return None
+    from db.models import Player
+    from services.competition import format_gained
+
+    wanted = [i for i in (leader["player_id"], leader["runner_up_id"]) if i is not None]
+    names = dict(session.query(Player.player_id, Player.player_name)
+                 .filter(Player.player_id.in_(wanted)).all())
+
+    points = config.ranking_mode == "points"
+    margin = leader["value"] - leader["runner_up_value"]
+    payload = {
+        "team_name": names.get(leader["player_id"]) or "Someone",
+        "player_name": names.get(leader["player_id"]),
+        "team_score": int(leader["value"]),
+        "lead_score_text": (f"{leader['value']:,} points" if points
+                            else format_gained(leader["value"], config.metric_kind)),
+        "lead_margin_text": (f"{margin:,}" if points
+                             else format_gained(margin, config.metric_kind)),
+        "runner_up_name": names.get(leader["runner_up_id"]),
+        "previous_player_id": previous["player_id"] if previous else None,
+        "lead_reason": "completion",
+        "competition": True,
+        "at": datetime.now().isoformat(timespec="microseconds"),
+    }
+    _enqueue_notification(session, "event_lead_change", event,
+                          leader["player_id"], payload)
+    return payload
+
+
 def _loot_sweep_applied_rows(session, task: dict, team_id) -> list:
     """Applied ledger rows for one loot_sweep (task, team) — the recompute
     input for its running score (same status set as the item-list rollups)."""
@@ -5808,6 +5917,8 @@ def _apply_competition(session, redis_conn, event: dict, task: dict, completion,
                               "completion_id": completion.id,
                               "competition": True,
                           })
+    if not config.is_team_race:
+        _announce_solo_lead(session, event, config, prev_race, curr_race)
     return result
 
 

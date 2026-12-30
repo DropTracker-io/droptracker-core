@@ -1365,6 +1365,16 @@ def test_coffer_repeat_deposit_by_the_same_relayer_books_again(coffer):
     assert row.external_ref == _ref(occurrence=2)
 
 
+def test_a_buyin_deposit_is_booked_without_a_donation_post(coffer, monkeypatch):
+    import services.event_bank as event_bank
+
+    coffer["groups"] = {10: "confirmed"}
+    monkeypatch.setattr(event_bank, "adopt_coffer_deposit", lambda _s, _row: True)
+    s = _CofferSession()
+    assert _run_coffer(s).success is True
+    assert len(s.rows) == 1 and not coffer["posted"]
+
+
 def test_coffer_redelivered_payload_is_a_no_op(coffer):
     coffer["new_guid"] = False
     s = _CofferSession()
