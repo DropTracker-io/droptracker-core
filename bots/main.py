@@ -1370,6 +1370,8 @@ async def reconcile_event_scheduled_events():
         event_created_ping,
         fetch_cover,
         future_end,
+        just_went_live,
+        late_fields,
         sched_fields,
         schedulable,
     )
@@ -1418,13 +1420,14 @@ async def reconcile_event_scheduled_events():
                 # no longer in the future, so mid-event name/time edits
                 # applied on the website but never reached Discord.
                 creatable = schedulable(ev)
+                late = not creatable and just_went_live(ev)
                 # The banner is only sent when it changed: every edit of the
                 # name or times would upload the picture again otherwise.
                 cover_changed = (ev.banner_url or None) != (row.cover_url or None)
                 cover = (await fetch_cover(ev.banner_url)
                          if cover_changed and ev.banner_url else None)
                 cover_kwargs = {"cover_image": cover} if cover else {}
-                if not row.discord_scheduled_event_id and not creatable:
+                if not row.discord_scheduled_event_id and not (creatable or late):
                     continue  # stays pending until it has a valid future start
                 guild = await fetch_guild_cached(row.guild_id)
                 if not guild:
@@ -1483,7 +1486,7 @@ async def reconcile_event_scheduled_events():
                             row.guild_id, row.discord_scheduled_event_id,
                             {"image": None}, "DropTracker event banner removed")
                 else:
-                    start, end, location = sched_fields(ev)
+                    start, end, location = late_fields(ev) if late else sched_fields(ev)
                     se = await guild.create_scheduled_event(
                         name=ev.name[:NAME_MAX],
                         event_type=ScheduledEventType.EXTERNAL,

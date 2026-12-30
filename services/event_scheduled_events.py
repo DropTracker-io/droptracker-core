@@ -169,6 +169,33 @@ def schedulable(event) -> bool:
     return event.starts_at.astimezone(timezone.utc) > datetime.now(timezone.utc)
 
 
+#: How long after going live an event can still get its Discord event, and how
+#: far ahead that one's start is put (Discord refuses a start in the past).
+LATE_CREATE_WINDOW = timedelta(hours=1)
+LATE_START_LEAD = timedelta(minutes=1)
+
+
+def just_went_live(event, now=None) -> bool:
+    """Whether an event whose start has passed should still get its Discord
+    event. "When the event goes live" is the default, and an event that starts
+    by itself does so a moment after ``starts_at``: too late for
+    :func:`schedulable`, so those never got one (suggestion #312). Only right
+    after going live, so events long under way don't suddenly appear."""
+    now = now or datetime.now()
+    activated = getattr(event, "activated_at", None)
+    return bool(getattr(event, "status", None) == "active" and event.starts_at and activated
+                and now - activated <= LATE_CREATE_WINDOW
+                and (event.ends_at is None or event.ends_at > now + LATE_START_LEAD))
+
+
+def late_fields(event, now=None) -> tuple:
+    """:func:`sched_fields` for :func:`just_went_live`: starts in a minute, and
+    Discord then shows it as running until its real end."""
+    _start, end, location = sched_fields(event)
+    start = (now or datetime.now(timezone.utc)) + LATE_START_LEAD
+    return start, end if end > start else start + DEFAULT_EVENT_DURATION, location
+
+
 def future_end(event, now=None):
     """``ends_at`` as aware UTC when it is still in the future, else None.
 

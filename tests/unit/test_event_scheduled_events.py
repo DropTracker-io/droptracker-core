@@ -105,6 +105,24 @@ class TestSchedulable:
     def test_past_start_is_not_schedulable(self):
         assert not se.schedulable(ev(starts_at=datetime.now() - timedelta(hours=1)))
 
+    def test_an_event_that_just_went_live_still_gets_one(self):
+        now = datetime.now()
+        live = dict(status="active", starts_at=now - timedelta(seconds=40),
+                    activated_at=now, ends_at=now + timedelta(days=7))
+        assert not se.schedulable(ev(**live))
+        assert se.just_went_live(ev(**live))
+        assert se.just_went_live(ev(**{**live, "ends_at": None}))
+        for other in ({"status": "draft"}, {"activated_at": None}, {"starts_at": None},
+                      {"activated_at": now - timedelta(hours=2)},
+                      {"ends_at": now + timedelta(seconds=5)}):
+            assert not se.just_went_live(ev(**{**live, **other})), other
+
+    def test_the_late_one_starts_ahead_and_keeps_its_end(self):
+        now = datetime.now()
+        start, end, _ = se.late_fields(ev(starts_at=now, ends_at=now + timedelta(days=7)))
+        assert start > datetime.now(timezone.utc)
+        assert abs((end - start) - timedelta(days=7)) < timedelta(minutes=2)
+
     def test_future_start_is_schedulable(self):
         assert se.schedulable(ev(starts_at=datetime.now() + timedelta(hours=1)))
 

@@ -399,6 +399,13 @@ group alone.
   and the prize pot.
 - `discord_event_policy: "none"` means no Discord server event. Switching to it
   removes one that already exists.
+- `on_activate` runs a moment after `starts_at`, and Discord refuses a start in
+  the past, so the bot creates that one starting a minute ahead
+  (`event_scheduled_events.just_went_live`, within an hour of going live).
+- An individual race that enters the whole clan has no Participants tab; the
+  Competition tab links to it for changes by hand.
+- A race's lightning round is one multiplier over the race's own rules. The API
+  still takes the other effects, and a round that uses them keeps the full form.
 - Banner (every event kind): `web_events.banner_url`, cropped to 5:2 by
   `utils/event_banner.py`, also the Discord event's cover.
   It also tops the start post (attached by `services/notification_service.py`).

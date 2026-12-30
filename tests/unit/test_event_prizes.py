@@ -624,3 +624,28 @@ def test_a_reopened_draft_can_read_its_default_buy_in():
     """Guided setup saves this value back, so it has to be served."""
     ev = SimpleNamespace(id=1, buyins_enabled=False, prize_config='{"default_buyin": 5000000}')
     assert ep.pot_summary(None, ev)["default_buyin"] == 5_000_000
+
+
+class TestPotFunding:
+    """The clan bank balance on the pot, for "Add GP from the clan bank"."""
+
+    @pytest.fixture(autouse=True)
+    def _bank(self, monkeypatch):
+        import web_api.routes.group_bank as gb
+
+        monkeypatch.setattr(gb, "_summary", lambda s, g: {"totals": {"balance": 9_000}})
+        monkeypatch.setattr(epr, "has_group_permission",
+                            lambda s, u, g, perm, m=None: u == 7 and perm == "bank.manage")
+
+    def _event(self, **kw):
+        base = dict(id=1, group_id=5, mode="standard", status="active", starts_at=None,
+                    ends_at=None, activated_at=None)
+        return SimpleNamespace(**{**base, **kw})
+
+    def test_bank_managers_see_the_balance(self):
+        assert epr._pot_funding(None, self._event(), 7, set()) == {"balance": money(9_000)}
+
+    @pytest.mark.parametrize("viewer,event", [
+        (None, {}), (8, {}), (7, {"status": "past"}), (7, {"group_id": None})])
+    def test_nobody_else_does(self, viewer, event):
+        assert epr._pot_funding(None, self._event(**event), viewer, set()) is None

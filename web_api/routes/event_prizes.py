@@ -61,6 +61,7 @@ from web_api.common import (
 )
 from web_api.deps import (
     assert_group_permission,
+    has_group_permission,
     current_user_id,
     json_body,
     manageable_guild_ids,
@@ -369,9 +370,25 @@ def _pot_payload(s, ev, viewer_id) -> dict:
     }
 
 
+def _pot_funding(s, ev, viewer_id, manage_ids):
+    """The clan bank as seen from the pot, for a viewer who may move GP out of
+    it (``POST /groups/{id}/bank/transfer`` applies the same rules)."""
+    from web_api.event_scope import is_staff_hosted
+    from web_api.routes.events import _effective_status
+
+    if (viewer_id is None or not ev.group_id or is_staff_hosted(ev)
+            or _effective_status(ev) == "past"
+            or not has_group_permission(s, viewer_id, ev.group_id, "bank.manage", manage_ids)):
+        return None
+    from web_api.routes.group_bank import _summary
+
+    return {"balance": money(_summary(s, ev.group_id)["totals"]["balance"])}
+
+
 @event_prizes_bp.get("/events/<int:event_id>/pot")
 async def get_pot(event_id: int):
     viewer_id = optional_user_id()
+    manage_ids = manageable_guild_ids(viewer_id) if viewer_id is not None else set()
 
     def _load():
         with db_session() as s:
@@ -384,7 +401,8 @@ async def get_pot(event_id: int):
             if _is_restricted(ev) and not _can_view_restricted(s, viewer_id, ev):
                 _deny_restricted(ev, viewer_id)
                 return None
-            return _pot_payload(s, ev, viewer_id)
+            return {**_pot_payload(s, ev, viewer_id),
+                    "bank": _pot_funding(s, ev, viewer_id, manage_ids)}
 
     payload = await asyncio.to_thread(_load)
     if payload is None:
