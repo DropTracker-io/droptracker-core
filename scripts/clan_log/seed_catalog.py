@@ -25,6 +25,10 @@ Usage
     # write it
     python -m scripts.clan_log.seed_catalog --apply
 
+    # only the optional sections: leaves the default board, and so every
+    # clan's stored board, exactly as it is
+    python -m scripts.clan_log.seed_catalog --optional-only --apply
+
     # what does the wiki know about that the catalog is missing?
     python -m scripts.clan_log.seed_catalog --suggest
 """
@@ -131,8 +135,10 @@ def build_catalog(session, notes: list[str], structure: dict | None = None) -> l
     return sections
 
 
-def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
-    """Upsert sections + items, disabling what the spec dropped.
+def apply_catalog(session, sections: list[dict], apply: bool,
+                  optional_only: bool = False) -> dict:
+    """Upsert sections + items, disabling what the spec dropped. With
+    ``optional_only`` no default section is written, updated or disabled.
 
     With ``apply=False`` nothing is written; the stats say what would change.
     """
@@ -143,6 +149,8 @@ def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
     wanted_slugs = {s["slug"] for s in sections}
 
     for index, section in enumerate(sections):
+        if optional_only and not section.get("optional"):
+            continue
         row = rows_by_slug.get(section["slug"])
         sort_order = order_of.get(section["category"], len(CATEGORY_ORDER)) * 1000 + index
         npc_keys = json.dumps(section["npc_keys"])
@@ -207,7 +215,7 @@ def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
                     current.enabled = False
 
     for slug, row in rows_by_slug.items():
-        if slug not in wanted_slugs and row.enabled:
+        if slug not in wanted_slugs and row.enabled and (row.optional or not optional_only):
             stats["sections_disabled"] += 1
             if apply:
                 row.enabled = False
@@ -257,6 +265,8 @@ def suggest_gaps(session, limit: int = 40) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Seed the Clan Log catalog")
     parser.add_argument("--apply", action="store_true", help="write (default: dry run)")
+    parser.add_argument("--optional-only", action="store_true",
+                        help="leave the default sections alone")
     parser.add_argument("--suggest", action="store_true",
                         help="list rare wiki lines the catalog is missing")
     parser.add_argument("--show", action="store_true", help="print every section")
@@ -287,7 +297,7 @@ def main() -> int:
             for note in notes:
                 print("  ", note)
 
-        stats = apply_catalog(session, sections, args.apply)
+        stats = apply_catalog(session, sections, args.apply, args.optional_only)
         print("\n" + ("APPLIED" if args.apply else "DRY RUN") + ":", stats)
         if args.apply:
             session.commit()
