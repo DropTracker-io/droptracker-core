@@ -9,6 +9,11 @@ is back within the minute costs nothing and anything longer shows.
 Redis being down must never break the bot or the page: every function here is
 fail-open, and an unknown figure is None, never a guess.
 
+Redis is the live copy; ``bot_uptime_days`` in the database is the lasting one
+(and is in the nightly backup). ``sync`` merges them both ways every five
+minutes, so a flushed Redis gets its history back and loses at most the last
+few minutes.
+
 Keyspace:
   status:bot:core:up:{yyyymmdd}  bitmap, bit = minute of that UTC day; TTL 32d
   status:bot:core:since          unix ts recording began. History shorter than
@@ -20,7 +25,7 @@ Keyspace:
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 PREFIX = "status:bot:core"
@@ -35,6 +40,8 @@ DAY_TTL = 32 * 86400
 ONLINE_SECONDS = 90
 # Below this a percentage says more about when recording began than about the bot.
 MIN_WINDOW_MINUTES = 60
+DAY_BYTES = 180
+EPOCH = date(1970, 1, 1)
 
 
 def _conn(r=None):
@@ -48,9 +55,13 @@ def _conn(r=None):
         return None
 
 
+def _day(minute: int) -> date:
+    return EPOCH + timedelta(days=minute // 1440)
+
+
 def day_key(minute: int) -> str:
     """Bitmap key holding this epoch minute."""
-    return f"{PREFIX}:up:{datetime.fromtimestamp(minute * 60, tz=timezone.utc):%Y%m%d}"
+    return f"{PREFIX}:up:{_day(minute):%Y%m%d}"
 
 
 def beat(*, r=None, now: Optional[float] = None) -> None:
@@ -81,6 +92,68 @@ def record_guild_count(count: int, *, r=None) -> None:
         conn.set(GUILDS_KEY, int(count))
     except Exception:
         pass
+
+
+def _union(a: Optional[bytes], b: Optional[bytes]) -> bytes:
+    """Minutes up in either copy, padded to a whole day."""
+    a, b = (bytes(x or b"")[:DAY_BYTES].ljust(DAY_BYTES, b"\0") for x in (a, b))
+    return bytes(x | y for x, y in zip(a, b))
+
+
+def sync(session_factory=None, *, r=None, now: Optional[float] = None) -> int:
+    """Merge the Redis and database copies of the last 30 days, both ways.
+
+    Only ever adds minutes, and only moves the start of recording earlier, so
+    neither copy can damage the other. Returns the days changed. Raises on a
+    database or Redis fault: the caller logs it and the next run catches up.
+    """
+    from db.models import BotUptimeDay
+
+    if session_factory is None:
+        from db.models import Session as session_factory
+    conn = _conn(r)
+    if conn is None:
+        return 0
+    today = int(now if now is not None else time.time()) // 86400
+    oldest = today - WINDOW_MINUTES // 1440
+    s = session_factory()
+    try:
+        rows = {(row.day - EPOCH).days: row for row in s.query(BotUptimeDay).filter(
+            BotUptimeDay.day >= EPOCH + timedelta(days=oldest))}
+        starts = [d * 1440 + row.first_minute for d, row in rows.items()]
+        since = conn.get(SINCE_KEY)
+        if since is not None:
+            starts.append(int(since) // 60)
+        if not starts:
+            return 0
+        start = min(starts)
+        changed = 0
+        for d in range(max(oldest, start // 1440), today + 1):
+            key, row = day_key(d * 1440), rows.get(d)
+            live = conn.get(key)
+            up = _union(live, row.up if row else None)
+            first = max(0, start - d * 1440)
+            touched = False
+            if row is None:
+                s.add(BotUptimeDay(day=EPOCH + timedelta(days=d), first_minute=first, up=up))
+                touched = True
+            elif bytes(row.up) != up or row.first_minute != first:
+                row.up, row.first_minute = up, first
+                touched = True
+            if _union(live, None) != up:
+                # OR on the server: a beat landing meanwhile is not lost.
+                conn.set(f"{key}:merge", up)
+                conn.bitop("OR", key, key, f"{key}:merge")
+                conn.delete(f"{key}:merge")
+                conn.expire(key, DAY_TTL)
+                touched = True
+            changed += touched
+        s.commit()
+        if since is None or start < int(since) // 60:
+            conn.set(SINCE_KEY, start * 60)
+        return changed
+    finally:
+        s.close()
 
 
 def _bit(bitmap: Optional[bytes], offset: int) -> int:

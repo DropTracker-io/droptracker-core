@@ -39,6 +39,13 @@ class FakeRedis:
     def expire(self, key, ttl):
         self.ttl[key] = ttl
 
+    def delete(self, key):
+        self.kv.pop(key, None)
+
+    def bitop(self, op, dest, *keys):
+        assert op == "OR"
+        self.kv[dest] = bp._union(*(self.kv.get(k) for k in keys))
+
     def setbit(self, key, offset, value):
         buf = bytearray(self.kv.get(key, b""))
         buf.extend(b"\0" * (offset // 8 + 1 - len(buf)))
@@ -133,3 +140,82 @@ def test_day_key_and_bit_agree_with_setbit(offset):
     assert bp.day_key(minute) == "status:bot:core:up:20261230"
     assert bp._bit(r.kv[bp.day_key(minute)], offset) == 1
     assert sum(bp._bit(r.kv[bp.day_key(minute)], i) for i in range(1440)) == 1
+
+
+# --- the lasting copy --------------------------------------------------------
+
+
+@pytest.fixture
+def db():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from db.models.bot_uptime import BotUptimeDay
+
+    engine = create_engine("sqlite://")
+    BotUptimeDay.__table__.create(engine)
+    return sessionmaker(bind=engine)
+
+
+def test_a_flushed_redis_gets_its_history_back(db):
+    r = FakeRedis()
+    run(r, T0 + 600, 3000, down={5, 6, 7})
+    now = T0 + 600 + 3000 * 60
+    before = bp.uptime(r=r, now=now)
+    assert bp.sync(db, r=r, now=now) == 3
+
+    flushed = FakeRedis()
+    bp.beat(r=flushed, now=now + 30)  # the bot is back before the sync runs
+    bp.sync(db, r=flushed, now=now + 30)
+    assert bp.uptime(r=flushed, now=now) == before
+    assert before[1] == 3000
+
+
+def test_sync_is_quiet_when_nothing_changed(db):
+    r = FakeRedis()
+    run(r, T0, 90)
+    assert bp.sync(db, r=r, now=T0 + 5400) == 1
+    assert bp.sync(db, r=r, now=T0 + 5400) == 0
+
+
+def test_a_day_the_bot_was_down_stays_down_after_a_restore(db):
+    r = FakeRedis()
+    run(r, T0, 1440)
+    later = T0 + 2 * DAY
+    bp.sync(db, r=r, now=later)
+    flushed = FakeRedis()
+    bp.sync(db, r=flushed, now=later)
+    assert bp.uptime(r=flushed, now=later) == (50.0, 2880)
+
+
+def test_sync_with_no_history_anywhere(db):
+    assert bp.sync(db, r=FakeRedis(), now=T0) == 0
+
+
+# --- the journal backfill ----------------------------------------------------
+
+
+def test_backfill_counts_only_wholly_down_minutes():
+    from scripts.backfill_bot_uptime import up_minutes
+
+    m = T0 // 60
+    lines = [
+        f"{T0 + 70}.5 host systemd[1]: Stopping droptracker-core.service - x",
+        f"{T0 + 85}.0 host python[1]: Connected as DropTracker.io with id 1",
+        f"{T0 + 610}.0 host systemd[1]: droptracker-core.service: Main process exited, code=killed",
+        f"{T0 + 611}.0 host systemd[1]: droptracker-core.service: Failed with result 'signal'.",
+        f"{T0 + 790}.0 host python[2]: Connected as DropTracker.io with id 1",
+        f"{T0 + 1205}.0 host python[2]: [app.main] Bot is not ready; waiting",
+        "-- Boot 123 --",
+    ]
+    up, outages = up_minutes(lines, m, m + 30)
+    assert set(range(m, m + 30)) - up == {m + 11, m + 12, m + 20}
+    assert outages == [14.5, 180.0]
+
+
+def test_backfill_leaves_an_unfinished_outage_down():
+    from scripts.backfill_bot_uptime import up_minutes
+
+    m = T0 // 60
+    up, _ = up_minutes([f"{T0 + 60}.0 h systemd[1]: Stopping droptracker-core.service - x"], m, m + 5)
+    assert up == {m}
