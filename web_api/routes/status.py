@@ -6,7 +6,8 @@ Feeds three surfaces from one source of truth:
   * a future public status page (the public GET below).
 
 Public:
-  GET /api/v1/status                     -> { services, categories[] } (open issues only)
+  GET /api/v1/status                     -> { services, categories[], bot } (open issues
+                                            only; bot = services/bot_presence, null if unknown)
 
 Admin (developer-or-superadmin; every write audit-logs and bumps status:issues:rev so
 the core bot re-renders the channel within its next sweep):
@@ -181,12 +182,14 @@ def _validate_issue(body: dict, *, require_core: bool) -> dict:
 @status_bp.get("/status")
 async def public_status():
     def _load():
+        from services import bot_presence
         from services.status_metrics import collect_service_snapshot
 
         with db_session() as s:
             categories = _load_tree(s, include_resolved=False)
         snapshot = collect_service_snapshot()
-        return {"services": snapshot, "categories": categories}
+        return {"services": snapshot, "categories": categories,
+                "bot": bot_presence.snapshot()}
 
     payload = await asyncio.to_thread(_load)
     return with_cache_headers(jsonify(payload), max_age=30)
