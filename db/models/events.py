@@ -264,9 +264,10 @@ BOARDGAME_EFFECT_STATUSES = ("active", "consumed", "expired")
 EVENT_SUBMISSION_POLICIES = ("all", "confirm_non_api", "api_only")
 
 # When the mirrored Discord scheduled event is created (web_events.discord_event_policy):
-# - "on_activate" — nothing is created while the event is a draft; the mirror
-#                   goes live when the event activates (default: drafts stay
-#                   invisible on Discord).
+# - "on_activate" — created shortly before the scheduled start
+#                   (web_events.discord_event_lead minutes), or when the event
+#                   is launched, whichever comes first (default: drafts stay
+#                   invisible on Discord until then).
 # - "immediate"   — the mirror is created as soon as the event has a guild and
 #                   a future start, even while still a draft.
 # - "none"        — no scheduled event is ever created (suggestion #312); an
@@ -469,6 +470,9 @@ class Event(Base):
     discord_event_policy = Column(
         String(16), nullable=False, default="on_activate", server_default="on_activate"
     )
+    # Minutes before starts_at the "on_activate" mirror is created; NULL = the
+    # default (services/event_scheduled_events.DEFAULT_LEAD_MINUTES).
+    discord_event_lead = Column(Integer, nullable=True)
     # JSON {ping_key: [role snowflakes]} (EVENT_PING_KEYS) — which roles the
     # bot mentions on the scheduled-event companion message / lifecycle posts.
     ping_config = Column(Text, nullable=True)

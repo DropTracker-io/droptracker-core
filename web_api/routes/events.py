@@ -162,6 +162,17 @@ def _dt(unix) -> datetime | None:
         return None
 
 
+def _discord_event_lead(value):
+    """Minutes before the start the Discord event is created; None = default.
+    Bounds: services/event_scheduled_events (a test keeps them in step)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 5 <= value <= 1440:
+        abort_problem(422, "Invalid Discord event time",
+                      "The Discord event can be created 5 to 1,440 minutes before the start.")
+    return value
+
+
 def _parse_ping_config(raw) -> str | None:
     """Validate a ``{ping_key: [role ids]}`` object (EVENT_PING_KEYS) and
     return it as the JSON string stored in ``web_events.ping_config`` (None
@@ -5095,6 +5106,7 @@ async def create_event():
             422, "Invalid Discord event policy",
             f"discord_event_policy must be one of {list(EVENT_DISCORD_POLICIES)}.",
         )
+    discord_event_lead = _discord_event_lead(body.get("discord_event_lead"))
     ping_config = _parse_ping_config(body.get("pings"))
     if mode == "clan_vs_clan" and kind in COMPETITION_EVENT_KINDS:
         abort_problem(*_COMPETITION_CLAN_LOCK)
@@ -5186,6 +5198,7 @@ async def create_event():
                 mode=mode,
                 kind=kind,
                 discord_event_policy=discord_event_policy,
+                discord_event_lead=discord_event_lead,
                 ping_config=ping_config,
                 per_group_discord=staff_hosted,
                 clan_roster_min=roster_min,
@@ -5637,6 +5650,8 @@ async def update_event(event_id: int):
                         f"discord_event_policy must be one of {list(EVENT_DISCORD_POLICIES)}.",
                     )
                 ev.discord_event_policy = policy
+            if "discord_event_lead" in body:
+                ev.discord_event_lead = _discord_event_lead(body.get("discord_event_lead"))
             if "pings" in body:
                 # Merged by key: the wizard's Schedule step only edits the
                 # "Discord event created" roles.
@@ -5905,7 +5920,8 @@ async def update_event(event_id: int):
                                       "Remove the Discord event or team channels and roles before hiding this draft.")
                 _sync_team_discord(s, ev)
             if any(k in body for k in ("name", "description", "starts_at", "ends_at",
-                                       "hide_until_start", "discord_event_policy")):
+                                       "hide_until_start", "discord_event_policy",
+                                       "discord_event_lead")):
                 # Flip synced guild rows back to pending so the bot edits the
                 # live Discord scheduled event (never re-creates: the row
                 # keeps its discord_scheduled_event_id).

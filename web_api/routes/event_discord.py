@@ -72,6 +72,7 @@ from web_api.routes.events import (
     _event_pings,
     _load_event_or_404,
     _parse_ping_config,
+    _discord_event_lead,
     _sync_event_guilds,
     participating_group_ids,
 )
@@ -301,6 +302,8 @@ def _config_payload(s, ev: Event, group_id: int | None = None) -> dict:
         # Event-level even in a group scope (pings only fire on the host's
         # destination; the UI hides them for group scopes).
         "discord_event_policy": getattr(ev, "discord_event_policy", None) or "on_activate",
+        # Minutes before the start that "on_activate" creates it.
+        "discord_event_lead": getattr(ev, "discord_event_lead", None) or 10,
         "pings": _event_pings(ev),
         # Messaging verbosity + live board knobs, always returned fully
         # merged with the defaults (the UI never needs its own default table).
@@ -641,6 +644,8 @@ async def put_event_discord(event_id: int):
             422, "Invalid Discord event policy",
             f"discord_event_policy must be one of {list(EVENT_DISCORD_POLICIES)}.",
         )
+    lead_provided = "discord_event_lead" in body
+    discord_event_lead = _discord_event_lead(body.get("discord_event_lead"))
     pings_provided = "pings" in body
     ping_config = _parse_ping_config(body.get("pings")) if pings_provided else None
     messages_provided = "messages" in body
@@ -651,6 +656,7 @@ async def put_event_discord(event_id: int):
         abort_problem(422, "Invalid per_group_discord",
                       "'per_group_discord' must be a boolean.")
     if scope_group_id is not None and (discord_event_policy is not None
+                                       or lead_provided
                                        or pings_provided or per_group_provided):
         abort_problem(422, "Event-level fields in group scope",
                       "discord_event_policy / pings / per_group_discord are "
@@ -738,6 +744,8 @@ async def put_event_discord(event_id: int):
                 ev.discord_guild_id = guild_id
                 if discord_event_policy is not None:
                     ev.discord_event_policy = discord_event_policy
+                if lead_provided:
+                    ev.discord_event_lead = discord_event_lead
                 if pings_provided:
                     ev.ping_config = ping_config
                 if messages_provided:
@@ -788,12 +796,14 @@ async def put_event_discord(event_id: int):
                 before=json.dumps({
                     "guild_id": before["guild_id"], "channels": before["channels"],
                     "discord_event_policy": before["discord_event_policy"],
+                    "discord_event_lead": before["discord_event_lead"],
                     "pings": before["pings"], "messages": before["messages"],
                     "per_group_discord": before["per_group_discord"],
                 }),
                 after=json.dumps({
                     "guild_id": after["guild_id"], "channels": after["channels"],
                     "discord_event_policy": after["discord_event_policy"],
+                    "discord_event_lead": after["discord_event_lead"],
                     "pings": after["pings"], "messages": after["messages"],
                     "per_group_discord": after["per_group_discord"],
                 }),

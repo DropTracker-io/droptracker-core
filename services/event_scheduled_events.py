@@ -48,6 +48,33 @@ EVENT_LOCATION_TMPL = "https://www.droptracker.io/events/{event_id}"
 ORPHAN_SCHED_EVENTS_KEY = "events:sched:orphans"
 
 
+#: "Shortly before it starts": minutes ahead of the start the Discord event is
+#: created (web_events.discord_event_lead). The floor leaves room for the
+#: sweep (~1 min) and the bot (~30 s) to act before the start.
+DEFAULT_LEAD_MINUTES = 10
+MIN_LEAD_MINUTES = 5
+MAX_LEAD_MINUTES = 1440
+#: A draft still not live this long after its start isn't going to be: its
+#: Discord event is taken down again.
+NO_SHOW_GRACE = timedelta(minutes=30)
+
+
+def lead_minutes(event) -> int:
+    value = getattr(event, "discord_event_lead", None)
+    return DEFAULT_LEAD_MINUTES if value is None else int(value)
+
+
+def mirror_due(event, now: Optional[datetime] = None) -> bool:
+    """Whether a scheduled draft is close enough to its start to show on
+    Discord. Created ahead because Discord refuses a start in the past, and an
+    event that starts by itself is only live once that moment has gone."""
+    start = getattr(event, "starts_at", None)
+    if start is None:
+        return False
+    now = now or datetime.now()
+    return start - timedelta(minutes=lead_minutes(event)) <= now < start + NO_SHOW_GRACE
+
+
 def orphan_scheduled_event_payloads(session, event_id) -> list:
     """The ``{"guild_id","scheduled_event_id"}`` dicts for every
     ``web_event_guilds`` row of ``event_id`` that still carries a live Discord
@@ -76,15 +103,15 @@ def orphan_scheduled_event_payloads(session, event_id) -> list:
 # Pure desired-state logic (no I/O — unit-tested in isolation)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def desired_guild_ids(event, participant_guild_ids=()) -> set:
+def desired_guild_ids(event, participant_guild_ids=(), now: Optional[datetime] = None) -> set:
     """Guild ids whose Discord scheduled event should mirror ``event``.
 
     Standard events target ``discord_guild_id`` when set; a past event desires
     nothing (its rows are also explicitly retired by ``end_event``, but this
     guard keeps a post-end edit from resurrecting them). A *draft* also
-    desires nothing unless its ``discord_event_policy`` is ``immediate`` —
-    by default the mirror only goes live when the event activates
-    (``activate_event`` re-syncs), so abandoned drafts never surface on
+    desires nothing unless its ``discord_event_policy`` is ``immediate`` or
+    its start is near (:func:`mirror_due`; :func:`sweep_due_mirrors` notices).
+    Activation re-syncs either way, so abandoned drafts never surface on
     Discord (and can't resurrect later, e.g. when an invite-accept sync
     retried a failed draft row). Clan-vs-clan events pass the accepted,
     opted-in participants' linked guilds as ``participant_guild_ids`` (see
@@ -99,6 +126,7 @@ def desired_guild_ids(event, participant_guild_ids=()) -> set:
     if (
         getattr(event, "status", None) == "draft"
         and getattr(event, "discord_event_policy", "on_activate") != "immediate"
+        and not mirror_due(event, now)
     ):
         return set()
     out = {str(event.discord_guild_id)} if event.discord_guild_id else set()
@@ -177,10 +205,9 @@ LATE_START_LEAD = timedelta(minutes=1)
 
 def just_went_live(event, now=None) -> bool:
     """Whether an event whose start has passed should still get its Discord
-    event. "When the event goes live" is the default, and an event that starts
-    by itself does so a moment after ``starts_at``: too late for
-    :func:`schedulable`, so those never got one (suggestion #312). Only right
-    after going live, so events long under way don't suddenly appear."""
+    event. The fallback for one that couldn't be created ahead of its start: it
+    was hidden until then, or the worker or bot was down. Only right after
+    going live, so events long under way don't suddenly appear."""
     now = now or datetime.now()
     activated = getattr(event, "activated_at", None)
     return bool(getattr(event, "status", None) == "active" and event.starts_at and activated
@@ -324,3 +351,39 @@ def sync_event_guilds(session, event) -> None:
         by_guild[gid].sync_status = "pending"
     for gid in plan["retire"]:
         by_guild[gid].sync_status = "delete_pending"
+
+
+def sweep_due_mirrors(session, events, now: datetime, blocked=None) -> int:
+    """Create the Discord mirror of drafts that are about to start, and take it
+    down for ones that never did (or were moved). Run by the lifecycle sweep.
+
+    Only acts on a change: re-syncing an existing row makes the bot edit the
+    Discord event, so a draft that already has its rows is left alone.
+    ``blocked(event)`` says whether it can't start as it is; nothing is
+    announced for those. Commits per event; one failure doesn't stop the rest."""
+    from db.models import EventGuild
+    from utils.event_window import hidden_before_start
+
+    drafts = [e for e in events
+              if e.status == "draft" and e.starts_at is not None
+              and not hidden_before_start(e, now)
+              and (getattr(e, "discord_event_policy", None) or "on_activate") == "on_activate"]
+    if not drafts:
+        return 0
+    mirrored = {eid for (eid,) in session.query(EventGuild.event_id).filter(
+        EventGuild.event_id.in_([e.id for e in drafts]),
+        EventGuild.sync_status != "delete_pending").distinct().all()}
+    changed = 0
+    for event in drafts:
+        due = mirror_due(event, now)
+        if due == (event.id in mirrored) or (due and now >= event.starts_at):
+            continue
+        try:
+            if due and blocked is not None and blocked(event):
+                continue
+            sync_event_guilds(session, event)
+            session.commit()
+            changed += 1
+        except Exception:
+            session.rollback()
+    return changed

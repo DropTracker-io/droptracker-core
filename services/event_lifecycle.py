@@ -2502,6 +2502,16 @@ def run_lifecycle_sweep(session, redis_conn=None, now: Optional[datetime] = None
             log.error("Sweep: conquest settle failed for event %s",
                       event.id, exc_info=True)
 
+    # Discord events of drafts about to start (suggestion #312).
+    try:
+        from services.event_scheduled_events import sweep_due_mirrors
+
+        sweep_due_mirrors(session, rows, now,
+                          blocked=lambda e: bool(activation_blocker_items(session, e, now=now)))
+    except Exception:
+        session.rollback()
+        log.error("Sweep: Discord event sweep failed", exc_info=True)
+
     # One-shot "starting soon" / "ending soon" reminders (kind-agnostic).
     try:
         run_reminder_sweep(session, redis_conn, rows, due, now)

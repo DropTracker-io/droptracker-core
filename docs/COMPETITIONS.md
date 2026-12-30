@@ -399,9 +399,12 @@ group alone.
   and the prize pot.
 - `discord_event_policy: "none"` means no Discord server event. Switching to it
   removes one that already exists.
-- `on_activate` runs a moment after `starts_at`, and Discord refuses a start in
-  the past, so the bot creates that one starting a minute ahead
-  (`event_scheduled_events.just_went_live`, within an hour of going live).
+- `on_activate` creates the Discord event `discord_event_lead` minutes (default
+  10) before `starts_at`, from the lifecycle sweep
+  (`event_scheduled_events.sweep_due_mirrors`): Discord refuses a start in the
+  past, so waiting for the activation was too late. A draft that can't start is
+  skipped, and one still not live 30 minutes after its start is taken down.
+  `just_went_live` is the fallback (hidden events, downtime): start = now + 1 min.
 - An individual race that enters the whole clan has no Participants tab; the
   Competition tab links to it for changes by hand.
 - A race's lightning round is one multiplier over the race's own rules. The API
