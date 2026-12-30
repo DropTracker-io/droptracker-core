@@ -304,7 +304,52 @@ def run_checks() -> list:
     results.extend(timer_checks())
     results.extend(stranded_checks())
     results.extend(backlog_checks())
+    results.extend(guildtracker_checks())
     return results
+
+
+GUILDTRACKER_HEALTH_URL = "https://guildtracker.app/api/health"
+GUILDTRACKER_CHECKS = {
+    "database": "GuildTracker database",
+    "bot": "GuildTracker Discord bot",
+    "memory": "GuildTracker bot memory",
+    "backup": "GuildTracker nightly backup",
+}
+
+
+def guildtracker_rows(payload) -> list:
+    """health_watch rows from GuildTracker's /api/health body (None: no usable
+    answer). GuildTracker runs on its own VPS, so this box is the outside view.
+    Checks missing from the answer are skipped, not reported as recovered."""
+    checks = payload.get("checks") if isinstance(payload, dict) else None
+    up = isinstance(checks, dict)
+    rows = [("guildtracker:site", f"GuildTracker site and API ({GUILDTRACKER_HEALTH_URL})", up,
+             "" if up else "no usable answer. `ssh gtvps systemctl status guildhall-api nginx`")]
+    for key, label in GUILDTRACKER_CHECKS.items():
+        check = checks.get(key) if up else None
+        if isinstance(check, dict):
+            ok = bool(check.get("ok"))
+            rows.append((f"guildtracker:{key}", label, ok,
+                         "" if ok else str(check.get("detail") or "check failed")[:220]))
+    return rows
+
+
+def guildtracker_checks() -> list:
+    import urllib.error
+    import urllib.request
+
+    # Cloudflare turns away urllib's default User-Agent.
+    req = urllib.request.Request(GUILDTRACKER_HEALTH_URL, headers={"User-Agent": "health-watch/1.0"})
+    try:
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                body = resp.read(65536)
+        except urllib.error.HTTPError as e:  # 503 carries the same report
+            body = e.read(65536)
+        payload = json.loads(body)
+    except Exception:
+        payload = None
+    return guildtracker_rows(payload)
 
 
 ANALYTICS_BACKLOG_MAX = 50_000
@@ -375,7 +420,8 @@ def deadman_checks() -> list:
         return []
 
 
-TIMER_GLOB = "/etc/systemd/system/droptracker-*.timer"
+TIMER_GLOBS = ("/etc/systemd/system/droptracker-*.timer",
+               "/etc/systemd/system/guildtracker-*.timer")  # its offsite backup runs here
 
 
 def parse_systemctl_show(text: str) -> dict:
@@ -423,7 +469,7 @@ def timer_rows(units: dict, timers: list) -> list:
 def timer_checks() -> list:
     import glob
 
-    timers = sorted(os.path.basename(p) for p in glob.glob(TIMER_GLOB))
+    timers = sorted(os.path.basename(p) for g in TIMER_GLOBS for p in glob.glob(g))
     if not timers:
         return []
     services = [t[: -len(".timer")] + ".service" for t in timers]
