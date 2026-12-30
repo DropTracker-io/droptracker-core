@@ -1,9 +1,9 @@
 {
  "source": {
   "repo": "https://github.com/wise-old-man/wise-old-man",
-  "commit": "d7e0db40fdd5eff39a13f8ba88e71202fee8396b",
+  "commit": "f6060baa283224d1e04e469e37f46891f67e90b9",
   "license": "MIT, Copyright (c) 2020 Ruben Amendoeira",
-  "synced_at": "2026-11-23T00:02:46Z"
+  "synced_at": "2026-12-30T14:31:44Z"
  },
  "skills": [
   "overall",
@@ -1062,7 +1062,7 @@
       "description": "Drift net fishing (84.7k hunter & 67.0k fishing xp/h)"
      },
      {
-      "startExp": 24886,
+      "startExp": 247886,
       "rate": 293310,
       "description": "Drift net fishing (98.7k hunter & 74.9k fishing xp/h)"
      },
@@ -3574,7 +3574,7 @@
       "description": "Drift net fishing (84.7k hunter & 67.0k fishing xp/h)"
      },
      {
-      "startExp": 24886,
+      "startExp": 247886,
       "rate": 293310,
       "description": "Drift net fishing (98.7k hunter & 74.9k fishing xp/h)"
      },
@@ -6165,7 +6165,7 @@
       "description": "Drift net fishing (81.6k hunter & 64.6k fishing xp/h)"
      },
      {
-      "startExp": 24886,
+      "startExp": 247886,
       "rate": 282663,
       "description": "Drift net fishing (95.1k hunter & 72.2k fishing xp/h)"
      },
