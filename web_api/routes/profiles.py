@@ -11,7 +11,7 @@ from functools import lru_cache
 import json
 import zlib
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import or_, text
 from sqlalchemy.exc import OperationalError
@@ -223,6 +223,10 @@ _MONTH_CACHE_PREFIX = "pstats:lootbox:"
 _SETTLED_MONTH_CACHE_TTL = 7 * 24 * 3600
 _CURRENT_MONTH_CACHE_TTL = 120
 _EARLIEST_SUPPORTED_PARTITION = 202001
+# A custom date range's finished payload. Redis, not the in-process cache: the
+# ranges a visitor can ask for are unbounded, and that cache never evicts.
+_RANGE_CACHE_PREFIX = "pstats:lootrange:"
+_RANGE_CACHE_TTL = 120
 
 
 def _previous_partition(partition: int) -> int:
@@ -668,6 +672,55 @@ def _parse_loot_partition(raw: str, current: int):
     return partition, False, None
 
 
+def _parse_loot_range(raw_start: str, raw_end: str, today: date):
+    """Resolve the loot tracker's ``start``/``end`` query params (UTC days,
+    ``YYYY-MM-DD``, both inclusive).
+
+    Returns ``(start, end, error)``; all three are None when neither param was
+    sent. A day still to come has no drops, so ``end`` is capped at today.
+    """
+    raw_start, raw_end = (raw_start or "").strip(), (raw_end or "").strip()
+    if not raw_start and not raw_end:
+        return None, None, None
+    if not raw_start or not raw_end:
+        return None, None, "start and end must be sent together"
+    try:
+        start = datetime.strptime(raw_start, "%Y-%m-%d").date()
+        end = datetime.strptime(raw_end, "%Y-%m-%d").date()
+    except ValueError:
+        return None, None, "start and end must be YYYY-MM-DD dates"
+    if end < start:
+        return None, None, "start must not be after end"
+    if start > today:
+        return None, None, "start must not be in the future"
+    return start, min(end, today), None
+
+
+def _range_segments(start: date, end: date, today: date):
+    """Split an inclusive day range along month lines, oldest first.
+
+    Yields ``(partition, None)`` for a month the range covers completely, which
+    can come from the month cache, and ``(partition, (start_dt, end_dt))`` for
+    a partly covered one at either end. The live month counts as complete when
+    the range runs from its 1st to today.
+    """
+    segments = []
+    for partition in _months_between(start.year * 100 + start.month, end.year * 100 + end.month):
+        year, month = divmod(partition, 100)
+        first = date(year, month, 1)
+        following = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+        last = following - timedelta(days=1)
+        seg_start, seg_end = max(start, first), min(end, last)
+        if seg_start == first and seg_end == min(last, today):
+            segments.append((partition, None))
+        else:
+            segments.append((partition, (
+                f"{seg_start.isoformat()} 00:00:00",
+                f"{(seg_end + timedelta(days=1)).isoformat()} 00:00:00",
+            )))
+    return segments
+
+
 def _month_cache_get(key: str):
     """A cached month's NPC boxes, or None. Redis is a nicety here — every miss
     (including a dead connection) just re-reads the month from `drops`."""
@@ -764,13 +817,37 @@ def _month_npc_boxes(s, player_id: int, partition: int, current: int):
     if cached is not None:
         return cached
 
+    npc_list = _read_npc_boxes(s, player_id, *_partition_bounds(partition))
+    _month_cache_set(
+        cache_key,
+        npc_list,
+        _CURRENT_MONTH_CACHE_TTL if partition >= current else _SETTLED_MONTH_CACHE_TTL,
+    )
+    return npc_list
+
+
+def _range_npc_boxes(s, player_id: int, start: date, end: date, today: date):
+    """A custom day range's NPC boxes: whole months through the shared month
+    cache, part-months read on their own, folded together. Never one scan of
+    the whole range, for the reasons all-time isn't (see `player_loot`)."""
+    current = today.year * 100 + today.month
+    return _fold_npc_boxes(
+        _month_npc_boxes(s, player_id, partition, current)
+        if bounds is None
+        else _read_npc_boxes(s, player_id, *bounds)
+        for partition, bounds in _range_segments(start, end, today)
+    )
+
+
+def _read_npc_boxes(s, player_id: int, start_dt: str, end_dt: str):
+    """A player's drops in ``[start_dt, end_dt)`` as NPC boxes, uncached. Keep
+    the bounds within one month; longer spans are folded from several reads."""
     # A `partition = :p` equality made the optimiser index-merge-intersect
     # ix_drops_player_id with ix_drops_partition, and the partition side spans
     # the whole month across every player (tens of millions of rows) — 3-4s
     # here, 30s+ (read-timeout 500s) for large accounts. The equivalent
     # ``date_added`` range pins the (player_id, date_added) composite for a
     # single bounded seek.
-    start_dt, end_dt = _partition_bounds(partition)
     bounds = {"pid": player_id, "start": start_dt, "end": end_dt}
     item_rows = s.execute(text(
         "SELECT d.npc_id, n.npc_name, d.item_id, i.item_name, "
@@ -833,12 +910,6 @@ def _month_npc_boxes(s, player_id: int, partition: int, current: int):
     for npc in npc_list:
         npc["items"].sort(key=lambda x: x["loot"]["value"], reverse=True)
         npc["loot"] = money(npc.pop("total_value"))
-
-    _month_cache_set(
-        cache_key,
-        npc_list,
-        _CURRENT_MONTH_CACHE_TTL if partition >= current else _SETTLED_MONTH_CACHE_TTL,
-    )
     return npc_list
 
 
@@ -976,9 +1047,11 @@ def _months_between(earliest: int, current: int):
 @profiles_bp.get("/players/<int:player_id>/loot")
 async def player_loot(player_id: int):
     """RuneLite-style loot tracker: the player's drops grouped by NPC, with item
-    stacks — one month by default, or the whole account with ``?partition=all``.
+    stacks — one month by default, the whole account with ``?partition=all``, or
+    any run of UTC days with ``?start=YYYY-MM-DD&end=YYYY-MM-DD`` (inclusive;
+    wins over ``partition``).
 
-    Both views are built from the same per-month read (`_month_npc_boxes`), a
+    Every view is built from the same per-month read (`_month_npc_boxes`), a
     bounded ``date_added`` seek. All-time folds every month the account has
     rather than issuing one unbounded lifetime scan: the totals are identical,
     but each statement stays small (the lifetime version measured 15-24s on the
@@ -990,6 +1063,39 @@ async def player_loot(player_id: int):
     partition, all_time, err = _parse_loot_partition(request.args.get("partition", ""), current)
     if err:
         return problem(400, "Bad partition", err)
+    # `date_added` is naive UTC, so the days are too.
+    today = datetime.utcnow().date()
+    start, end, err = _parse_loot_range(
+        request.args.get("start", ""), request.args.get("end", ""), today
+    )
+    if err:
+        return problem(400, "Bad date range", err)
+
+    def _load_range(s):
+        cache_key = f"{_RANGE_CACHE_PREFIX}{player_id}:{start}:{end}"
+        cached = _month_cache_get(cache_key)
+        if cached is not None:
+            return cached
+        end_partition = end.year * 100 + end.month
+        earliest = _earliest_loot_partition(s, player_id) or end_partition
+        # Nothing to read before the first tracked month.
+        year, month = divmod(max(earliest, _EARLIEST_SUPPORTED_PARTITION), 100)
+        read_from = max(start, date(year, month, 1))
+        with _statement_timeout(s, enabled=True):
+            npc_list = _range_npc_boxes(s, player_id, read_from, end, today)
+        for npc in npc_list:
+            npc["category"] = _npc_category(npc.get("name"))
+        payload = {
+            "player_id": player_id,
+            "partition": end_partition,
+            "earliest_partition": earliest,
+            "all_time": False,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "npcs": npc_list,
+        }
+        _month_cache_set(cache_key, payload, _RANGE_CACHE_TTL)
+        return payload
 
     def _load():
         with db_session() as s:
@@ -998,6 +1104,8 @@ async def player_loot(player_id: int):
                 return None
             if bool(player.hidden) or bool(player.user and player.user.hidden):
                 return None
+            if start is not None:
+                return _load_range(s)
 
             # v2: items also carry drop count + first/last received timestamps
             # (rich item tooltips). Key bumped so stale v1 payloads never serve.

@@ -419,7 +419,7 @@
           "players"
         ],
         "operationId": "getPlayerLoot",
-        "summary": "Player loot tracker (drops grouped by NPC, one month or all-time)",
+        "summary": "Player loot tracker (drops grouped by NPC: one month, all-time or a date range)",
         "parameters": [
           {
             "$ref": "#/components/parameters/PlayerId"
@@ -432,6 +432,26 @@
             "schema": {
               "type": "string",
               "pattern": "^(all|[0-9]{6})$"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "description": "First UTC day of a custom range, inclusive. Send `start` and `end` together; they take precedence over `partition`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "description": "Last UTC day of a custom range, inclusive. Send `start` and `end` together; they take precedence over `partition`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
             }
           }
         ],
@@ -2699,7 +2719,7 @@
           },
           "partition": {
             "type": "integer",
-            "description": "YYYYMM month shown; in all-time mode, the newest month covered."
+            "description": "YYYYMM month shown; in all-time mode or for a date range, the newest month covered."
           },
           "earliest_partition": {
             "type": "integer",
@@ -2708,6 +2728,16 @@
           "all_time": {
             "type": "boolean",
             "description": "True when the payload covers the player's whole account rather than a single month."
+          },
+          "start": {
+            "type": "string",
+            "format": "date",
+            "description": "First UTC day covered; only present for a custom date range."
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "description": "Last UTC day covered, inclusive; only present for a custom date range."
           },
           "npcs": {
             "type": "array",
