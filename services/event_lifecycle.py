@@ -847,7 +847,7 @@ def _competition_final_standings(session, event, limit: int) -> list:
     ``score_text`` so renderers can say "2.48M XP" instead of a bare number
     labelled "pts". An individual race lists its top PLAYERS (its one roster
     team would be a single meaningless line); a team race lists its TEAMS."""
-    from services.competition import score_text, team_score_text
+    from services.competition import score_text, standings_table, team_score_text
 
     data = competition_standings(session, event)
     config = data["config"]
@@ -859,6 +859,8 @@ def _competition_final_standings(session, event, limit: int) -> list:
             "name": row["name"],
             "score": row["score"],
             "score_text": team_score_text(row["score"], config),
+            "is_team": True,
+            "table": standings_table(row, config, team=True),
         } for row in data["teams"][:limit]]
     team = data["team"]
     out = []
@@ -869,6 +871,7 @@ def _competition_final_standings(session, event, limit: int) -> list:
             "name": row["player_name"],
             "score": value,
             "score_text": score_text(value, config),
+            "table": standings_table(row, config),
         })
     return out
 
@@ -1013,12 +1016,35 @@ def _competition_metric_line(session, event) -> Optional[str]:
         return None
 
 
+def _competition_start_extra(session, event) -> dict:
+    """What a race's start announcement adds: how points are scored, and on an
+    individual race no team count ("Teams 1" was the hidden roster team)."""
+    from db.models import COMPETITION_EVENT_KINDS
+
+    if (getattr(event, "kind", None) or "standard") not in COMPETITION_EVENT_KINDS:
+        return {}
+    try:
+        from services.competition import CompetitionConfig, scoring_lines
+        from services.competition_setup import competition_task
+
+        task = competition_task(session, event.id)
+        if task is None:
+            return {}
+        config = CompetitionConfig(task.config)
+        extra = {"scoring_lines": scoring_lines(config)}
+        if not config.is_team_race:
+            extra["team_count"] = None
+        return extra
+    except Exception:
+        return {}
+
+
 def _pot_advertise_line(session, event, team_count, *, ended=False, winner=None):
     """The one-line prize-pot advertisement for a lifecycle announcement, or
     None when the pot is off / not advertised (so the token-drop rule drops the
     line). web52a."""
     try:
-        from services.event_prizes import pot_line, pot_summary
+        from services.event_prizes import players_compete, pot_line, pot_summary
         from services.event_notifications import format_gp
 
         pot = pot_summary(session, event, team_count=team_count)
@@ -1026,7 +1052,7 @@ def _pot_advertise_line(session, event, team_count, *, ended=False, winner=None)
             return None
         return pot_line(
             format_gp(pot["total"]), pot["distribution"], pot["top_n"],
-            ended=ended, winner=winner,
+            ended=ended, winner=winner, individual=players_compete(session, event),
         )
     except Exception:
         return None
@@ -1427,6 +1453,7 @@ def activate_event(session, event, *, actor_user_id=None, user=None,
     _metric_line = _competition_metric_line(session, event)
     if _metric_line:
         started_extra["competition_metric_line"] = _metric_line
+    started_extra.update(_competition_start_extra(session, event))
     event_engine._enqueue_notification(
         session, "event_started", ev_dict,
         _representative_player_id(session, event.id),
@@ -2474,6 +2501,16 @@ def run_lifecycle_sweep(session, redis_conn=None, now: Optional[datetime] = None
             session.rollback()
             log.error("Sweep: conquest settle failed for event %s",
                       event.id, exc_info=True)
+
+    # Discord events of drafts about to start (suggestion #312).
+    try:
+        from services.event_scheduled_events import sweep_due_mirrors
+
+        sweep_due_mirrors(session, rows, now,
+                          blocked=lambda e: bool(activation_blocker_items(session, e, now=now)))
+    except Exception:
+        session.rollback()
+        log.error("Sweep: Discord event sweep failed", exc_info=True)
 
     # One-shot "starting soon" / "ending soon" reminders (kind-agnostic).
     try:

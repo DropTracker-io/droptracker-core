@@ -208,6 +208,9 @@ class TestWrapUpStandings:
             "teams": [{"team_id": 2, "name": "Blue", "score": 12.5},
                       {"team_id": 1, "name": "Red", "score": 3}]})
         rows = lc._competition_final_standings(None, SimpleNamespace(id=1), 5)
+        # The table columns ride along for races that show a table.
+        assert [r.pop("table")["cells"][-1] for r in rows] == ["12.5", "3"]
+        assert all(r.pop("is_team") for r in rows)
         assert rows == [
             {"team_id": 2, "name": "Blue", "score": 12.5,
              "score_text": "12.5 KC per member"},

@@ -31,8 +31,11 @@ from .base import Base
 # staff holding it for the clan and never touches the balance (web159a).
 BANK_ENTRY_KINDS = (
     "donation", "withdrawal", "payout", "event_transfer", "adjustment", "holder_transfer",
+    "event_buyin",
 )
-BANK_INFLOW_KINDS = ("donation",)
+# event_buyin: a paid buy-in (or pot donation) for one of the clan's own events,
+# kept in step with the prize pot by services/event_bank.py (suggestion #312).
+BANK_INFLOW_KINDS = ("donation", "event_buyin")
 BANK_OUTFLOW_KINDS = ("withdrawal", "payout", "event_transfer")
 # Only "confirmed" rows count toward the balance. "pending" waits in the staff
 # review queue; "rejected" was turned down there; "void" = soft-removed after it

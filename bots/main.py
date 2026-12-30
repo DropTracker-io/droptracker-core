@@ -24,7 +24,7 @@ from services import bot_presence
 from services.notification_service import NotificationService
 from services.channel_names import ChannelNames
 from services.channel_cache import REFRESH_REQUEST_KEY as CHANNEL_REFRESH_REQUEST_KEY
-from services.channel_cache import shape_channel_cache
+from services.channel_cache import shape_channel_cache, shape_emoji_cache
 from utils.embeds import create_boss_pb_embed, update_boss_pb_embed
 from utils.app_emojis import emoji as app_emoji, use_profile
 from utils.game_emojis import use_profile as use_game_emoji_profile
@@ -1370,10 +1370,13 @@ async def reconcile_event_scheduled_events():
     `failed` rows are not re-polled (no retry storm on a permanent Forbidden
     — the next event edit flips them back to `pending`)."""
     from services.event_scheduled_events import (
-        DESCRIPTION_MAX,
         NAME_MAX,
+        discord_description,
         event_created_ping,
+        fetch_cover,
         future_end,
+        just_went_live,
+        late_fields,
         sched_fields,
         schedulable,
     )
@@ -1422,7 +1425,14 @@ async def reconcile_event_scheduled_events():
                 # no longer in the future, so mid-event name/time edits
                 # applied on the website but never reached Discord.
                 creatable = schedulable(ev)
-                if not row.discord_scheduled_event_id and not creatable:
+                late = not creatable and just_went_live(ev)
+                # The banner is only sent when it changed: every edit of the
+                # name or times would upload the picture again otherwise.
+                cover_changed = (ev.banner_url or None) != (row.cover_url or None)
+                cover = (await fetch_cover(ev.banner_url)
+                         if cover_changed and ev.banner_url else None)
+                cover_kwargs = {"cover_image": cover} if cover else {}
+                if not row.discord_scheduled_event_id and not (creatable or late):
                     continue  # stays pending until it has a valid future start
                 guild = await fetch_guild_cached(row.guild_id)
                 if not guild:
@@ -1459,7 +1469,8 @@ async def reconcile_event_scheduled_events():
                             name=ev.name[:NAME_MAX],
                             start_time=start,
                             end_time=end,
-                            description=(ev.description or "")[:DESCRIPTION_MAX] or None,
+                            description=discord_description(ev.description) or None,
+                            **cover_kwargs,
                         )
                     else:
                         # Already-started (ACTIVE) or past-start events:
@@ -1468,22 +1479,28 @@ async def reconcile_event_scheduled_events():
                         # time — must keep syncing.
                         edit_kwargs = {
                             "name": ev.name[:NAME_MAX],
-                            "description": (ev.description or "")[:DESCRIPTION_MAX] or None,
+                            "description": discord_description(ev.description) or None,
                         }
                         new_end = future_end(ev)
                         if new_end is not None:
                             edit_kwargs["end_time"] = new_end
-                        await se.edit(**edit_kwargs)
+                        await se.edit(**edit_kwargs, **cover_kwargs)
+                    if cover_changed and not ev.banner_url:
+                        # The library can't clear a cover (it drops None).
+                        await bot.http.modify_scheduled_event(
+                            row.guild_id, row.discord_scheduled_event_id,
+                            {"image": None}, "DropTracker event banner removed")
                 else:
-                    start, end, location = sched_fields(ev)
+                    start, end, location = late_fields(ev) if late else sched_fields(ev)
                     se = await guild.create_scheduled_event(
                         name=ev.name[:NAME_MAX],
                         event_type=ScheduledEventType.EXTERNAL,
                         start_time=start,
                         end_time=end,
                         external_location=location,
-                        description=(ev.description or "")[:DESCRIPTION_MAX] or None,
+                        description=discord_description(ev.description) or None,
                         reason="DropTracker event",
+                        **cover_kwargs,
                     )
                     row.discord_scheduled_event_id = str(se.id)
                     # Companion ping: scheduled events can't mention roles
@@ -1537,6 +1554,8 @@ async def reconcile_event_scheduled_events():
                                 )
                     except Exception as ping_err:
                         print(f"[sched-event] ping failed for event {ev.id}: {ping_err}")
+                if cover or (cover_changed and not ev.banner_url):
+                    row.cover_url = ev.banner_url or None
                 row.sync_status = "synced"
                 row.synced_at = datetime.now()
                 row.last_error = None
@@ -1629,6 +1648,14 @@ async def cache_channels_for_guild(guild_id, *, bypass_dead_cache: bool = False)
             redis_client.setex(f"guild:{guild_id}:roles", 600, json.dumps(roles))
         except Exception as e:
             print(f"Couldn't cache roles for guild {guild_id}: {e}")
+        # The server's own emojis, for the picker on event descriptions. Part
+        # of the same REST payload; read raw so no emoji cache is needed.
+        try:
+            raw_emojis = await bot.http.get_all_guild_emoji(guild_id)
+            redis_client.setex(f"guild:{guild_id}:emojis", 600,
+                               json.dumps(shape_emoji_cache(raw_emojis)))
+        except Exception as e:
+            print(f"Couldn't cache emojis for guild {guild_id}: {e}")
         return True
     except Exception as e:
         print(f"Couldn't cache channels for guild {guild_id}: {e}")

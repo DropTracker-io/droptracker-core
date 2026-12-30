@@ -707,6 +707,7 @@ def snapshot_discord(s, ev: Event) -> dict | None:
         "guild_id": guild_id,
         "channels": channels,
         "discord_event_policy": getattr(ev, "discord_event_policy", None) or "on_activate",
+        "discord_event_lead": getattr(ev, "discord_event_lead", None),
         "pings": _event_pings(ev),
         "team": {k: team.get(k) for k in _TEAM_DISCORD_KEYS},
     }
@@ -788,6 +789,9 @@ def apply_template_discord(s, ev: Event, spec, *, user_id: int) -> dict | None:
     policy = spec.get("discord_event_policy")
     if policy in EVENT_DISCORD_POLICIES:
         ev.discord_event_policy = policy
+    lead = spec.get("discord_event_lead")
+    if isinstance(lead, int) and not isinstance(lead, bool) and 5 <= lead <= 10080:
+        ev.discord_event_lead = lead
 
     pings = spec.get("pings")
     if isinstance(pings, dict) and pings:

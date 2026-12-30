@@ -155,12 +155,12 @@ def payout_plan(session, event) -> dict:
     """The admin payout view for one event. Read-only."""
     from db.models import EventBuyin, EventTeam
     from services import event_point_awards as epa
-    from services.event_prizes import effective_prize_config, pot_summary
+    from services.event_prizes import effective_prize_config, pot_summary, winner_cap
 
     team_count = (session.query(EventTeam)
                   .filter(EventTeam.event_id == event.id).count())
     cfg = effective_prize_config(getattr(event, "prize_config", None),
-                                 team_count=team_count)
+                                 team_count=winner_cap(session, event, team_count))
     pot = pot_summary(session, event, team_count=team_count)
     status = getattr(event, "status", None) or "active"
     base = {

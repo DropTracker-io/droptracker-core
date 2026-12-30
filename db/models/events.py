@@ -264,12 +264,15 @@ BOARDGAME_EFFECT_STATUSES = ("active", "consumed", "expired")
 EVENT_SUBMISSION_POLICIES = ("all", "confirm_non_api", "api_only")
 
 # When the mirrored Discord scheduled event is created (web_events.discord_event_policy):
-# - "on_activate" — nothing is created while the event is a draft; the mirror
-#                   goes live when the event activates (default: drafts stay
-#                   invisible on Discord).
+# - "on_activate" — created shortly before the scheduled start
+#                   (web_events.discord_event_lead minutes), or when the event
+#                   is launched, whichever comes first (default: drafts stay
+#                   invisible on Discord until then).
 # - "immediate"   — the mirror is created as soon as the event has a guild and
 #                   a future start, even while still a draft.
-EVENT_DISCORD_POLICIES = ("on_activate", "immediate")
+# - "none"        — no scheduled event is ever created (suggestion #312); an
+#                   existing one is removed.
+EVENT_DISCORD_POLICIES = ("on_activate", "immediate", "none")
 
 # Ping keys accepted in web_events.ping_config (JSON: {key: [role ids]}).
 # - "event_created" — companion message when the Discord scheduled event is
@@ -310,6 +313,8 @@ EVENT_MESSAGE_TOGGLE_KEYS = (
     "event_line",
     "event_blackout",
     "event_lead_change",
+    # SOTW/BOTW: the in-game half of a lead change, switched on its own.
+    "event_lead_change_in_game",
     "event_pending",
     "event_activation_failed",
     # P0-8: scheduled end failed / wrap-up incomplete — an admin must look.
@@ -435,6 +440,9 @@ class Event(Base):
     name = Column(String(120), nullable=False)
     description = Column(Text, nullable=True)
     status = Column(String(16), nullable=False, default="active")  # draft|active|past
+    # web198a: the 5:2 banner on the event page, also the cover of the Discord
+    # scheduled event. Always a URL we minted (POST /events/{id}/banner).
+    banner_url = Column(String(255), nullable=True)
     # EVENT_VISIBILITIES. "private" hides the event from the public site/lists —
     # only participating-group members + event admins ever see it, at any
     # status (same audience as a pre-publication draft, but permanent).
@@ -462,6 +470,9 @@ class Event(Base):
     discord_event_policy = Column(
         String(16), nullable=False, default="on_activate", server_default="on_activate"
     )
+    # Minutes before starts_at the "on_activate" mirror is created; NULL = the
+    # default (services/event_scheduled_events.DEFAULT_LEAD_MINUTES).
+    discord_event_lead = Column(Integer, nullable=True)
     # JSON {ping_key: [role snowflakes]} (EVENT_PING_KEYS) — which roles the
     # bot mentions on the scheduled-event companion message / lifecycle posts.
     ping_config = Column(Text, nullable=True)
@@ -1117,6 +1128,9 @@ class EventGuild(Base):
     sync_status = Column(String(16), nullable=False, default="pending")  # pending|synced|delete_pending|failed
     synced_at = Column(DateTime, nullable=True)
     last_error = Column(String(255), nullable=True)
+    # web198a: the banner the Discord event shows now, so an edit only sends
+    # the picture again when it changed. Written back by the bot.
+    cover_url = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
 
 

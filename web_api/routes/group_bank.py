@@ -308,6 +308,8 @@ def _entry_row(e: GroupBankEntry, names: dict, events: dict, users: dict, can_ma
         # event run elsewhere.
         "event_name": events.get(e.event_id) if e.event_id is not None else e.event_label,
         "outside_event": e.event_id is None and bool(e.event_label),
+        # Follows an event's prize pot: changed there, not here.
+        "event_managed": e.kind == "event_buyin" or str(getattr(e, "external_ref", None) or "").startswith("prize:"),
         # Whose keeping this moved GP into or out of (see the module doc).
         "holder_player_id": e.holder_player_id,
         "holder_rsn": names.get(e.holder_player_id) or e.holder_rsn,
@@ -429,6 +431,22 @@ def _queue_posts(s, group_id: int, rows) -> None:
     queue_entry_posts(s, group_id, rows)
 
 
+_EVENT_MANAGED_DETAIL = (
+    "This entry follows the event's prize pot. Change it on the event's Prize Pot tab."
+)
+
+
+def _event_managed(s, row) -> bool:
+    """Buy-ins and recorded prizes follow the event's prize pot
+    (services/event_bank.py), so they can't be changed here while that event
+    exists. Once it is deleted nothing else can correct them."""
+    from services.event_bank import BUYIN_KIND, is_prize_ref
+
+    if row.kind != BUYIN_KIND and not is_prize_ref(getattr(row, "external_ref", None)):
+        return False
+    return s.query(Event.id).filter(Event.id == row.event_id).first() is not None
+
+
 def _board_dirty(group_id: int) -> None:
     """Have the core bot refresh the group's Discord bank board."""
     from services.group_bank_discord import mark_board_dirty
@@ -487,6 +505,7 @@ async def get_bank(group_id: int):
                 "withdrawn_total": money(totals["withdrawn"]),
                 "payout_total": money(totals["payouts"]),
                 "transferred_total": money(totals["transferred"]),
+                "buyin_total": money(totals["buyins"]),
                 "coffer_withdrawals_neutral": neutral,
                 "held_outside_coffer_total": money(summary["held_outside_coffer"]),
                 # Who holds the clan's GP is for staff: naming who carries a
@@ -694,6 +713,9 @@ async def update_bank_entry(group_id: int, entry_id: int):
             row = _load_entry_for_update(s, group_id, entry_id)
             if row.status == "void":
                 abort_problem(409, "Entry removed", "A removed entry can't be edited.")
+            if _event_managed(s, row) and any(
+                    k in body for k in ("amount", "status", "player_id", "rsn", "event_name")):
+                abort_problem(409, "Kept by the event", _EVENT_MANAGED_DETAIL)
             # A transfer into a pot has a pot row; one to an outside event doesn't.
             outside = (row.kind == "event_transfer" and row.event_id is None
                        and row.event_buyin_id is None)
@@ -773,6 +795,8 @@ async def delete_bank_entry(group_id: int, entry_id: int):
             row = _load_entry_for_update(s, group_id, entry_id)
             if row.status == "void":
                 return True, None
+            if _event_managed(s, row):
+                abort_problem(409, "Kept by the event", _EVENT_MANAGED_DETAIL)
             before = _snapshot(row)
             bumped_event = None
             ever_counted = row.status == "confirmed" or row.confirmed_at is not None

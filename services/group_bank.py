@@ -20,8 +20,9 @@ from typing import Iterable, Optional
 # stdlib-only. Keep in sync with db/models/group_bank.py.
 BANK_ENTRY_KINDS = (
     "donation", "withdrawal", "payout", "event_transfer", "adjustment", "holder_transfer",
+    "event_buyin",
 )
-INFLOW_KINDS = ("donation",)
+INFLOW_KINDS = ("donation", "event_buyin")
 OUTFLOW_KINDS = ("withdrawal", "payout", "event_transfer")
 BANK_ENTRY_STATUSES = ("pending", "confirmed", "rejected", "void")
 
@@ -285,13 +286,15 @@ def totals_from_kind_sums(kind_sums: Iterable) -> dict:
     Holder transfers never count (see :func:`roll_up`, which leaves every
     held move out before this runs).
     """
-    donated = paid_out = adjustments = 0
+    donated = buyins = paid_out = adjustments = 0
     donation_count = 0
     by_kind = {}
     for kind, total, count in kind_sums:
         total = int(total or 0)
         by_kind[kind] = by_kind.get(kind, 0) + total
-        if kind in INFLOW_KINDS:
+        if kind == "event_buyin":
+            buyins += total  # held for an event, not given to the clan
+        elif kind in INFLOW_KINDS:
             donated += total
             donation_count += int(count or 0)
         elif kind in OUTFLOW_KINDS:
@@ -299,8 +302,9 @@ def totals_from_kind_sums(kind_sums: Iterable) -> dict:
         elif kind == "adjustment":
             adjustments += total
     return {
-        "balance": donated - paid_out + adjustments,
+        "balance": donated + buyins - paid_out + adjustments,
         "donated": donated,
+        "buyins": buyins,
         "paid_out": paid_out,
         "withdrawn": -by_kind.get("withdrawal", 0),
         "payouts": -by_kind.get("payout", 0),

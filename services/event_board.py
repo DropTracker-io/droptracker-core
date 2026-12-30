@@ -192,7 +192,8 @@ def _competition_board_data(session, event, limit: int, loc: str = "en") -> tupl
     "3 teams · 24 players"). Fails soft to empty — the board must render
     regardless."""
     try:
-        from services.competition import format_gained, score_text, team_score_text
+        from services.competition import (format_gained, score_text,
+                                          standings_table, team_score_text)
         from services.event_lifecycle import competition_standings
 
         data = competition_standings(session, event)
@@ -206,7 +207,8 @@ def _competition_board_data(session, event, limit: int, loc: str = "en") -> tupl
         if config.is_team_race:
             teams = data["teams"]
             rows = [{"name": t["name"], "score": t["score"],
-                     "score_text": team_score_text(t["score"], config)}
+                     "score_text": team_score_text(t["score"], config),
+                     "is_team": True, "table": standings_table(t, config, team=True)}
                     for t in teams[:limit]]
             label = f"{_teams(len(teams), loc)} · {_players(len(ranked), loc)}"
             summary = None
@@ -223,7 +225,8 @@ def _competition_board_data(session, event, limit: int, loc: str = "en") -> tupl
             return rows, summary, label
 
         rows = [{"name": r["player_name"], "score": _value(r),
-                 "score_text": score_text(_value(r), config)}
+                 "score_text": score_text(_value(r), config),
+                 "table": standings_table(r, config)}
                 for r in ranked[:limit]]
         total_gained = sum(r["gained"] for r in ranked)
         summary = None
@@ -234,6 +237,14 @@ def _competition_board_data(session, event, limit: int, loc: str = "en") -> tupl
         return rows, summary, _players(len(ranked), loc)
     except Exception:
         return [], None, None
+
+
+def styled_standings(rows: list, config: dict) -> list:
+    """Race standings in the organiser's style: the table columns only stay on
+    the rows when the event asks for a table."""
+    if ((config or {}).get("leaderboard") or {}).get("style") == "table":
+        return rows
+    return [{k: v for k, v in r.items() if k != "table"} for r in rows]
 
 
 def _tasks_summary(session, event, loc: str = "en") -> Optional[str]:
@@ -383,13 +394,14 @@ def _board_context(session, event, config: dict, loc: str = "en", *, rush=None) 
     # buyins_enabled AND prize_config.advertise. Read fresh here so a config or
     # buy-in change surfaces on the next 2-min sweep with no pub/sub. The line
     # drops via the token-drop rule when pot_line is unset.
-    from services.event_prizes import pot_line, pot_summary
+    from services.event_prizes import players_compete, pot_line, pot_summary
     from services.event_notifications import format_gp
 
     pot = pot_summary(session, event, team_count=team_count)
     if pot["enabled"] and pot["advertise"]:
         context["pot_line"] = pot_line(
             format_gp(pot["total"]), pot["distribution"], pot["top_n"],
+            individual=players_compete(session, event),
         )
     return context
 
@@ -515,7 +527,8 @@ async def _refresh_event_board_locked(bot, session, event, *,
                 rush = board_view(session, event, loc, limit=top_n)
                 standings = rush[1]
             elif _is_competition(event):
-                standings = _competition_board_data(session, event, top_n, loc)[0]
+                standings = styled_standings(
+                    _competition_board_data(session, event, top_n, loc)[0], config)
             else:
                 standings = _standings(session, event.id, top_n, event=event, loc=loc)
             # Threads/announcement channels can't host a LAUNCH_ACTIVITY

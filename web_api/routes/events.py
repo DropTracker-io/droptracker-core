@@ -107,6 +107,7 @@ from web_api.event_players import (
 from web_api.task_tiles import (MAX_TILE_ICONS, build_tile, spec_names,
                                 tile_spec)
 from web_api.deps import (
+    assert_group_permission,
     assert_event_editor,
     assert_group_admin,
     assert_group_entitlement,
@@ -159,6 +160,17 @@ def _dt(unix) -> datetime | None:
         return datetime.fromtimestamp(int(unix))
     except (ValueError, TypeError, OSError):
         return None
+
+
+def _discord_event_lead(value):
+    """Minutes before the start the Discord event is created; None = default.
+    Bounds: services/event_scheduled_events (a test keeps them in step)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 5 <= value <= 10080:
+        abort_problem(422, "Invalid Discord event time",
+                      "The Discord event can be created from 5 minutes to 7 days before the start.")
+    return value
 
 
 def _parse_ping_config(raw) -> str | None:
@@ -351,6 +363,7 @@ def _summary(ev: Event) -> dict:
         "group_id": ev.group_id,
         "name": ev.name,
         "description": ev.description or None,
+        "banner_url": getattr(ev, "banner_url", None) or None,
         "status": _effective_status(ev),
         "visibility": getattr(ev, "visibility", None) or "public",
         "hide_until_start": bool(getattr(ev, "hide_until_start", False)),
@@ -892,6 +905,8 @@ def _detail(s, ev: Event, viewer_id: int | None = None) -> dict:
         "advertise": pot["advertise"],
         "distribution": pot["distribution"],
         "top_n": pot["top_n"],
+        "count_in_bank": pot["count_in_bank"],
+        "default_buyin": pot["default_buyin"],
     }
 
     # Viewer block (Task 16): which of the signed-in user's players are on
@@ -3853,6 +3868,16 @@ def _serialize_bonus_rule(rule) -> dict:
             "need": rule.need,
             "npcs": list(rule.scope),
         })
+        if rule.drop_mode:
+            entry["drops"] = {"mode": rule.drop_mode}
+            if rule.set_bonus:
+                entry["drops"]["set_bonus"] = rule.set_bonus
+            priced = list(rule.item_points.values())
+            entry["item_points"] = [
+                {"name": name, "points": points}
+                for name, points in priced[:_BONUS_PREVIEW_ITEMS]]
+            entry["points_range"] = [min(p for _n, p in priced),
+                                     max(p for _n, p in priced)]
         if names:
             entry["items_preview"] = names[:_BONUS_PREVIEW_ITEMS]
             entry["item_count"] = len(names)
@@ -3881,6 +3906,7 @@ def _serialize_competition_config(s, config, comp_row) -> dict:
     state. NEVER includes ``wom_competition_code`` (a secret granting WOM
     edit/delete rights)."""
     from db import NpcList
+    from services.competition import boss_name
 
     metric: dict = {"kind": config.metric_kind}
     if config.metric_kind == "skill":
@@ -3888,7 +3914,7 @@ def _serialize_competition_config(s, config, comp_row) -> dict:
         metric["display"] = (config.skill or "").title() or None
     else:
         metric["npcs"] = list(config.npcs)
-        metric["display"] = (config.npcs[0].title() if config.npcs else None)
+        metric["display"] = (boss_name(config.npcs[0]) if config.npcs else None)
         if config.npcs:
             metric["npc_ids"] = {
                 nname: nid
@@ -5081,6 +5107,7 @@ async def create_event():
             422, "Invalid Discord event policy",
             f"discord_event_policy must be one of {list(EVENT_DISCORD_POLICIES)}.",
         )
+    discord_event_lead = _discord_event_lead(body.get("discord_event_lead"))
     ping_config = _parse_ping_config(body.get("pings"))
     if mode == "clan_vs_clan" and kind in COMPETITION_EVENT_KINDS:
         abort_problem(*_COMPETITION_CLAN_LOCK)
@@ -5172,11 +5199,13 @@ async def create_event():
                 mode=mode,
                 kind=kind,
                 discord_event_policy=discord_event_policy,
+                discord_event_lead=discord_event_lead,
                 ping_config=ping_config,
                 per_group_discord=staff_hosted,
                 clan_roster_min=roster_min,
                 clan_roster_max=roster_max,
                 clan_roster_locked_at_start=roster_locked,
+                message_config=_new_event_message_config(kind),
             )
             s.add(ev)
             s.commit()
@@ -5233,6 +5262,16 @@ async def create_event():
 
     ev_id = await asyncio.to_thread(_apply)
     return jsonify({"id": ev_id})
+
+
+def _new_event_message_config(kind) -> str | None:
+    """The messages a new event starts with. Races get their own short list
+    (suggestion #312); every other kind follows the general defaults."""
+    if kind not in COMPETITION_EVENT_KINDS:
+        return None
+    from services.event_notifications import competition_default_message_config
+
+    return json.dumps(competition_default_message_config())
 
 
 # Skill/Boss of the Week events are clan-locked: a race belongs to one clan
@@ -5392,6 +5431,7 @@ async def update_event(event_id: int):
                 abort_problem(404, "Event not found", f"No event {event_id}.")
             _assert_event_admin(s, user_id, ev)
             _settings_before = _event_settings_snapshot(ev)
+            bank_changed = False
             if "name" in body:
                 name = (body.get("name") or "").strip()
                 if not (1 <= len(name) <= 120):
@@ -5585,6 +5625,8 @@ async def update_event(event_id: int):
                     if (prev_kind in COMPETITION_EVENT_KINDS
                             and new_kind not in COMPETITION_EVENT_KINDS):
                         remove_competition_scaffold(s, ev)
+                        if ev.message_config == _new_event_message_config(prev_kind):
+                            ev.message_config = None  # untouched race defaults
                     elif new_kind in COMPETITION_EVENT_KINDS:
                         placeholder = {
                             "kind": "competition",
@@ -5599,6 +5641,28 @@ async def update_event(event_id: int):
                             # roster would silently drop the others.
                             placeholder["format"] = "teams"
                         ensure_competition_scaffold(s, ev, placeholder)
+                        if not ev.message_config:
+                            ev.message_config = _new_event_message_config(new_kind)
+            if "discord_event_policy" in body:
+                policy = body.get("discord_event_policy")
+                if policy not in EVENT_DISCORD_POLICIES:
+                    abort_problem(
+                        422, "Invalid Discord event policy",
+                        f"discord_event_policy must be one of {list(EVENT_DISCORD_POLICIES)}.",
+                    )
+                ev.discord_event_policy = policy
+            if "discord_event_lead" in body:
+                ev.discord_event_lead = _discord_event_lead(body.get("discord_event_lead"))
+            if "pings" in body:
+                # Merged by key: the wizard's Schedule step only edits the
+                # "Discord event created" roles.
+                incoming = body.get("pings") or {}
+                clean = json.loads(_parse_ping_config(incoming) or "{}")
+                pings = json.loads(ev.ping_config or "{}")
+                for key in incoming:
+                    pings.pop(key, None)
+                pings.update(clean)
+                ev.ping_config = json.dumps(pings) if pings else None
             if "competition" in body:
                 # SOTW/BOTW settings (metric / source prep / ranking / bonus
                 # rules / participation). Draft-only: baselines, WOM linkage
@@ -5745,6 +5809,14 @@ async def update_event(event_id: int):
                     normalize_prize_input,
                 )
 
+                from services.event_bank import (
+                    bank_countable,
+                    counts_in_bank,
+                    prizes_state,
+                    sync_event_bank,
+                )
+
+                counted_in_bank = counts_in_bank(ev)
                 if "buyins_enabled" in body:
                     enabled = bool(body.get("buyins_enabled"))
                     if bool(getattr(ev, "buyins_enabled", False)) and not enabled:
@@ -5788,8 +5860,25 @@ async def update_event(event_id: int):
                             "allow_leader_mark?: bool}.",
                         )
                     merged = effective_prize_config(getattr(ev, "prize_config", None))
+                    if norm.get("count_in_bank", merged["count_in_bank"]) != merged["count_in_bank"]:
+                        # It moves the clan bank's balance, so it takes the
+                        # right to manage the bank as well as the event.
+                        if not bank_countable(ev):
+                            abort_problem(
+                                422, "No clan bank to count in",
+                                "Only an event run by one clan can count in its bank.")
+                        assert_group_permission(s, user_id, ev.group_id, "bank.manage",
+                                                manageable_guild_ids(user_id))
                     merged.update(norm)
                     ev.prize_config = json.dumps(merged)
+                if (counted_in_bank and not counts_in_bank(ev)
+                        and prizes_state(s, ev)["recorded"]):
+                    abort_problem(
+                        409, "Prizes already recorded",
+                        "Undo the recorded prizes first, then turn this off.")
+                if counted_in_bank or counts_in_bank(ev):
+                    s.flush()
+                    bank_changed = sync_event_bank(s, ev, user_id, was_counting=counted_in_bank)
             # Bingo bonus config (Task 20, PRD D7): 0 disables a bonus. The
             # board itself is replaced via PUT /events/{id}/bingo.
             for key in ("bonus_line_points", "bonus_blackout_points"):
@@ -5831,7 +5920,9 @@ async def update_event(event_id: int):
                         abort_problem(409, "Already published to Discord",
                                       "Remove the Discord event or team channels and roles before hiding this draft.")
                 _sync_team_discord(s, ev)
-            if any(k in body for k in ("name", "description", "starts_at", "ends_at", "hide_until_start")):
+            if any(k in body for k in ("name", "description", "starts_at", "ends_at",
+                                       "hide_until_start", "discord_event_policy",
+                                       "discord_event_lead")):
                 # Flip synced guild rows back to pending so the bot edits the
                 # live Discord scheduled event (never re-creates: the row
                 # keeps its discord_scheduled_event_id).
@@ -5891,6 +5982,10 @@ async def update_event(event_id: int):
                     after=json.dumps(_changed),
                 ))
             s.commit()
+            if bank_changed:
+                from services.event_bank import refresh_board
+
+                refresh_board(ev)
             return _detail(s, ev, viewer_id=user_id)
 
     # A kind switch AWAY from a competition kind tears the scaffold down —
@@ -7347,10 +7442,15 @@ async def search_npcs():
         # ``wom_metric``: the NPC's WOM hiscores boss slug (None = plugin-only
         # tracking) — the botw picker badges non-rankable bosses with it.
         from utils.wiseoldman import wom_boss_metric
-        from web_api.routes.npc_source_aliases import npc_hint
+        from web_api.routes.npc_source_aliases import (
+            expand_source_names, npc_hint, records_nothing)
 
         entries = alias_search_entries(q)
+        for alias in entries:
+            alias["wom_metric"] = wom_boss_metric(expand_source_names(alias["name"])[0])
         for i, n in rows:
+            if records_nothing(n):
+                continue
             entry = {
                 "id": i,
                 "name": n,
@@ -7368,8 +7468,73 @@ async def search_npcs():
     return jsonify(await asyncio.to_thread(_search))
 
 
+#: Fewer recorded kill times than this and a time bonus can't be relied on.
+_MIN_KILL_TIMES = 10
+
+
+@events_bp.get("/events/meta/boss-bonuses")
+async def boss_bonuses():
+    """What fits a race on these bosses (``npcs``, |-separated; session
+    required): which of them send kill times, the game's own times for them,
+    whether only one player can fight them, and suggested drops and pets with
+    points (suggestion #312)."""
+    current_user_id()
+    names = [n.strip() for n in (request.args.get("npcs") or "").split("|") if n.strip()][:10]
+    if not names:
+        return jsonify({"timed": [], "times": [], "solo_only": False, "items": [], "pets": []})
+
+    def _load():
+        from db import NpcList
+        from services.task_generator import item_rates
+        from sqlalchemy import text as sql
+        from utils.boss_facts import kill_times, solo_only, suggested_points
+        from utils.ca_tasks import catalog_records
+        from web_api.routes.npc_source_aliases import expand_source_names
+        from web_api.task_generator_catalog import load_bosses
+
+        with db_session() as s:
+            real = list(dict.fromkeys(r for n in names for r in expand_source_names(n)))
+            timed = []
+            for name in real:
+                ids = [i for (i,) in s.query(NpcList.npc_id)
+                       .filter(NpcList.npc_name == name).limit(20).all()]
+                n = sum(1 for i in ids for _ in s.execute(
+                    sql("SELECT 1 FROM personal_best WHERE npc_id = :i LIMIT :n"),
+                    {"i": i, "n": _MIN_KILL_TIMES}))
+                if n >= _MIN_KILL_TIMES:
+                    timed.append(name)
+            times = kill_times(catalog_records(s), timed) if timed else []
+            wanted = {n.lower() for n in real}
+            items, pets = {}, {}
+            for enc in load_bosses(s):
+                if not wanted & {n.lower() for n in enc["kc_npcs"]}:
+                    continue
+                rates = item_rates(enc)
+                for u in enc["uniques"]:
+                    points = suggested_points(rates.get(u["name"].lower()))
+                    # Two raced bosses with the same drop: the commoner one.
+                    items[u["name"]] = min(points, items.get(u["name"], points))
+                if enc["pet"]:
+                    pets[enc["pet"]] = suggested_points(enc["pet_rate"])
+            return {
+                "timed": timed, "times": times, "solo_only": solo_only(real),
+                "items": [{"name": n, "points": p} for n, p in items.items()],
+                "pets": [{"name": n, "points": p} for n, p in pets.items()],
+            }
+
+    return jsonify(await asyncio.to_thread(_load))
+
+
 _NPC_DROPS_LIMIT = 200
 _PLACEHOLDER_ITEM = re.compile(r"^Item \d+$")
+
+
+def _drop_rate_field(item_name: str, npc_name: str, npc_id: int) -> dict:
+    """``{"rate": "1 in 256"}``, or ``{}`` when there is no clear rate."""
+    from utils.drop_rarity import rarity_text
+
+    text_ = rarity_text(item_name, npc_name, npc_id)
+    return {"rate": text_.split(" (", 1)[0]} if text_ else {}
 
 
 @events_bp.get("/events/meta/npc-drops")
@@ -7458,6 +7623,9 @@ async def npc_drop_items():
                     "id": item_id,
                     "name": name,
                     "tracked": len(observed) >= RECEIVABLE_MIN_ROWS,
+                    # "1 in 256", or absent when the drop table gives no clear
+                    # rate (utils.drop_rarity fails open).
+                    **_drop_rate_field(name, npc.npc_name, npc_id),
                 })
             return out
 

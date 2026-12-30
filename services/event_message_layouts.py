@@ -104,6 +104,41 @@ def text_progress_bar(current, target, width: int = 10) -> str:
     return "▰" * filled + "▱" * (width - filled)
 
 
+#: Longest name in the standings table: an OSRS name is at most 12 characters,
+#: and one more column of a team name would wrap the table on a phone.
+_TABLE_NAME_WIDTH = 12
+
+
+def standings_table_block(standings, limit: int, loc: str = "en") -> str:
+    """The standings as a fixed-width table in a code block (SOTW/BOTW,
+    suggestion #312). Each entry carries ``table: {"headers", "cells"}``
+    (:func:`services.competition.standings_table`). Kept under 36 characters a
+    line so it stays aligned on a phone."""
+    rows = [(str(i + 1), _table_name(entry.get("name")),
+             list((entry.get("table") or {}).get("cells") or []))
+            for i, entry in enumerate(standings[:limit])]
+    headers = [tr(h, loc) for h in standings[0]["table"]["headers"]]
+    name_head = tr("Player", loc) if not standings[0].get("is_team") else tr("Team", loc)
+    rank_w = max(1, len(rows[-1][0]))
+    name_w = min(_TABLE_NAME_WIDTH, max([len(name_head)] + [len(r[1]) for r in rows]))
+    widths = [max([len(h)] + [len(r[2][i]) for r in rows if i < len(r[2])])
+              for i, h in enumerate(headers)]
+
+    def line(rank, name, cells):
+        return "  ".join(
+            [f"{rank:>{rank_w}} {name[:name_w]:<{name_w}}"]
+            + [f"{c:>{w}}" for c, w in zip(cells, widths)]).rstrip()
+
+    body = [line("#", name_head, headers)] + [line(*r) for r in rows]
+    return "```\n" + "\n".join(body) + "\n```"
+
+
+def _table_name(name) -> str:
+    """A name safe inside a code block (team names are free text)."""
+    text = re.sub(r"\s+", " ", str(name or "?")).replace("`", "'").strip() or "?"
+    return text if len(text) <= _TABLE_NAME_WIDTH else text[:_TABLE_NAME_WIDTH - 1] + "…"
+
+
 def standings_lines(standings, limit: int, loc: str = "en") -> str:
     """Medal list for a standings block — shared by every layout that shows
     scores (same shape event_embed_spec used, kept here so both paths agree).
@@ -113,6 +148,8 @@ def standings_lines(standings, limit: int, loc: str = "en") -> str:
         from services.loot_rush_discord import lines as rush_lines
 
         return rush_lines(standings, limit)
+    if standings and standings[0].get("table"):
+        return standings_table_block(standings, limit, loc)
     lines = []
     for i, team in enumerate((standings or [])[:limit]):
         medal = _MEDALS[i] if i < len(_MEDALS) else f"`#{i + 1}`"
@@ -1478,7 +1515,8 @@ def render_message_spec(
 
 
 def build_components(spec: dict, ping_text: Optional[str] = None, extra_rows=None,
-                     image_ref: Optional[str] = None) -> list:
+                     image_ref: Optional[str] = None,
+                     banner_ref: Optional[str] = None) -> list:
     """Resolved spec -> ``[ContainerComponent]`` ready for ``channel.send``.
 
     ``ping_text`` (role mentions) becomes the first text display — V2
@@ -1490,7 +1528,8 @@ def build_components(spec: dict, ping_text: Optional[str] = None, extra_rows=Non
     media gallery item after the layout's own blocks, giving completion/
     progress messages the same prominent screenshot the submission-processing
     notifications (drop, pb, ...) show, on top of any small task-tile
-    thumbnail a section block already carries."""
+    thumbnail a section block already carries. ``banner_ref`` is the same kind
+    of reference for the event's banner, shown above the layout's blocks."""
     from interactions import ActionRow, Button, ButtonStyle
     from interactions.models import (
         ContainerComponent,
@@ -1506,6 +1545,8 @@ def build_components(spec: dict, ping_text: Optional[str] = None, extra_rows=Non
     children = []
     if ping_text:
         children.append(TextDisplayComponent(content=ping_text))
+    if banner_ref:
+        children.append(MediaGalleryComponent(items=[MediaGalleryItem(media=banner_ref)]))
     for block in spec.get("blocks") or []:
         kind = block["type"]
         if kind == "separator":
@@ -1557,6 +1598,7 @@ def render_event_components(
     extra_rows=None,
     allow_launch: bool = True,
     image_ref: Optional[str] = None,
+    banner_ref: Optional[str] = None,
     event_id=None,
     locale: Optional[str] = None,
 ) -> list:
@@ -1565,7 +1607,8 @@ def render_event_components(
     ``allow_launch`` False (the destination is a thread/announcement channel,
     where Discord refuses LAUNCH_ACTIVITY) renders launch buttons as Activity
     Link URL buttons — a client-side launch that works from those channels.
-    ``image_ref`` is passed straight through to :func:`build_components`.
+    ``image_ref`` and ``banner_ref`` are passed straight through to
+    :func:`build_components`.
     ``locale`` defaults to ``group_id``'s language (the post is read by the
     whole server); only default layouts are translated (:func:`load_layout`)."""
     from services.event_notifications import event_footer_line
@@ -1601,7 +1644,8 @@ def render_event_components(
         footer=footer,
         loc=locale,
     )
-    return build_components(spec, ping_text=ping_text, extra_rows=extra_rows, image_ref=image_ref)
+    return build_components(spec, ping_text=ping_text, extra_rows=extra_rows, image_ref=image_ref,
+                            banner_ref=banner_ref)
 
 
 # --------------------------------------------------------------------------- #
@@ -1650,7 +1694,14 @@ def notification_context(notification_type: str, data: dict,
         # Always resolvable (falls back to "completed a full line" on legacy
         # payloads without line identity) so the title line never drops.
         context["line_summary"] = line_bonus_summary(data, loc)
-    if notification_type == "event_lead_change" and data.get("received_item"):
+    if notification_type == "event_lead_change" and data.get("lead_score_text"):
+        # An individual race: where the new leader stands.
+        behind = data.get("runner_up_name")
+        context["lead_via_line"] = (
+            tr("{score}, {margin} ahead of {player}", loc, score=data["lead_score_text"],
+               margin=data.get("lead_margin_text"), player=behind) if behind
+            else str(data["lead_score_text"]))
+    elif notification_type == "event_lead_change" and data.get("received_item"):
         # Loot Sweep: name the drop (+ points) that took the lead.
         pts = data.get("points")
         context["lead_via_line"] = (
@@ -1963,7 +2014,13 @@ def notification_context(notification_type: str, data: dict,
         put("time_left_text", _fmt_minutes_left(data["minutes_left"], loc))
     if data.get("loot_rush"):
         context["loot_rush"] = True
-    put("competition_metric_line", data.get("competition_metric_line"))
+    metric = data.get("competition_metric_line")
+    if metric and data.get("scoring_lines"):
+        # How points work rides INSIDE the metric token: a token of its own
+        # would mean re-seeding the stored default layouts.
+        metric += ("\n\n" + tr("**How to score**", loc) + "\n"
+                   + "\n".join(f"• {line}" for line in data["scoring_lines"]))
+    put("competition_metric_line", metric)
     put("competition_summary_line", data.get("competition_summary_line"))
     put("milestone_line", data.get("milestone_line"))
     if notification_type == "event_competition_bonus":

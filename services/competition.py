@@ -69,6 +69,8 @@ without loading the config:
 - ``pet`` / ``time_under`` — one row IS one award; ``quantity`` is the points.
 - ``task`` — one row is one unit of PROGRESS (a drop, a kill, GP, a clog slot);
   ``quantity`` is credit units and the points come from the rule at fold time.
+  A task rule with a ``drops`` block prices each item on its own instead: one
+  row is one drop and pays that item's points (:func:`drop_rule_fold`).
 - ``party`` / ``learner`` — one row per credited kill (the per-player cap
   counts kills); ``quantity`` is the mates in the kill (``party``) or 1
   (``learner``), and the points come from the rule at fold time
@@ -107,7 +109,7 @@ from typing import Iterable, Optional
 # pytest conftest MagicMocks the whole ``services`` package, so a service that
 # imported a sibling service would silently score against a mock).
 from utils import duplicate_pets as _dp
-from utils.task_progress import PROGRESS_KINDS, progress_from_rows
+from utils.task_progress import PROGRESS_KINDS, norm as _item_norm, progress_from_rows
 
 # The event kinds this module implements (db.models.COMPETITION_EVENT_KINDS
 # mirrors this — kept literal here so the module stays import-free/pure).
@@ -189,6 +191,14 @@ REPEATABLE_PROGRESS_KINDS = ("count", "points")
 # again, and again, until the cap. Pinned in the scorer (not only the
 # validator) so an already-stored config is corrected on read too.
 SINGLE_AWARD_TASK_TYPES = ("skill_target",)
+
+# How a drop bonus with points per item scores (rule-level ``drops`` block,
+# ``{"mode": ..., "set_bonus": int?}``). ``every``: each drop pays its item's
+# points. ``distinct``: each listed item pays once per player. ``set_bonus``
+# (distinct only) pays on top once the player has every listed item. A rule
+# with no block keeps the task-builder scoring: ``points`` per ``need`` units.
+# With the block, ``max_awards`` counts DROPS and ``points`` is unused.
+DROP_SCORING_MODES = ("every", "distinct")
 
 DEFAULT_RANKING_MODE = "gained"
 # Points-mode conversion defaults, per metric kind: 10k XP or 1 kill = 1 pt.
@@ -407,7 +417,8 @@ class CompetitionBonusRule:
                  "unlimited", "pets", "duplicate_pets", "npc", "threshold_ms",
                  "label", "task",
                  "progress_kind", "need", "kinds", "scope", "step", "unscoped",
-                 "metric_kind", "scaling", "bonus_pct", "max_kc", "mates")
+                 "metric_kind", "scaling", "bonus_pct", "max_kc", "mates",
+                 "drop_mode", "set_bonus", "item_points")
 
     def __init__(self, raw: dict, idx: int, metric_kind=None):
         raw = raw if isinstance(raw, dict) else {}
@@ -462,6 +473,22 @@ class CompetitionBonusRule:
         # dataset), so they count from anywhere and say so on every surface.
         self.unscoped = bool(raw.get("unscoped"))
 
+        # Drops priced one by one. Only an item list carries points per item,
+        # so the block means nothing on any other shape.
+        self.drop_mode = None
+        self.set_bonus = 0
+        self.item_points: dict = {}
+        drops = raw.get("drops")
+        if (self.type == "task" and isinstance(drops, dict)
+                and drops.get("mode") in DROP_SCORING_MODES
+                and (self.task or {}).get("type") == "item_collection"):
+            self.item_points = _priced_items((self.task or {}).get("config"))
+            if self.item_points:
+                self.drop_mode = drops["mode"]
+                if self.drop_mode == "distinct":
+                    self.set_bonus = _clamp(drops.get("set_bonus"), 0, 0,
+                                            MAX_BONUS_POINTS)
+
         # milestone: gained units per payout. ``metric_kind`` rides along from
         # the config purely so the label can name the unit ("kills" vs "XP")
         # instead of guessing it from the step's magnitude.
@@ -511,6 +538,33 @@ class CompetitionBonusRule:
         """Progress units past which nothing more can ever be earned — the
         ceiling every fold and record-time gate clamps to."""
         return self.need * max(self.max_awards, 1)
+
+
+def _priced_items(config) -> dict:
+    """``{normalized item name: (display name, points)}`` of a
+    ``point_collection`` list, in list order. The rounding matches what the
+    matcher writes on a ledger row for one of the item."""
+    if isinstance(config, str):
+        try:
+            config = json.loads(config)
+        except (TypeError, ValueError):
+            config = None
+    if not isinstance(config, dict) or config.get("kind") != "point_collection":
+        return {}
+    out: dict = {}
+    for entry in config.get("items") or ():
+        if not isinstance(entry, dict):
+            entry = {"item_name": entry}
+        name = str(entry.get("item_name") or entry.get("name") or "").strip()
+        key = _item_norm(name)
+        if not key or key in out:
+            continue
+        try:
+            points = float(entry.get("points") or 1)
+        except (TypeError, ValueError):
+            points = 1.0
+        out[key] = (name, max(int(round(points)), 1))
+    return out
 
 
 class CompetitionConfig:
@@ -751,6 +805,15 @@ def fold_rows(rows: Iterable, config: CompetitionConfig) -> dict:
         slot = per[player_id]["bonus"][rule_id]
         if rule is None:
             continue  # rule deleted while drafting — its rows pay nothing
+        if rule.drop_mode:
+            fold = drop_rule_fold(rule_rows, rule)
+            slot["awarded"] = fold["drops"]
+            slot["points"] = fold["points"]
+            if rule.set_bonus:
+                slot["progress"] = fold["found"]
+                slot["need"] = len(rule.item_points)
+            per[player_id]["bonus_points"] += slot["points"]
+            continue
         progress = progress_from_rows(
             rule_rows, rule.progress_kind,
             (rule.task or {}).get("config") or {}, rule.cap_units)
@@ -781,6 +844,36 @@ def fold_rows(rows: Iterable, config: CompetitionConfig) -> dict:
                 "need": rule.step}
             entry["bonus_points"] += points
     return per
+
+
+def drop_rule_fold(rows: Iterable, rule: CompetitionBonusRule) -> dict:
+    """One player's score on a drop rule that prices items one by one:
+    ``{"drops": scoring drops, "points": total, "found": different listed
+    items}``.
+
+    One row is one drop. Drops count in the order they landed until the
+    player reaches ``max_awards`` of them. ``every`` pays the row's quantity,
+    which the matcher already weighted (item points x stack size).
+    ``distinct`` pays an item's points the first time only; a row naming no
+    listed item (an organiser's hand-made credit) pays its quantity."""
+    drops = points = 0
+    seen: set = set()
+    for row in sorted(rows, key=_row_sort_key):
+        if drops >= rule.max_awards:
+            break
+        key = _item_norm(getattr(row, "matched_target", None))
+        quantity = max(_int(getattr(row, "quantity", 1), 1), 1)
+        if rule.drop_mode == "distinct" and key in rule.item_points:
+            if key in seen:
+                continue
+            quantity = rule.item_points[key][1]
+        if key in rule.item_points:
+            seen.add(key)
+        drops += 1
+        points += quantity
+    if rule.set_bonus and len(seen) >= len(rule.item_points):
+        points += rule.set_bonus
+    return {"drops": drops, "points": points, "found": len(seen)}
 
 
 def bonus_award_count(rows: Iterable, player_id, rule_id: int) -> int:
@@ -819,6 +912,10 @@ def task_rule_progress(rows: Iterable, rule: CompetitionBonusRule) -> int:
     is deliberately PROGRESS, not awards: the third item of a five-item set
     earns nothing yet but must still be recorded, or the set can never
     complete."""
+    if rule.drop_mode:
+        # Every scoring drop moves the points; a repeat of an item that only
+        # counts once, or a drop past the limit, does not.
+        return drop_rule_fold(rows, rule)["points"]
     return progress_from_rows(rows, rule.progress_kind,
                               (rule.task or {}).get("config") or {},
                               rule.cap_units)
@@ -1055,6 +1152,76 @@ def score_text(entry_value: int, config: CompetitionConfig) -> str:
     return format_gained(entry_value, config.metric_kind)
 
 
+def standings_table(row: dict, config: CompetitionConfig, *, team: bool = False) -> dict:
+    """One standings row's columns for the Discord table: ``{"headers",
+    "cells"}`` without the rank and name, which the renderer adds. Bonus and
+    points only exist on a race ranked by points."""
+    unit = "XP" if config.metric_kind == "skill" else "KC"
+    headers = [unit]
+    cells = [format_gained(row.get("gained"), config.metric_kind).rsplit(" ", 1)[0]]
+    if config.ranking_mode == "points":
+        if not team:
+            headers.append("Bonus")
+            cells.append(f"{_int(row.get('bonus_points')):,}")
+        headers.append("Pts")
+        cells.append(_format_fraction(row.get("score")) if team
+                     else f"{_int(row.get('points')):,}")
+    elif team and config.averages_teams:
+        headers.append("Avg")
+        cells.append(_format_fraction(row.get("score")))
+    return {"headers": headers, "cells": cells}
+
+
+#: Rules the start announcement spells out before pointing at the event page.
+MAX_ANNOUNCED_RULES = 8
+
+
+def scoring_lines(config: CompetitionConfig) -> list:
+    """How the race is scored, one plain line per way to earn points — the
+    start announcement's "How to score" list."""
+    skill = config.metric_kind == "skill"
+    if config.ranking_mode != "points":
+        return []
+    per = config.gained_per_point
+    if skill:
+        lines = [f"1 point for every {per:,} XP" if per > 1 else "1 point per XP"]
+    else:
+        lines = ["1 point per kill" if per == 1 else f"1 point for every {per:,} kills"]
+    rules = config.bonus_rules
+    for rule in rules[:MAX_ANNOUNCED_RULES]:
+        lines.append(_scoring_line(rule))
+    if len(rules) > MAX_ANNOUNCED_RULES:
+        lines.append(f"and {len(rules) - MAX_ANNOUNCED_RULES} more on the event page")
+    return lines
+
+
+def _scoring_line(rule: CompetitionBonusRule) -> str:
+    label = rule_label(rule)
+    if rule.type == "pet" and not rule.label:
+        # The cap at the end already says whether duplicates pay.
+        pets = [str(p).title() for p in rule.pets]
+        label = pets[0] if len(pets) == 1 else "Any pet from this race"
+    prices = sorted({pts for _name, pts in (rule.item_points or {}).values()})
+    if rule.drop_mode and prices:
+        span = (f"{prices[0]:,}" if len(prices) == 1
+                else f"{prices[0]:,} to {prices[-1]:,}")
+        line = f"{label}: +{span} points"
+        if rule.set_bonus:
+            line += f", +{rule.set_bonus:,} for the full set"
+    elif rule.type in KILL_RULE_TYPES and getattr(rule, "scaling", None) == "multiply":
+        line = label
+    else:
+        line = f"{label}: +{rule.points:,} " + ("point" if rule.points == 1 else "points")
+    if not rule.unlimited:
+        if rule.drop_mode and rule.max_awards > 1:
+            line += f" (up to {rule.max_awards} drops)"
+        elif not rule.drop_mode and rule.max_awards > 1:
+            line += f" (up to {rule.max_awards} times)"
+        elif not rule.drop_mode or not rule.item_points or len(rule.item_points) > 1:
+            line += " (once)" if rule.max_awards == 1 else ""
+    return line
+
+
 def _format_fraction(value: float) -> str:
     """An averaged amount: the gained-style abbreviation for big numbers,
     one decimal for small ones (``12.5`` KC per member is a real answer)."""
@@ -1193,8 +1360,18 @@ def metric_line(config: CompetitionConfig) -> Optional[str]:
     return None
 
 
+#: Bosses recorded under a name players don't use for them.
+_BOSS_NAMES = {"lunar chest": "Moons of Peril"}
+
+
+def boss_name(name) -> str:
+    """A raced boss as players say it: "lunar chest" -> "Moons of Peril"."""
+    text = str(name or "")
+    return _BOSS_NAMES.get(" ".join(text.lower().split())) or text.title()
+
+
 def _race_names(npcs) -> str:
-    names = ", ".join(n.title() for n in npcs[:3])
+    names = ", ".join(boss_name(n) for n in npcs[:3])
     if len(npcs) > 3:
         names += f" (+{len(npcs) - 3} more)"
     return names
@@ -1212,7 +1389,7 @@ def rule_label(rule: CompetitionBonusRule) -> str:
             return f"{head}: {rule.pets[0].title()}"
         return head
     if rule.type == "time_under":
-        npc = (rule.npc or "").title()
+        npc = boss_name(rule.npc)
         return f"{npc} kill under {format_time_ms(rule.threshold_ms)}"
     if rule.type == "milestone":
         # The unit is a property of the RACE, not of the step's size — a boss
@@ -1236,6 +1413,15 @@ def task_rule_label(rule: CompetitionBonusRule) -> str:
     task = rule.task or {}
     ttype = task.get("type")
     need = rule.need
+    if rule.drop_mode:
+        only = (next(iter(rule.item_points.values()))[0]
+                if len(rule.item_points) == 1 else None)
+        if rule.drop_mode == "every":
+            return f"Every {only}" if only else "Every listed drop"
+        if only:
+            return f"First {only}"
+        return ("Each listed drop once, plus the full set" if rule.set_bonus
+                else "Each listed drop once")
     if ttype == "loot_value":
         return f"{format_gained(need, None).replace(' KC', '')} GP of loot"
     if ttype == "pb_target":
@@ -1267,7 +1453,7 @@ def rule_scope_line(rule: CompetitionBonusRule) -> Optional[str]:
     if rule.unscoped:
         return "counts anywhere"
     if rule.scope:
-        names = ", ".join(n.title() for n in rule.scope[:3])
+        names = ", ".join(boss_name(n) for n in rule.scope[:3])
         if len(rule.scope) > 3:
             names += f" (+{len(rule.scope) - 3} more)"
         return f"at {names}"
@@ -1301,11 +1487,15 @@ def bonus_detail(rule_id: int, config: CompetitionConfig,
                 "points": _int(points), "cap_line": None, "type": None,
                 "reason": "Bonus", "scope_line": None}
     if rule.type == "time_under" and time_text:
-        reason = (f"{(rule.npc or '').title()} in {time_text} "
+        reason = (f"{boss_name(rule.npc)} in {time_text} "
                   f"(under {format_time_ms(rule.threshold_ms)})")
     elif rule.type == "pet" and matched_target:
         head = "Pet" if rule.duplicate_pets else "New pet"
         reason = f"{head}: {str(matched_target).strip()}"
+    elif rule.drop_mode and matched_target:
+        # The item is the news; "Every listed drop: Jar of swamp" isn't.
+        item = str(matched_target).strip()
+        reason = f"{rule.label}: {item}" if rule.label else item
     elif rule.type == "task" and matched_target and rule.need <= 1:
         # A one-shot task rule is fully described by what triggered it.
         reason = f"{rule_label(rule)}: {str(matched_target).strip()}"
@@ -1313,6 +1503,8 @@ def bonus_detail(rule_id: int, config: CompetitionConfig,
         reason = rule_label(rule)
     if rule.unlimited:
         cap_line = f"{_ordinal(awarded_n)} award"
+    elif rule.max_awards > 1 and rule.drop_mode:
+        cap_line = f"Drop {min(awarded_n, rule.max_awards)} of {rule.max_awards}"
     elif rule.max_awards > 1:
         cap_line = f"Award {min(awarded_n, rule.max_awards)} of {rule.max_awards}"
     else:

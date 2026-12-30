@@ -110,3 +110,13 @@ def shape_channel_cache(raw_channels: Iterable, threads: Iterable) -> List[dict]
             thread["position"] = channel["position"]
             out.append(thread)
     return out
+
+
+def shape_emoji_cache(raw_emojis) -> list:
+    """``guild:{id}:emojis``: the usable custom emojis of one server, by name.
+    ``raw_emojis`` is Discord's own payload."""
+    out = [{"id": str(e["id"]), "name": str(e["name"]), "animated": bool(e.get("animated"))}
+           for e in raw_emojis or ()
+           if isinstance(e, dict) and e.get("id") and e.get("name")
+           and e.get("available", True)]
+    return sorted(out, key=lambda e: e["name"].lower())

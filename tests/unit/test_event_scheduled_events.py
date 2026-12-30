@@ -10,6 +10,9 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 _MODULE_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -104,6 +107,24 @@ class TestSchedulable:
 
     def test_past_start_is_not_schedulable(self):
         assert not se.schedulable(ev(starts_at=datetime.now() - timedelta(hours=1)))
+
+    def test_an_event_that_just_went_live_still_gets_one(self):
+        now = datetime.now()
+        live = dict(status="active", starts_at=now - timedelta(seconds=40),
+                    activated_at=now, ends_at=now + timedelta(days=7))
+        assert not se.schedulable(ev(**live))
+        assert se.just_went_live(ev(**live))
+        assert se.just_went_live(ev(**{**live, "ends_at": None}))
+        for other in ({"status": "draft"}, {"activated_at": None}, {"starts_at": None},
+                      {"activated_at": now - timedelta(hours=2)},
+                      {"ends_at": now + timedelta(seconds=5)}):
+            assert not se.just_went_live(ev(**{**live, **other})), other
+
+    def test_the_late_one_starts_ahead_and_keeps_its_end(self):
+        now = datetime.now()
+        start, end, _ = se.late_fields(ev(starts_at=now, ends_at=now + timedelta(days=7)))
+        assert start > datetime.now(timezone.utc)
+        assert abs((end - start) - timedelta(days=7)) < timedelta(minutes=2)
 
     def test_future_start_is_schedulable(self):
         assert se.schedulable(ev(starts_at=datetime.now() + timedelta(hours=1)))
@@ -279,3 +300,56 @@ def test_hidden_draft_suppresses_immediate_discord_mirror():
     assert se.desired_guild_ids(event, ["9"]) == set()
     event.status = "active"
     assert se.desired_guild_ids(event, ["9"]) == {"7", "9"}
+
+
+class TestLead:
+    """"Shortly before it starts" (suggestion #312)."""
+
+    NOW = datetime(2027, 1, 1, 12, 0)
+
+    def _ev(self, minutes, **kw):
+        return ev(discord_guild_id="1", starts_at=self.NOW + timedelta(minutes=minutes), **kw)
+
+    @pytest.mark.parametrize("minutes,lead,due", [
+        (11, None, False), (10, None, True), (1, None, True), (59, 60, True), (61, 60, False),
+        (-29, None, True), (-31, None, False)])
+    def test_due_inside_the_window(self, minutes, lead, due):
+        event = self._ev(minutes, discord_event_lead=lead)
+        assert se.mirror_due(event, self.NOW) is due
+        assert se.desired_guild_ids(event, now=self.NOW) == ({"1"} if due else set())
+
+    def test_no_start_and_other_choices(self):
+        assert not se.mirror_due(ev(), self.NOW)
+        assert se.desired_guild_ids(self._ev(5, discord_event_policy="none"), now=self.NOW) == set()
+        assert se.desired_guild_ids(self._ev(5, hide_until_start=True), now=self.NOW) == set()
+
+    def _sweep(self, monkeypatch, events, mirrored=(), blocked=None):
+        monkeypatch.setitem(sys.modules, "db.models", SimpleNamespace(EventGuild=MagicMock()))
+        synced = []
+        monkeypatch.setattr(se, "sync_event_guilds", lambda s, e: synced.append(e.id))
+        session = MagicMock()
+        (session.query.return_value.filter.return_value.distinct.return_value
+         .all.return_value) = [(i,) for i in mirrored]
+        se.sweep_due_mirrors(session, events, self.NOW, blocked=blocked)
+        return synced
+
+    def test_sweep_acts_only_on_changes(self, monkeypatch):
+        events = [self._ev(9, id=1), self._ev(9, id=2), self._ev(300, id=3), self._ev(300, id=4),
+                  self._ev(-5, id=5), self._ev(-40, id=6), self._ev(9, id=7, status="active"),
+                  self._ev(9, id=8, discord_event_policy="immediate"),
+                  self._ev(9, id=9, hide_until_start=True)]
+        # 1 is new; 2 already has one; 4 was moved away; 6 never started.
+        assert self._sweep(monkeypatch, events, mirrored=(2, 4, 6)) == [1, 4, 6]
+
+    def test_an_event_that_cannot_start_is_not_announced(self, monkeypatch):
+        events = [self._ev(9, id=1), self._ev(9, id=2)]
+        assert self._sweep(monkeypatch, events, blocked=lambda e: e.id == 1) == [2]
+
+    def test_api_bounds_match(self):
+        import inspect
+
+        from web_api.routes.events import _discord_event_lead
+
+        source = inspect.getsource(_discord_event_lead)
+        assert f"{se.MIN_LEAD_MINUTES} <= value <= {se.MAX_LEAD_MINUTES}" in source
+        assert _discord_event_lead(None) is None and _discord_event_lead(30) == 30

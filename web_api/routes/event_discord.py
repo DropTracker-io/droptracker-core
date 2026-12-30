@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 
 from quart import Blueprint, jsonify, request
 
@@ -71,6 +72,7 @@ from web_api.routes.events import (
     _event_pings,
     _load_event_or_404,
     _parse_ping_config,
+    _discord_event_lead,
     _sync_event_guilds,
     participating_group_ids,
 )
@@ -91,6 +93,10 @@ def _channels_key(guild_id: str) -> str:
 
 def _roles_key(guild_id: str) -> str:
     return f"guild:{guild_id}:roles"
+
+
+def _emojis_key(guild_id: str) -> str:
+    return f"guild:{guild_id}:emojis"
 
 
 def _read_json_cache(key: str):
@@ -296,6 +302,8 @@ def _config_payload(s, ev: Event, group_id: int | None = None) -> dict:
         # Event-level even in a group scope (pings only fire on the host's
         # destination; the UI hides them for group scopes).
         "discord_event_policy": getattr(ev, "discord_event_policy", None) or "on_activate",
+        # Minutes before the start that "on_activate" creates it.
+        "discord_event_lead": getattr(ev, "discord_event_lead", None) or 10,
         "pings": _event_pings(ev),
         # Messaging verbosity + live board knobs, always returned fully
         # merged with the defaults (the UI never needs its own default table).
@@ -320,7 +328,7 @@ def _parse_message_config(value) -> str:
     typo silently doing nothing is worse than a 422); the stored document is
     the fully-merged effective config, so reads never depend on defaults
     changing under an event mid-flight."""
-    from services.event_notifications import LEADERBOARD_TOP_N_RANGE
+    from services.event_notifications import LEADERBOARD_STYLES, LEADERBOARD_TOP_N_RANGE
 
     if not isinstance(value, dict):
         abort_problem(422, "Invalid messages", "'messages' must be an object.")
@@ -353,6 +361,9 @@ def _parse_message_config(value) -> str:
     for flag in ("live", "show_tasks", "lootboard", "board_image"):
         if flag in board and not isinstance(board[flag], bool):
             abort_problem(422, "Invalid leaderboard option", f"'messages.leaderboard.{flag}' must be a boolean.")
+    if "style" in board and board["style"] not in LEADERBOARD_STYLES:
+        abort_problem(422, "Invalid leaderboard option",
+                      f"messages.leaderboard.style must be one of {list(LEADERBOARD_STYLES)}.")
     if "top_n" in board:
         lo, hi = LEADERBOARD_TOP_N_RANGE
         if not isinstance(board["top_n"], int) or isinstance(board["top_n"], bool) \
@@ -491,6 +502,39 @@ async def list_discord_guild_roles(guild_id: str):
     return private_no_store(jsonify(payload))
 
 
+@event_discord_bp.get("/events/discord/emojis")
+async def list_event_emojis():
+    """The custom emojis of the server an event posts to (``event_id``, else
+    ``group_id``'s own server), for the picker on event descriptions. Same bot
+    cache as the roles above."""
+    user_id = current_user_id()
+    event_id = request.args.get("event_id", type=int)
+    group_id = request.args.get("group_id", type=int)
+
+    def _load():
+        with db_session() as s:
+            _assert_any_event_admin(s, user_id)
+            guild_id = None
+            if event_id is not None:
+                ev = _load_event_or_404(s, event_id)
+                _assert_event_admin(s, user_id, ev)
+                guild_id = ev.discord_guild_id
+            if not guild_id and group_id is not None:
+                guild_id = (s.query(Group.guild_id)
+                            .filter(Group.group_id == group_id).scalar())
+            if not guild_id or not str(guild_id).isdigit():
+                return {"emojis": [], "stale": False}
+            _assert_can_target_guild(s, user_id, str(guild_id))
+        emojis = _read_json_cache(_emojis_key(str(guild_id)))
+        if not isinstance(emojis, list):
+            _request_channel_refresh(str(guild_id))
+            return {"emojis": [], "stale": True}
+        return {"emojis": emojis, "stale": False}
+
+    payload = await asyncio.to_thread(_load)
+    return private_no_store(jsonify(payload))
+
+
 # --------------------------------------------------------------------------- #
 # Per-event config
 # --------------------------------------------------------------------------- #
@@ -600,6 +644,8 @@ async def put_event_discord(event_id: int):
             422, "Invalid Discord event policy",
             f"discord_event_policy must be one of {list(EVENT_DISCORD_POLICIES)}.",
         )
+    lead_provided = "discord_event_lead" in body
+    discord_event_lead = _discord_event_lead(body.get("discord_event_lead"))
     pings_provided = "pings" in body
     ping_config = _parse_ping_config(body.get("pings")) if pings_provided else None
     messages_provided = "messages" in body
@@ -610,6 +656,7 @@ async def put_event_discord(event_id: int):
         abort_problem(422, "Invalid per_group_discord",
                       "'per_group_discord' must be a boolean.")
     if scope_group_id is not None and (discord_event_policy is not None
+                                       or lead_provided
                                        or pings_provided or per_group_provided):
         abort_problem(422, "Event-level fields in group scope",
                       "discord_event_policy / pings / per_group_discord are "
@@ -697,6 +744,8 @@ async def put_event_discord(event_id: int):
                 ev.discord_guild_id = guild_id
                 if discord_event_policy is not None:
                     ev.discord_event_policy = discord_event_policy
+                if lead_provided:
+                    ev.discord_event_lead = discord_event_lead
                 if pings_provided:
                     ev.ping_config = ping_config
                 if messages_provided:
@@ -747,12 +796,14 @@ async def put_event_discord(event_id: int):
                 before=json.dumps({
                     "guild_id": before["guild_id"], "channels": before["channels"],
                     "discord_event_policy": before["discord_event_policy"],
+                    "discord_event_lead": before["discord_event_lead"],
                     "pings": before["pings"], "messages": before["messages"],
                     "per_group_discord": before["per_group_discord"],
                 }),
                 after=json.dumps({
                     "guild_id": after["guild_id"], "channels": after["channels"],
                     "discord_event_policy": after["discord_event_policy"],
+                    "discord_event_lead": after["discord_event_lead"],
                     "pings": after["pings"], "messages": after["messages"],
                     "per_group_discord": after["per_group_discord"],
                 }),
@@ -1463,5 +1514,68 @@ async def apply_event_server(guild_id: str):
             return _event_servers_listing(s)
 
     payload = await asyncio.to_thread(_apply)
+    _bump(event_id)
+    return private_no_store(jsonify(payload))
+
+
+# --------------------------------------------------------------------------- #
+# Banner (web198a)
+# --------------------------------------------------------------------------- #
+def _set_banner(event_id: int, user_id: int, url) -> dict:
+    with db_session() as s:
+        ev = _load_event_or_404(s, event_id)
+        _assert_event_admin(s, user_id, ev)
+        before, ev.banner_url = ev.banner_url, url
+        # The Discord scheduled event carries the same picture.
+        _sync_event_guilds(s, ev)
+        s.add(AuditLog(
+            actor_user_id=user_id, group_id=ev.group_id, event_id=ev.id,
+            action="event.banner", target=f"web_events.{ev.id}",
+            before=before, after=url,
+        ))
+        s.commit()
+    return {"banner_url": url}
+
+
+@event_discord_bp.post("/events/<int:event_id>/banner")
+async def upload_event_banner(event_id: int):
+    """The event's banner: cropped to 5:2 and stored in B2 (server-side put,
+    like the board background)."""
+    user_id = current_user_id()
+    upload = (await request.files).get("file")
+    if upload is None:
+        abort_problem(422, "Invalid body", "A multipart 'file' field is required.")
+    raw = upload.read()
+
+    def _check():
+        with db_session() as s:
+            _assert_event_admin(s, user_id, _load_event_or_404(s, event_id))
+
+    await asyncio.to_thread(_check)
+    from utils.event_banner import BannerError, make_banner
+
+    try:
+        data = await asyncio.to_thread(make_banner, raw)
+    except BannerError as e:
+        abort_problem(422, "Picture not usable", str(e))
+    key = f"dt_uploads/banners/{event_id}-{uuid.uuid4().hex[:12]}.jpg"
+    try:
+        from utils.b2_storage import upload_bytes
+        from web_api.routes.submissions import B2_CDN_BASE_URL
+
+        await upload_bytes(data, key, "image/jpeg")
+        url = f"{B2_CDN_BASE_URL.rstrip('/')}/{key}"
+    except Exception:
+        abort_problem(502, "Upload service unavailable",
+                      "The picture couldn't be stored. Please try again.")
+    payload = await asyncio.to_thread(_set_banner, event_id, user_id, url)
+    _bump(event_id)
+    return private_no_store(jsonify(payload))
+
+
+@event_discord_bp.delete("/events/<int:event_id>/banner")
+async def remove_event_banner(event_id: int):
+    user_id = current_user_id()
+    payload = await asyncio.to_thread(_set_banner, event_id, user_id, None)
     _bump(event_id)
     return private_no_store(jsonify(payload))

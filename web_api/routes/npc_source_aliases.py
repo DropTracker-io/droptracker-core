@@ -27,6 +27,16 @@ NPC_SOURCE_ALIASES: tuple[dict, ...] = (
         "npc_id": 13974,  # Reward cart (Wintertodt) — the icon representative
         "members": ("Reward cart (Wintertodt)", "Supply crate (Wintertodt)"),
     },
+    {
+        # The game counts one Moons of Peril kill per chest, and that chest is
+        # the only name its loot and kill count are recorded under. The three
+        # bosses have npc_list rows that nothing ever lands on, so a race on
+        # "Blood Moon" tracked no kills at all (suggestion #312).
+        "name": "Moons of Peril",
+        "npc_id": 13740,  # Lunar Chest
+        "members": ("Lunar Chest",),
+        "stands_for": ("Blood Moon", "Blue Moon", "Eclipse Moon"),
+    },
 )
 
 #: CDN base for NPC icons. Duplicated (not imported) to keep this module
@@ -34,6 +44,8 @@ NPC_SOURCE_ALIASES: tuple[dict, ...] = (
 _IMG_BASE = "https://www.droptracker.io/img"
 
 _BY_ALIAS = {g["name"].lower(): g for g in NPC_SOURCE_ALIASES}
+#: Names that are part of an alias but record nothing themselves.
+_BY_DEAD_NAME = {n.lower(): g for g in NPC_SOURCE_ALIASES for n in g.get("stands_for") or ()}
 _BY_MEMBER = {m.lower(): g for g in NPC_SOURCE_ALIASES for m in g["members"]}
 
 
@@ -87,12 +99,17 @@ def expand_source_names(name) -> list[str]:
     per-level name expands to the boss, the only name its loot and kill count
     are recorded under (callers that need levels, like PB tasks, don't expand).
     """
-    group = alias_group_by_name(name)
+    group = alias_group_by_name(name) or _BY_DEAD_NAME.get(str(name or "").strip().lower())
     if group:
         return list(group["members"])
     if doom_level(name) is not None:
         return [DOOM_BOSS_NAME]
     return [str(name)]
+
+
+def records_nothing(name) -> bool:
+    """A name to leave out of the NPC pickers: its alias is what is tracked."""
+    return str(name or "").strip().lower() in _BY_DEAD_NAME
 
 
 def alias_search_entries(query: str) -> list[dict]:
@@ -113,5 +130,6 @@ def alias_search_entries(query: str) -> list[dict]:
             "tracked": True,
         }
         for g in NPC_SOURCE_ALIASES
-        if q in g["name"].lower()
+        if any(q in n.lower() for n in (g["name"], *(g.get("stands_for") or ())))
+        or (g.get("stands_for") and any(q in m.lower() for m in g["members"]))
     ]

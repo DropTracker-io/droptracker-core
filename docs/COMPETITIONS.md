@@ -86,6 +86,17 @@ Following the loot_sweep recipe — almost no new storage:
       "kinds": ["drop", "clog", "pet"], // envelope pre-filter
       "scope": ["Zulrah"] },            // display only
 
+    // A drop bonus that prices each item on its own (suggestion #312). The
+    // task is an item list with per-item points; `drops.mode` picks the fold:
+    // "every" (each drop pays) or "distinct" (each item pays once per player,
+    // optional "set_bonus" for the full list). max_awards caps DROPS, not
+    // points. A rule without `drops` folds exactly as it always has.
+    { "id": 5, "type": "task", "points": 1, "max_awards": 10,
+      "drops": { "mode": "every" },
+      "task": { "type": "item_collection", "target_value": 1,
+                "config": { "kind": "point_collection", "items": [
+                  { "item_name": "Magic fang", "points": 25 }, ...] } } },
+
     // Gained milestones. Zero ledger rows — folded straight off `gained`, so
     // they cannot double-count and need no matcher.
     { "id": 4, "type": "milestone", "step": 100, "points": 10,
@@ -377,6 +388,73 @@ group alone.
 - Board image: `_competition_signature` (ordered per-player gained/bonus)
   drives the screenshot cache; the web page `/board-image/{id}` renders
   `CompetitionStandingsSnapshot` (top 10).
+
+### Race defaults and the simplified step (suggestion #312)
+
+- The Discord step and tab of a race show one short list (start, results, live
+  standings, new leader, bonuses, reminders, staff alerts) instead of every
+  event toggle (`components/event-discord-race.tsx`). New races start with these
+  defaults; events that already exist keep what they had stored.
+- The start post lists how to score (`services/competition.py::scoring_lines`)
+  and the prize pot.
+- `discord_event_policy: "none"` means no Discord server event. Switching to it
+  removes one that already exists.
+- `on_activate` creates the Discord event `discord_event_lead` minutes (default
+  10) before `starts_at`, from the lifecycle sweep
+  (`event_scheduled_events.sweep_due_mirrors`): Discord refuses a start in the
+  past, so waiting for the activation was too late. A draft that can't start is
+  skipped, and one still not live 30 minutes after its start is taken down.
+  `just_went_live` is the fallback (hidden events, downtime): start = now + 1 min.
+- An individual race that enters the whole clan has no Participants tab; the
+  Competition tab links to it for changes by hand.
+- A race's lightning round is one multiplier over the race's own rules. The API
+  still takes the other effects, and a round that uses them keeps the full form.
+- Banner (every event kind): `web_events.banner_url`, cropped to 5:2 by
+  `utils/event_banner.py`, also the Discord event's cover.
+  It also tops the start post (attached by `services/notification_service.py`).
+  `web_event_guilds.cover_url` remembers what was sent, so it is only uploaded
+  again when it changes.
+
+### What the boss form offers (suggestion #312)
+
+`GET /events/meta/boss-bonuses?npcs=A|B` answers which bonuses fit the picked
+bosses:
+
+- `timed`: bosses with recorded kill times. A time bonus is only offered there.
+- `times`: the game's own times, parsed from Combat Achievement descriptions
+  (`utils/boss_facts.kill_time`; the whole sentence has to fit, so "4 times in
+  10:00" is not one).
+- `solo_only`: every boss is in `utils/boss_facts.SOLO_BOSSES`, so clanmate and
+  learner bonuses are hidden. Recorded team sizes can't tell (Nex is logged as
+  solo), hence a list of certain ones.
+- `items` / `pets`: suggested points, the square root of the drop's rarity rounded
+  to a familiar step, from the task generator's boss catalog.
+
+"Use suggested bonuses" turns that into ordinary rules (`lib/boss-bonuses.ts`).
+
+Moons of Peril is recorded as "Lunar Chest" (loot and kill count alike); nothing
+lands on the three moons. `npc_source_aliases` maps every name to it, and
+`services/competition.boss_name` / `bossDisplayName` show it as players say it.
+
+### Ready-made banners (suggestion #312)
+
+`POST /events/{id}/banner/draw` draws the race's banner and sets it: `plain`
+picks one of six looks and a side (`utils/race_banner.pick_variant`, never the
+look in `last`), `template` puts the boss on the clan's own picture. The template
+is one `group_configurations` row (`event_banner_template`: url, side, show_name).
+`services/race_banners` works from a stored race config, not a request, so
+recurring races can use it as is.
+
+## Buy-ins in the clan bank
+
+`prize_config.count_in_bank` (off by default, any event kind, needs
+`bank.manage` to flip) mirrors paid buy-ins and pot donations into
+`group_bank_entries` as `event_buyin` rows (`services/event_bank.py`). They count
+in the balance but not as donations, and the bank page can't edit them while the
+event exists. A coffer deposit by the same player for the same amount is matched
+to the buy-in, not added twice. A leader depositing several players' buy-ins under
+their own name is NOT matched. After the event, "Record prizes as paid" takes the
+prizes out (`POST /events/{id}/payouts/record`, `DELETE` to undo).
 
 ## Web
 

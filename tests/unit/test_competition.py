@@ -777,3 +777,95 @@ class TestTeamWording:
             "the team with the most kills gained wins")
         assert comp.metric_line(comp.CompetitionConfig(AVG_CFG)).endswith(
             "the team with the most kills gained per member wins")
+
+
+# ── drops priced one by one (suggestion #312) ────────────────────────────────
+
+def _drops_cfg(mode, *, set_bonus=None, **rule):
+    drops = {"mode": mode}
+    if set_bonus:
+        drops["set_bonus"] = set_bonus
+    return comp.CompetitionConfig({
+        "metric_kind": "boss", "npcs": ["Zulrah"],
+        "ranking": {"mode": "points"},
+        "bonus_rules": [{
+            "id": 1, "type": "task", "points": 1, "need": 1,
+            "progress_kind": "points", "max_awards": 1, "unlimited": True,
+            "drops": drops,
+            "task": {"type": "item_collection", "target_value": 1, "config": {
+                "kind": "point_collection",
+                "items": [{"item_name": "Jar of swamp", "points": 20},
+                          {"item_name": "Abyssal cudgel", "points": 10}]}},
+            **rule}]})
+
+
+def _drop(item, points, rid):
+    return _row(7, points, "bonus:task:1", rid=rid, created=rid,
+                matched_target=item)
+
+
+_JAR_CUDGEL_JAR = [("Jar of swamp", 20), ("Abyssal cudgel", 10),
+                   ("Jar of swamp", 20)]
+
+
+class TestDropScoring:
+    def _slot(self, cfg, items=_JAR_CUDGEL_JAR):
+        rows = [_drop(n, p, i + 1) for i, (n, p) in enumerate(items)]
+        entry = comp.fold_rows(rows, cfg)[7]
+        assert entry["bonus_points"] == entry["bonus"][1]["points"]
+        return entry["bonus"][1]
+
+    def test_every_drop_pays_its_own_points(self):
+        slot = self._slot(_drops_cfg("every"))
+        assert (slot["awarded"], slot["points"]) == (3, 50)
+
+    def test_different_items_pay_once(self):
+        slot = self._slot(_drops_cfg("distinct"))
+        assert (slot["awarded"], slot["points"]) == (2, 30)
+
+    def test_set_bonus_lands_with_the_last_item(self):
+        cfg = _drops_cfg("distinct", set_bonus=100)
+        partial = self._slot(cfg, _JAR_CUDGEL_JAR[:1])
+        assert (partial["points"], partial["progress"], partial["need"]) == (20, 1, 2)
+        assert self._slot(cfg)["points"] == 130
+
+    def test_limit_counts_drops_not_points(self):
+        cfg = _drops_cfg("every", unlimited=False, max_awards=2)
+        assert self._slot(cfg)["points"] == 30
+
+    def test_stack_is_one_drop_and_pays_per_item(self):
+        cfg = _drops_cfg("every", unlimited=False, max_awards=1)
+        assert self._slot(cfg, [("Jar of swamp", 60)])["points"] == 60
+        assert self._slot(_drops_cfg("distinct"),
+                          [("Jar of swamp", 60)])["points"] == 20
+
+    def test_gate_skips_repeats_and_drops_past_the_limit(self):
+        rule = _drops_cfg("distinct").rules_by_id[1]
+        held = [_drop("Jar of swamp", 20, 1)]
+        assert comp.task_rule_progress(held + [_drop("jar of swamp", 20, 2)], rule) \
+            == comp.task_rule_progress(held, rule)
+        capped = _drops_cfg("every", unlimited=False, max_awards=1).rules_by_id[1]
+        assert comp.task_rule_progress(held + [_drop("Abyssal cudgel", 10, 2)], capped) \
+            == comp.task_rule_progress(held, capped)
+
+    def test_no_block_keeps_the_old_scoring(self):
+        cfg = _drops_cfg("every", drops=None, points=25, need=50)
+        assert cfg.rules_by_id[1].drop_mode is None
+        slot = self._slot(cfg)
+        assert (slot["awarded"], slot["points"]) == (1, 25)
+
+    def test_award_wording_names_the_item(self):
+        cfg = _drops_cfg("every", unlimited=False, max_awards=5)
+        detail = comp.bonus_detail(1, cfg, 2, matched_target="Jar of swamp", points=20)
+        assert (detail["reason"], detail["cap_line"], detail["points"]) == (
+            "Jar of swamp", "Drop 2 of 5", 20)
+
+    def test_limit_can_be_raised_mid_race(self):
+        raw = {"metric_kind": "boss", "npcs": ["zulrah"], "bonus_rules": [{
+            "id": 1, "type": "task", "points": 1, "max_awards": 2,
+            "progress_kind": "points", "drops": {"mode": "every"},
+            "task": {"type": "item_collection", "config": {
+                "kind": "point_collection",
+                "items": [{"item_name": "Jar of swamp", "points": 20}]}}}]}
+        _cfg, _before, after = comp.raise_rule_cap(raw, 1, max_awards=5)
+        assert after["max_awards"] == 5
