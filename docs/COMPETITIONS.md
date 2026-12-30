@@ -436,6 +436,15 @@ Moons of Peril is recorded as "Lunar Chest" (loot and kill count alike); nothing
 lands on the three moons. `npc_source_aliases` maps every name to it, and
 `services/competition.boss_name` / `bossDisplayName` show it as players say it.
 
+### Ready-made banners (suggestion #312)
+
+`POST /events/{id}/banner/draw` draws the race's banner and sets it: `plain`
+picks one of six looks and a side (`utils/race_banner.pick_variant`, never the
+look in `last`), `template` puts the boss on the clan's own picture. The template
+is one `group_configurations` row (`event_banner_template`: url, side, show_name).
+`services/race_banners` works from a stored race config, not a request, so
+recurring races can use it as is.
+
 ## Buy-ins in the clan bank
 
 `prize_config.count_in_bank` (off by default, any event kind, needs

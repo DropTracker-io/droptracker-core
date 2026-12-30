@@ -45,6 +45,7 @@ from web_api.routes.event_audit import event_audit_bp
 from web_api.routes.event_board import event_board_bp
 from web_api.routes.event_conquest import event_conquest_bp
 from web_api.routes.event_lightning import event_lightning_bp
+from web_api.routes.event_banners import event_banners_bp
 from web_api.routes.event_discord import event_discord_bp
 from web_api.routes.event_layouts import event_layouts_bp
 from web_api.routes.event_participants import event_participants_bp
@@ -262,6 +263,7 @@ def create_app() -> Quart:
     app.register_blueprint(event_board_bp, url_prefix=API_PREFIX)
     app.register_blueprint(event_conquest_bp, url_prefix=API_PREFIX)
     app.register_blueprint(event_lightning_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(event_banners_bp, url_prefix=API_PREFIX)
     app.register_blueprint(event_discord_bp, url_prefix=API_PREFIX)
     app.register_blueprint(event_layouts_bp, url_prefix=API_PREFIX)
     app.register_blueprint(event_participants_bp, url_prefix=API_PREFIX)

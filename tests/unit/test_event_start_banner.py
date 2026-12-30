@@ -53,6 +53,13 @@ class TestPotLine:
         assert prizes.players_compete(None, ev) is expected
 
 
+    @pytest.mark.parametrize("formation,expected", [("solo", 3), ("self_join", 1)])
+    def test_top_three_is_not_cut_to_the_number_of_teams_when_players_win(self, formation, expected):
+        ev = SimpleNamespace(id=1, kind="standard", formation_mode=formation, buyins_enabled=False,
+                             prize_config='{"distribution": "top_n", "top_n": 3}')
+        assert prizes.pot_summary(None, ev, team_count=1)["top_n"] == expected
+
+
 class TestBanner:
     """The suite stubs the Discord library, so stand-ins record what is built."""
 

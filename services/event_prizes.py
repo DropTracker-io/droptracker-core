@@ -123,7 +123,8 @@ def pot_summary(session, ev, team_count: Optional[int] = None) -> dict:
     hides the pot, so the public detail read skips the buy-ins query entirely
     (the admin Prize-Pot tab still sees every record via the full pot read,
     which never short-circuits)."""
-    cfg = effective_prize_config(getattr(ev, "prize_config", None), team_count=team_count)
+    cfg = effective_prize_config(getattr(ev, "prize_config", None),
+                                 team_count=winner_cap(session, ev, team_count))
     if not getattr(ev, "buyins_enabled", False):
         return {
             "enabled": False,
@@ -176,6 +177,13 @@ def players_compete(session, event) -> bool:
         return task is not None and CompetitionConfig(task.config).is_team_race is False
     except Exception:
         return False
+
+
+def winner_cap(session, event, team_count: Optional[int]) -> Optional[int]:
+    """The most places a pot can pay: one per team, or no limit when players
+    win it. An individual race keeps everyone on one hidden team, which used to
+    cut "top 3" down to first place."""
+    return None if players_compete(session, event) else team_count
 
 
 def pot_line(total_formatted: str, distribution: str, top_n: int, *,

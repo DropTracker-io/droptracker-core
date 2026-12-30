@@ -82,6 +82,7 @@ from services.event_prizes import (
     players_compete,
     pot_line,
     pot_summary,
+    winner_cap,
 )
 from web_api.routes.events import (
     _assert_event_admin,
@@ -263,7 +264,8 @@ def _pot_payload(s, ev, viewer_id) -> dict:
         .all()
     )
     team_ids = [t.id for t in teams]
-    cfg = effective_prize_config(getattr(ev, "prize_config", None), team_count=len(teams))
+    cfg = effective_prize_config(getattr(ev, "prize_config", None),
+                                 team_count=winner_cap(s, ev, len(teams)))
 
     member_counts: dict = {}
     if team_ids:
