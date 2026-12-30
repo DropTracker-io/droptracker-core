@@ -167,9 +167,9 @@ def _discord_event_lead(value):
     Bounds: services/event_scheduled_events (a test keeps them in step)."""
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or not 5 <= value <= 1440:
+    if isinstance(value, bool) or not isinstance(value, int) or not 5 <= value <= 10080:
         abort_problem(422, "Invalid Discord event time",
-                      "The Discord event can be created 5 to 1,440 minutes before the start.")
+                      "The Discord event can be created from 5 minutes to 7 days before the start.")
     return value
 
 
@@ -3906,6 +3906,7 @@ def _serialize_competition_config(s, config, comp_row) -> dict:
     state. NEVER includes ``wom_competition_code`` (a secret granting WOM
     edit/delete rights)."""
     from db import NpcList
+    from services.competition import boss_name
 
     metric: dict = {"kind": config.metric_kind}
     if config.metric_kind == "skill":
@@ -3913,7 +3914,7 @@ def _serialize_competition_config(s, config, comp_row) -> dict:
         metric["display"] = (config.skill or "").title() or None
     else:
         metric["npcs"] = list(config.npcs)
-        metric["display"] = (config.npcs[0].title() if config.npcs else None)
+        metric["display"] = (boss_name(config.npcs[0]) if config.npcs else None)
         if config.npcs:
             metric["npc_ids"] = {
                 nname: nid
@@ -7441,10 +7442,15 @@ async def search_npcs():
         # ``wom_metric``: the NPC's WOM hiscores boss slug (None = plugin-only
         # tracking) — the botw picker badges non-rankable bosses with it.
         from utils.wiseoldman import wom_boss_metric
-        from web_api.routes.npc_source_aliases import npc_hint
+        from web_api.routes.npc_source_aliases import (
+            expand_source_names, npc_hint, records_nothing)
 
         entries = alias_search_entries(q)
+        for alias in entries:
+            alias["wom_metric"] = wom_boss_metric(expand_source_names(alias["name"])[0])
         for i, n in rows:
+            if records_nothing(n):
+                continue
             entry = {
                 "id": i,
                 "name": n,
@@ -7460,6 +7466,63 @@ async def search_npcs():
         return entries[:15]
 
     return jsonify(await asyncio.to_thread(_search))
+
+
+#: Fewer recorded kill times than this and a time bonus can't be relied on.
+_MIN_KILL_TIMES = 10
+
+
+@events_bp.get("/events/meta/boss-bonuses")
+async def boss_bonuses():
+    """What fits a race on these bosses (``npcs``, |-separated; session
+    required): which of them send kill times, the game's own times for them,
+    whether only one player can fight them, and suggested drops and pets with
+    points (suggestion #312)."""
+    current_user_id()
+    names = [n.strip() for n in (request.args.get("npcs") or "").split("|") if n.strip()][:10]
+    if not names:
+        return jsonify({"timed": [], "times": [], "solo_only": False, "items": [], "pets": []})
+
+    def _load():
+        from db import NpcList
+        from services.task_generator import item_rates
+        from sqlalchemy import text as sql
+        from utils.boss_facts import kill_times, solo_only, suggested_points
+        from utils.ca_tasks import catalog_records
+        from web_api.routes.npc_source_aliases import expand_source_names
+        from web_api.task_generator_catalog import load_bosses
+
+        with db_session() as s:
+            real = list(dict.fromkeys(r for n in names for r in expand_source_names(n)))
+            timed = []
+            for name in real:
+                ids = [i for (i,) in s.query(NpcList.npc_id)
+                       .filter(NpcList.npc_name == name).limit(20).all()]
+                n = sum(1 for i in ids for _ in s.execute(
+                    sql("SELECT 1 FROM personal_best WHERE npc_id = :i LIMIT :n"),
+                    {"i": i, "n": _MIN_KILL_TIMES}))
+                if n >= _MIN_KILL_TIMES:
+                    timed.append(name)
+            times = kill_times(catalog_records(s), timed) if timed else []
+            wanted = {n.lower() for n in real}
+            items, pets = {}, {}
+            for enc in load_bosses(s):
+                if not wanted & {n.lower() for n in enc["kc_npcs"]}:
+                    continue
+                rates = item_rates(enc)
+                for u in enc["uniques"]:
+                    points = suggested_points(rates.get(u["name"].lower()))
+                    # Two raced bosses with the same drop: the commoner one.
+                    items[u["name"]] = min(points, items.get(u["name"], points))
+                if enc["pet"]:
+                    pets[enc["pet"]] = suggested_points(enc["pet_rate"])
+            return {
+                "timed": timed, "times": times, "solo_only": solo_only(real),
+                "items": [{"name": n, "points": p} for n, p in items.items()],
+                "pets": [{"name": n, "points": p} for n, p in pets.items()],
+            }
+
+    return jsonify(await asyncio.to_thread(_load))
 
 
 _NPC_DROPS_LIMIT = 200

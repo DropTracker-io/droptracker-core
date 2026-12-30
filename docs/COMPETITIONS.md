@@ -415,6 +415,27 @@ group alone.
   `web_event_guilds.cover_url` remembers what was sent, so it is only uploaded
   again when it changes.
 
+### What the boss form offers (suggestion #312)
+
+`GET /events/meta/boss-bonuses?npcs=A|B` answers which bonuses fit the picked
+bosses:
+
+- `timed`: bosses with recorded kill times. A time bonus is only offered there.
+- `times`: the game's own times, parsed from Combat Achievement descriptions
+  (`utils/boss_facts.kill_time`; the whole sentence has to fit, so "4 times in
+  10:00" is not one).
+- `solo_only`: every boss is in `utils/boss_facts.SOLO_BOSSES`, so clanmate and
+  learner bonuses are hidden. Recorded team sizes can't tell (Nex is logged as
+  solo), hence a list of certain ones.
+- `items` / `pets`: suggested points, the square root of the drop's rarity rounded
+  to a familiar step, from the task generator's boss catalog.
+
+"Use suggested bonuses" turns that into ordinary rules (`lib/boss-bonuses.ts`).
+
+Moons of Peril is recorded as "Lunar Chest" (loot and kill count alike); nothing
+lands on the three moons. `npc_source_aliases` maps every name to it, and
+`services/competition.boss_name` / `bossDisplayName` show it as players say it.
+
 ## Buy-ins in the clan bank
 
 `prize_config.count_in_bank` (off by default, any event kind, needs

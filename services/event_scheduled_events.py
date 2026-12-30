@@ -53,7 +53,7 @@ ORPHAN_SCHED_EVENTS_KEY = "events:sched:orphans"
 #: sweep (~1 min) and the bot (~30 s) to act before the start.
 DEFAULT_LEAD_MINUTES = 10
 MIN_LEAD_MINUTES = 5
-MAX_LEAD_MINUTES = 1440
+MAX_LEAD_MINUTES = 10080
 #: A draft still not live this long after its start isn't going to be: its
 #: Discord event is taken down again.
 NO_SHOW_GRACE = timedelta(minutes=30)

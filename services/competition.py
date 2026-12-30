@@ -1360,8 +1360,18 @@ def metric_line(config: CompetitionConfig) -> Optional[str]:
     return None
 
 
+#: Bosses recorded under a name players don't use for them.
+_BOSS_NAMES = {"lunar chest": "Moons of Peril"}
+
+
+def boss_name(name) -> str:
+    """A raced boss as players say it: "lunar chest" -> "Moons of Peril"."""
+    text = str(name or "")
+    return _BOSS_NAMES.get(" ".join(text.lower().split())) or text.title()
+
+
 def _race_names(npcs) -> str:
-    names = ", ".join(n.title() for n in npcs[:3])
+    names = ", ".join(boss_name(n) for n in npcs[:3])
     if len(npcs) > 3:
         names += f" (+{len(npcs) - 3} more)"
     return names
@@ -1379,7 +1389,7 @@ def rule_label(rule: CompetitionBonusRule) -> str:
             return f"{head}: {rule.pets[0].title()}"
         return head
     if rule.type == "time_under":
-        npc = (rule.npc or "").title()
+        npc = boss_name(rule.npc)
         return f"{npc} kill under {format_time_ms(rule.threshold_ms)}"
     if rule.type == "milestone":
         # The unit is a property of the RACE, not of the step's size — a boss
@@ -1443,7 +1453,7 @@ def rule_scope_line(rule: CompetitionBonusRule) -> Optional[str]:
     if rule.unscoped:
         return "counts anywhere"
     if rule.scope:
-        names = ", ".join(n.title() for n in rule.scope[:3])
+        names = ", ".join(boss_name(n) for n in rule.scope[:3])
         if len(rule.scope) > 3:
             names += f" (+{len(rule.scope) - 3} more)"
         return f"at {names}"
@@ -1477,7 +1487,7 @@ def bonus_detail(rule_id: int, config: CompetitionConfig,
                 "points": _int(points), "cap_line": None, "type": None,
                 "reason": "Bonus", "scope_line": None}
     if rule.type == "time_under" and time_text:
-        reason = (f"{(rule.npc or '').title()} in {time_text} "
+        reason = (f"{boss_name(rule.npc)} in {time_text} "
                   f"(under {format_time_ms(rule.threshold_ms)})")
     elif rule.type == "pet" and matched_target:
         head = "Pet" if rule.duplicate_pets else "New pet"

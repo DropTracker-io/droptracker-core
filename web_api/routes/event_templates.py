@@ -790,7 +790,7 @@ def apply_template_discord(s, ev: Event, spec, *, user_id: int) -> dict | None:
     if policy in EVENT_DISCORD_POLICIES:
         ev.discord_event_policy = policy
     lead = spec.get("discord_event_lead")
-    if isinstance(lead, int) and not isinstance(lead, bool) and 5 <= lead <= 1440:
+    if isinstance(lead, int) and not isinstance(lead, bool) and 5 <= lead <= 10080:
         ev.discord_event_lead = lead
 
     pings = spec.get("pings")

@@ -92,8 +92,10 @@ def _sections_for(enc: dict, slugs_by_npc_key: dict[str, list[str]]) -> list[str
     return out
 
 
-def assemble_catalog(s) -> list[dict]:
-    """Build the catalog rows (uncached). See the module docstring."""
+def assemble_catalog(s, *, unpriced: bool = False) -> list[dict]:
+    """Build the catalog rows (uncached). See the module docstring.
+    ``unpriced`` keeps bosses without a kills/hour figure (``kph`` 0): the
+    generator can't size tasks for them, but their drops are still known."""
     tg = _generator()
     encounters = tg.ENCOUNTERS
 
@@ -196,7 +198,7 @@ def assemble_catalog(s) -> list[dict]:
             estimated = True
         if kph <= 0:
             kph = float(enc.get("kph") or 0)
-        if kph <= 0:
+        if kph <= 0 and not unpriced:
             continue
 
         names: list[str] = []
@@ -271,12 +273,17 @@ def assemble_catalog(s) -> list[dict]:
 
 
 def load_catalog(s, *, fresh: bool = False) -> list[dict]:
+    """The bosses the generator can size tasks for (see :func:`load_bosses`)."""
+    return [row for row in load_bosses(s, fresh=fresh) if row["kph"] > 0]
+
+
+def load_bosses(s, *, fresh: bool = False) -> list[dict]:
     """The assembled catalog, cached in-process (see module docstring)."""
     now = time.monotonic()
     if (not fresh and _catalog_cache["rows"] is not None
             and now - _catalog_cache["ts"] < _CATALOG_TTL_SECONDS):
         return _catalog_cache["rows"]
-    rows = assemble_catalog(s)
+    rows = assemble_catalog(s, unpriced=True)
     if rows:  # never cache an empty read (a mid-migration DB)
         _catalog_cache["rows"] = rows
         _catalog_cache["ts"] = now
