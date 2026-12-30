@@ -161,17 +161,37 @@ def pot_summary(session, ev, team_count: Optional[int] = None) -> dict:
     }
 
 
+def players_compete(session, event) -> bool:
+    """Whether players race each other for the pot: a free-for-all, or a
+    SOTW/BOTW without teams. False when it can't be told."""
+    if getattr(event, "formation_mode", None) == "solo":
+        return True
+    if (getattr(event, "kind", None) or "standard") not in ("sotw", "botw"):
+        return False
+    try:
+        from services.competition import CompetitionConfig
+        from services.competition_setup import competition_task
+
+        task = competition_task(session, event.id)
+        return task is not None and CompetitionConfig(task.config).is_team_race is False
+    except Exception:
+        return False
+
+
 def pot_line(total_formatted: str, distribution: str, top_n: int, *,
-             ended: bool = False, winner: Optional[str] = None) -> str:
+             ended: bool = False, winner: Optional[str] = None,
+             individual: bool = False) -> str:
     """One-line pot advertisement for a Discord board/lifecycle message.
     ``total_formatted`` is already GP-abbreviated by the caller (format_gp),
-    keeping this module free of any bot/formatting imports. web52a."""
+    keeping this module free of any bot/formatting imports. ``individual``:
+    players win the shares, not teams (:func:`players_compete`). web52a."""
+    who = "players" if individual else "teams"
     if ended and distribution == "first_only" and winner:
         return f"\U0001F3C6 **{winner}** takes the **{total_formatted}** pot"
     if distribution == "top_n" and top_n > 1:
-        tail = f"top {top_n} teams split it"
+        tail = f"top {top_n} {who} split it"
     elif distribution == "custom_split":
-        tail = "split among the top teams"
+        tail = f"split among the top {who}"
     else:
         tail = "winner takes all"
     verb = "Final prize pot" if ended else "Prize pot"

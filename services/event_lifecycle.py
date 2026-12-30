@@ -1044,7 +1044,7 @@ def _pot_advertise_line(session, event, team_count, *, ended=False, winner=None)
     None when the pot is off / not advertised (so the token-drop rule drops the
     line). web52a."""
     try:
-        from services.event_prizes import pot_line, pot_summary
+        from services.event_prizes import players_compete, pot_line, pot_summary
         from services.event_notifications import format_gp
 
         pot = pot_summary(session, event, team_count=team_count)
@@ -1052,7 +1052,7 @@ def _pot_advertise_line(session, event, team_count, *, ended=False, winner=None)
             return None
         return pot_line(
             format_gp(pot["total"]), pot["distribution"], pot["top_n"],
-            ended=ended, winner=winner,
+            ended=ended, winner=winner, individual=players_compete(session, event),
         )
     except Exception:
         return None

@@ -401,6 +401,7 @@ group alone.
   removes one that already exists.
 - Banner (every event kind): `web_events.banner_url`, cropped to 5:2 by
   `utils/event_banner.py`, also the Discord event's cover.
+  It also tops the start post (attached by `services/notification_service.py`).
   `web_event_guilds.cover_url` remembers what was sent, so it is only uploaded
   again when it changes.
 

@@ -1515,7 +1515,8 @@ def render_message_spec(
 
 
 def build_components(spec: dict, ping_text: Optional[str] = None, extra_rows=None,
-                     image_ref: Optional[str] = None) -> list:
+                     image_ref: Optional[str] = None,
+                     banner_ref: Optional[str] = None) -> list:
     """Resolved spec -> ``[ContainerComponent]`` ready for ``channel.send``.
 
     ``ping_text`` (role mentions) becomes the first text display — V2
@@ -1527,7 +1528,8 @@ def build_components(spec: dict, ping_text: Optional[str] = None, extra_rows=Non
     media gallery item after the layout's own blocks, giving completion/
     progress messages the same prominent screenshot the submission-processing
     notifications (drop, pb, ...) show, on top of any small task-tile
-    thumbnail a section block already carries."""
+    thumbnail a section block already carries. ``banner_ref`` is the same kind
+    of reference for the event's banner, shown above the layout's blocks."""
     from interactions import ActionRow, Button, ButtonStyle
     from interactions.models import (
         ContainerComponent,
@@ -1543,6 +1545,8 @@ def build_components(spec: dict, ping_text: Optional[str] = None, extra_rows=Non
     children = []
     if ping_text:
         children.append(TextDisplayComponent(content=ping_text))
+    if banner_ref:
+        children.append(MediaGalleryComponent(items=[MediaGalleryItem(media=banner_ref)]))
     for block in spec.get("blocks") or []:
         kind = block["type"]
         if kind == "separator":
@@ -1594,6 +1598,7 @@ def render_event_components(
     extra_rows=None,
     allow_launch: bool = True,
     image_ref: Optional[str] = None,
+    banner_ref: Optional[str] = None,
     event_id=None,
     locale: Optional[str] = None,
 ) -> list:
@@ -1602,7 +1607,8 @@ def render_event_components(
     ``allow_launch`` False (the destination is a thread/announcement channel,
     where Discord refuses LAUNCH_ACTIVITY) renders launch buttons as Activity
     Link URL buttons — a client-side launch that works from those channels.
-    ``image_ref`` is passed straight through to :func:`build_components`.
+    ``image_ref`` and ``banner_ref`` are passed straight through to
+    :func:`build_components`.
     ``locale`` defaults to ``group_id``'s language (the post is read by the
     whole server); only default layouts are translated (:func:`load_layout`)."""
     from services.event_notifications import event_footer_line
@@ -1638,7 +1644,8 @@ def render_event_components(
         footer=footer,
         loc=locale,
     )
-    return build_components(spec, ping_text=ping_text, extra_rows=extra_rows, image_ref=image_ref)
+    return build_components(spec, ping_text=ping_text, extra_rows=extra_rows, image_ref=image_ref,
+                            banner_ref=banner_ref)
 
 
 # --------------------------------------------------------------------------- #

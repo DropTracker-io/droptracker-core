@@ -3941,6 +3941,7 @@ class NotificationService:
         from db.models import Event, EventTeam
 
         image_attachment, image_temp_path, image_ref = None, None, None
+        banner_path = None
         try:
             notification_type = notification.notification_type
             event_id = data.get('event_id')
@@ -4264,6 +4265,26 @@ class NotificationService:
                 except Exception:
                     pass  # board art must never block the announcement
 
+            # The event's own banner tops the start announcement (suggestion
+            # #312). A file on disk like the board image above, so every
+            # destination can reopen it. No picture, no problem: just omitted.
+            banner_ref, banner_file = None, None
+            if notification_type == 'event_started' and getattr(event, "banner_url", None):
+                try:
+                    from services.event_scheduled_events import fetch_cover
+
+                    banner_bytes = await fetch_cover(event.banner_url)
+                    if banner_bytes:
+                        import tempfile
+                        fd, banner_path = tempfile.mkstemp(
+                            prefix=f"event-banner-{event.id}-", suffix=".jpg")
+                        with os.fdopen(fd, "wb") as fh:
+                            fh.write(banner_bytes)
+                        banner_file = interactions.File(banner_path)
+                        banner_ref = f"attachment://{os.path.basename(banner_path)}"
+                except Exception:
+                    banner_ref, banner_file = None, None
+
             if notification_type == 'event_pending' and not data.get('review_url'):
                 # Deep-link to the Review tab (the group event manager page);
                 # global events review from the public event page.
@@ -4347,11 +4368,13 @@ class NotificationService:
                         # launch button.
                         allow_launch=channel_supports_launch(channel),
                         image_ref=image_ref,
+                        banner_ref=banner_ref,
                         # The destination group's language (multi-clan events
                         # post to several groups), not the host's.
                         locale=loc,
                     )
-                    send_kwargs = {"files": image_attachment} if image_attachment else {}
+                    files = [f for f in (banner_file, image_attachment) if f]
+                    send_kwargs = {"files": files} if files else {}
                     last_render.update(kind="components", locale=loc, ping_text=ping_text,
                                        allow_launch=channel_supports_launch(channel))
                     if allowed:
@@ -4497,6 +4520,11 @@ class NotificationService:
                            description="send_event_notification")
             raise
         finally:
+            if banner_path:
+                try:
+                    os.remove(banner_path)
+                except OSError:
+                    pass
             if image_temp_path:
                 try:
                     os.remove(image_temp_path)

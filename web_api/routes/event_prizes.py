@@ -78,6 +78,7 @@ from services.event_bank import (
 from services.event_prizes import (
     MAX_BUYIN_AMOUNT,
     effective_prize_config,
+    players_compete,
     pot_line,
     pot_summary,
 )
@@ -881,6 +882,7 @@ async def announce_pot(event_id: int):
             # package into this route module.
             line = pot_line(
                 money(pot["total"])["value_formatted"], pot["distribution"], pot["top_n"],
+                individual=players_compete(s, ev),
             )
             payload = {
                 "event_id": event_id,

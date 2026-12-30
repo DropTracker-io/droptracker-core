@@ -394,13 +394,14 @@ def _board_context(session, event, config: dict, loc: str = "en", *, rush=None) 
     # buyins_enabled AND prize_config.advertise. Read fresh here so a config or
     # buy-in change surfaces on the next 2-min sweep with no pub/sub. The line
     # drops via the token-drop rule when pot_line is unset.
-    from services.event_prizes import pot_line, pot_summary
+    from services.event_prizes import players_compete, pot_line, pot_summary
     from services.event_notifications import format_gp
 
     pot = pot_summary(session, event, team_count=team_count)
     if pot["enabled"] and pot["advertise"]:
         context["pot_line"] = pot_line(
             format_gp(pot["total"]), pot["distribution"], pot["top_n"],
+            individual=players_compete(session, event),
         )
     return context
 
