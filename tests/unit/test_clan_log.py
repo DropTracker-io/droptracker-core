@@ -486,3 +486,103 @@ def test_a_prefetched_rebuild_takes_its_roster_share_and_tails_without_double_co
     assert row["player_count"] == 1        # player 99 is not on this roster
     # The shared prefetch list is never written into.
     assert "npc_key" not in prefetched["claims"][0]
+
+
+# --------------------------------------------------------------------------- #
+# Slots members own from before tracking (suggestion #308)
+# --------------------------------------------------------------------------- #
+class _BoardSession:
+    """Answers build_payload's reads from canned rows."""
+
+    def __init__(self, ledger=(), pets=(), clog=()):
+        self.ledger, self.pets, self.clog = list(ledger), list(pets), list(clog)
+        self.sql = []
+
+    def execute(self, statement, params=None):
+        sql, params = str(statement), params or {}
+        self.sql.append(sql)
+        rows = []
+        if "FROM clan_log_firsts" in sql:
+            rows = self.ledger
+        elif "FROM player_pets" in sql or "FROM player_clog_items" in sql:
+            source = self.pets if "player_pets" in sql else self.clog
+            rows = [r for r in source
+                    if r[0] in params["items"] and r[1] in params["players"]]
+        elif "FROM players" in sql:
+            rows = [(pid, f"p{pid}") for pid in params["ids"]]
+
+        class _Result:
+            def fetchall(self_inner):
+                return rows
+
+            def scalar(self_inner):
+                return "Clan"
+
+        return _Result()
+
+
+def _board_catalog():
+    def item(item_id, source="drop", slot=None):
+        return {"item_id": item_id, "name": f"i{item_id}", "attributable": source == "drop",
+                "source": source, "slot_id": slot or item_id}
+
+    return {
+        "version": "v", "scoped": {300: {"a": -300}},
+        "canonical": {100: 100, 101: 100, 200: 200, 300: 300, 400: 400},
+        "sections": [{"slug": "s", "label": "S", "category": "bosses", "npc_keys": [],
+                      "items": [item(100), item(200, "pet"), item(300, slot=-300), item(400)]}],
+    }
+
+
+def _board(session, period="all", players=(1, 2)):
+    payload = clan_log.build_payload(session, 5, period, catalog=_board_catalog(),
+                                     player_ids=list(players))
+    return payload, {i["item_id"]: i for i in payload["sections"][0]["items"]}
+
+
+def test_an_undated_pet_fills_the_all_time_slot_without_a_date():
+    payload, items = _board(_BoardSession(pets=[(200, 1)]))
+    assert items[200]["obtained"] and items[200]["undated"]
+    assert items[200]["by"] == "p1" and items[200]["count"] == 1
+    assert "at" not in items[200]
+    assert payload["summary"]["obtained"] == 1
+    assert payload["recent"] == []      # never a "latest unlock"
+
+
+def test_a_synced_collection_log_fills_a_slot_through_its_variant_id():
+    _, items = _board(_BoardSession(clog=[(101, 1), (100, 2)]))
+    assert items[100]["count"] == 2 and items[100]["shared"]
+    # Several owners and no dates: nobody can be named as first.
+    assert "by" not in items[100]
+
+
+def test_the_same_owner_in_both_sources_counts_once():
+    _, items = _board(_BoardSession(pets=[(200, 1)], clog=[(200, 1)]))
+    assert items[200]["count"] == 1 and not items[200]["shared"]
+
+
+def test_ownership_never_replaces_a_dated_claim():
+    ledger = [(200, "2026-08", 2, datetime(2026, 8, 3), "pet", None, 1, 1)]
+    _, items = _board(_BoardSession(ledger=ledger, pets=[(200, 1)]))
+    assert items[200]["by"] == "p2" and items[200]["at"].startswith("2026-08-03")
+    assert "undated" not in items[200]
+
+
+def test_ownership_never_fills_a_shared_slot_or_counts_non_members():
+    _, items = _board(_BoardSession(clog=[(300, 1), (400, 99)]))
+    assert not items[300]["obtained"]
+    assert not items[400]["obtained"]
+
+
+@pytest.mark.parametrize("period", ["2026", "2026-08"])
+def test_ownership_never_fills_a_dated_window(period):
+    session = _BoardSession(pets=[(200, 1)], clog=[(100, 1)])
+    payload, _ = _board(session, period)
+    assert payload["summary"]["obtained"] == 0
+    assert not any("player_clog_items" in sql for sql in session.sql)
+
+
+def test_an_oversized_roster_skips_the_ownership_reads():
+    session = _BoardSession(pets=[(200, 1)])
+    payload, _ = _board(session, players=range(1, clan_log.MAX_ROSTER + 2))
+    assert payload["summary"]["obtained"] == 0

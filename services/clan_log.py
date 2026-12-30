@@ -30,8 +30,16 @@ rows inside it, all-time is all of them — so "which slots did we get in 2026"
 and "what have we ever got" are the same code path over the same table, and a
 new window is a read change rather than a backfill.
 
-What the board cannot know is stated on it rather than hidden: a slot obtained
-before the clan tracked anything is indistinguishable from one never obtained,
+**What members already own fills the all-time gaps.** A pet or unlock from
+before tracking has no date, so it cannot be a ledger row, but we often know it
+is owned: pets read from the adventure log (``player_pets`` with no
+``date_added``) and synced in-game collection logs (``player_clog_items``).
+:func:`owned_items` reads both when the all-time board is built and fills slots
+the ledger left empty, marked ``undated``. Never on a year or month board, and
+never stored in the ledger (suggestion #308).
+
+What the board cannot know is stated on it rather than hidden: a slot nobody's
+drops, pets or synced log shows is indistinguishable from one never obtained,
 so the UI says "not seen by DropTracker", never "never obtained".
 """
 from __future__ import annotations
@@ -359,6 +367,58 @@ def _claims_from_pets(session, item_ids: list[int], player_ids: list[int],
     ]
 
 
+def owned_items(session, item_ids: Iterable[int], player_ids: list[int],
+                canonical: dict[int, int]) -> dict[int, set[int]]:
+    """Who on the roster owns each item, whenever they got it.
+
+    ``{canonical_item_id: {player_id, ...}}`` for the given canonical ids, from
+    pets we know a member has and from synced in-game collection logs. Carries
+    no dates on purpose: a pet read from the adventure log has none, and
+    ``player_clog_items.first_seen_at`` is when we first synced the slot, not
+    when it was obtained.
+    """
+    wanted = {int(i) for i in item_ids}
+    ids = sorted(i for i, slot in canonical.items() if slot in wanted)
+    owners: dict[int, set[int]] = defaultdict(set)
+    if not ids or not player_ids:
+        return owners
+    for sql in (
+        "SELECT item_id, player_id FROM player_pets "
+        "WHERE item_id IN :items AND player_id IN :players",
+        "SELECT item_id, player_id FROM player_clog_items "
+        "WHERE item_id IN :items AND player_id IN :players AND quantity > 0",
+    ):
+        for item_id, player_id in session.execute(
+            text(sql).bindparams(
+                bindparam("items", expanding=True), bindparam("players", expanding=True)
+            ),
+            {"items": ids, "players": player_ids},
+        ).fetchall():
+            owners[canonical[int(item_id)]].add(int(player_id))
+    return owners
+
+
+def _undated_owners(session, group_id: int, catalog: dict, claims: dict[int, dict],
+                    player_ids: Optional[list[int]]) -> dict[int, set[int]]:
+    """:func:`owned_items` for the slots an all-time board has no claim for.
+
+    Shared slots are left out: owning a gilded platebody does not say which
+    clue tier it came from, the same reason supplements never fill them.
+    """
+    empty = {
+        item["item_id"] for section in catalog["sections"] for item in section["items"]
+        if item.get("slot_id", item["item_id"]) == item["item_id"]
+        and item["item_id"] not in claims
+    }
+    if not empty:
+        return {}
+    if player_ids is None:
+        player_ids = visible_group_player_ids(session, group_id)
+    if len(player_ids) > MAX_ROSTER:
+        return {}
+    return owned_items(session, empty, player_ids, catalog["canonical"])
+
+
 def attach_npc_keys(session, claims: list[dict], catalog: dict) -> None:
     """Set ``npc_key`` on the drop claims of shared items (see
     :func:`scope_shared_items`). One small ``npc_list`` read for the distinct
@@ -596,12 +656,15 @@ def _player_names(session, player_ids: set[int]) -> dict[int, str]:
 
 def build_payload(session, group_id: int, period: str,
                   catalog: Optional[dict] = None,
-                  cursor: Optional[dict] = None) -> dict:
+                  cursor: Optional[dict] = None,
+                  player_ids: Optional[list[int]] = None) -> dict:
     """Assemble the board for one group over one period, from the ledger.
 
     Cheap by construction: one indexed read of ``clan_log_firsts`` plus a name
-    lookup. Nothing here touches ``drops``, which is what lets the page and the
-    image render from a stored snapshot.
+    lookup, and on the all-time board two indexed reads for what members own
+    (:func:`owned_items`; ``player_ids`` saves it a roster read). Nothing here
+    touches ``drops``, which is what lets the page and the image render from a
+    stored snapshot.
     """
     if not is_valid_period(period):
         raise ValueError(f"bad period: {period!r}")
@@ -641,7 +704,13 @@ def build_payload(session, group_id: int, period: str,
                 "source": source, "proof": proof,
             })
 
-    names = _player_names(session, {c["player_id"] for c in claims.values()})
+    owned = (_undated_owners(session, group_id, catalog, claims, player_ids)
+             if period == PERIOD_ALL else {})
+    names = _player_names(
+        session,
+        {c["player_id"] for c in claims.values()}
+        | {next(iter(o)) for o in owned.values() if len(o) == 1},
+    )
     group_name = session.execute(
         text("SELECT group_name FROM groups WHERE group_id = :gid"), {"gid": group_id}
     ).scalar()
@@ -654,13 +723,25 @@ def build_payload(session, group_id: int, period: str,
         items = []
         section_obtained = 0
         for item in section["items"]:
-            claim = claims.get(item.get("slot_id", item["item_id"]))
+            slot_id = item.get("slot_id", item["item_id"])
+            claim = claims.get(slot_id)
+            owners = owned.get(slot_id) if claim is None else None
             entry = {
                 "item_id": item["item_id"],
                 "name": item["name"],
-                "obtained": claim is not None,
+                "obtained": claim is not None or bool(owners),
                 "attributable": item["attributable"],
             }
+            if owners:
+                # Owned, date unknown: no `at`, so it is never a recent unlock,
+                # and named only when there is one owner, because nothing says
+                # which of several was first.
+                section_obtained += 1
+                entry.update({"undated": True, "count": len(owners),
+                              "shared": len(owners) > 1})
+                if len(owners) == 1:
+                    owner = next(iter(owners))
+                    entry.update({"by": names.get(owner), "player_id": owner})
             if claim:
                 section_obtained += 1
                 entry.update({
@@ -847,7 +928,8 @@ def refresh_group(session, group_id: int, catalog: Optional[dict] = None,
 
     for period in (periods or current_periods()):
         payload = build_payload(session, group_id, period, catalog=catalog,
-                                cursor=cursor if period == PERIOD_ALL else None)
+                                cursor=cursor if period == PERIOD_ALL else None,
+                                player_ids=player_ids)
         save_board(session, group_id, period, payload)
 
     return {"mode": mode, **stats}
