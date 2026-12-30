@@ -20,7 +20,7 @@ def _load(name, rel):
 
 prizes = _load("_prizes_banner_ut", "services/event_prizes.py")
 layouts = _load("_layouts_banner_ut", "services/event_message_layouts.py")
-migration = _load("_web197a_ut", "alembic/versions/web197a_lead_change_layout.py")
+migration = _load("_web199a_ut", "alembic/versions/web199a_lead_change_layout.py")
 
 
 class TestPotLine:

@@ -100,6 +100,8 @@ class ClanLogSection(Base):
     npc_keys = Column(Text, nullable=True)
     sort_order = Column(Integer, nullable=False, default=0, server_default="0")
     enabled = Column(Boolean, nullable=False, default=True, server_default="1")
+    # Off until a clan turns it on (web196a). See services/clan_log.group_catalog.
+    optional = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime, nullable=False, server_default=func.now())
     updated_at = Column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()

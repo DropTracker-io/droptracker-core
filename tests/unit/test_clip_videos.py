@@ -30,7 +30,7 @@ def setup(root, s, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cv, "utcnow", lambda: NOW)
     from utils import group_config
     monkeypatch.setattr(group_config, "get", lambda s, group_id, key, default=None:
-                        "1" if group_id == 5 and key == cv.SETTING else None)
+                        "0" if group_id == 6 and key == cv.SETTING else None)
     monkeypatch.setattr(cv, "_next_wake", datetime.min)
     monkeypatch.setattr(cv, "_next_sync", datetime.min)
     monkeypatch.setattr(cv, "_next_prune", datetime.max)
@@ -129,6 +129,17 @@ def test_a_message_without_a_clip_is_let_go(s, monkeypatch):  # noqa: F811
     post = note(s, created_at=NOW - timedelta(minutes=31))
     cv.tick(s)
     assert post.status == "expired"
+
+
+def test_a_new_message_does_not_wait_behind_others(s, monkeypatch):  # noqa: F811
+    """With every clan on, hundreds of posts wait for clips that never come."""
+    monkeypatch.setattr(cv, "_fly", lambda *a, **k: [])
+    s.add_all([ClipPost(group_id=5, player_id=9, channel_id="1", message_id=str(i), guids='["x"]',
+                        status="waiting", tries=0, created_at=NOW) for i in range(400)])
+    s.commit()
+    post, clip_id = note(s), upload(s)
+    cv.tick(s)
+    assert (post.status, post.clip_id) == ("matched", clip_id)
 
 
 def test_a_deleted_clip_is_not_posted(root, s, monkeypatch):  # noqa: F811

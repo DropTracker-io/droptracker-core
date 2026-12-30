@@ -431,6 +431,15 @@ if "services.status_metrics" not in sys.modules:
     sys.modules["services.status_metrics"] = _mod
     _spec.loader.exec_module(_mod)
 
+# services/bot_presence.py — the homepage bot card's figures. Same contract as
+# status_metrics.
+_BOT_PRESENCE_PATH = _Path(__file__).resolve().parent.parent / "services" / "bot_presence.py"
+if "services.bot_presence" not in sys.modules:
+    _spec = _importlib_util.spec_from_file_location("services.bot_presence", _BOT_PRESENCE_PATH)
+    _mod = _importlib_util.module_from_spec(_spec)
+    sys.modules["services.bot_presence"] = _mod
+    _spec.loader.exec_module(_mod)
+
 # services/split_observer.py — TEMP split-source observation counters. Stdlib-
 # only module imports (Redis access is lazy and injectable), same contract as
 # status_metrics; its tests assert counters/bucketing against a fake Redis.

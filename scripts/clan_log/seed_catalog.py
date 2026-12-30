@@ -25,6 +25,10 @@ Usage
     # write it
     python -m scripts.clan_log.seed_catalog --apply
 
+    # only the optional sections: leaves the default board, and so every
+    # clan's stored board, exactly as it is
+    python -m scripts.clan_log.seed_catalog --optional-only --apply
+
     # what does the wiki know about that the catalog is missing?
     python -m scripts.clan_log.seed_catalog --suggest
 """
@@ -43,8 +47,10 @@ from db.models.base import Session  # noqa: E402
 from db.models.clan_log import ClanLogItem, ClanLogSection  # noqa: E402
 from scripts.clan_log.catalog_source import (  # noqa: E402
     base_item_name,
+    keep_optional_off_the_board,
     norm,
     pick_slot_ids,
+    repeated_names,
 )
 from scripts.clan_log.catalog_spec import (  # noqa: E402
     CATEGORY_ORDER,
@@ -98,12 +104,16 @@ def build_catalog(session, notes: list[str], structure: dict | None = None) -> l
                      | {i["item_id"] for s in sections for i in s["items"]}
                      | set(stored_for.values()))
     counts = _drop_counts(session, all_ids)
+    same_name = repeated_names(sections)
 
     for section in sections:
         resolved, seen = [], set()
         for item in section["items"]:
             drawn = item["item_id"]
-            candidates = set(by_base.get(norm(base_item_name(item["item_name"])), set()))
+            name = norm(base_item_name(item["item_name"]))
+            # 26 different "Ancient page" slots: only the id tells them apart.
+            candidates = (set() if section.get("optional") and name in same_name
+                          else set(by_base.get(name, set())))
             if drawn in stored_for:
                 candidates.add(stored_for[drawn])
             if item["source_hint"] == SOURCE_PET:
@@ -121,11 +131,14 @@ def build_catalog(session, notes: list[str], structure: dict | None = None) -> l
                 notes.append(f"[{section['label']}] {item['item_name']}: no drop on record yet")
             resolved.append({**item, "item_id": primary, "variant_item_ids": variants})
         section["resolved"] = resolved
+    keep_optional_off_the_board(sections, notes)
     return sections
 
 
-def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
-    """Upsert sections + items, disabling what the spec dropped.
+def apply_catalog(session, sections: list[dict], apply: bool,
+                  optional_only: bool = False) -> dict:
+    """Upsert sections + items, disabling what the spec dropped. With
+    ``optional_only`` no default section is written, updated or disabled.
 
     With ``apply=False`` nothing is written; the stats say what would change.
     """
@@ -136,6 +149,8 @@ def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
     wanted_slugs = {s["slug"] for s in sections}
 
     for index, section in enumerate(sections):
+        if optional_only and not section.get("optional"):
+            continue
         row = rows_by_slug.get(section["slug"])
         sort_order = order_of.get(section["category"], len(CATEGORY_ORDER)) * 1000 + index
         npc_keys = json.dumps(section["npc_keys"])
@@ -147,17 +162,20 @@ def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
             row = ClanLogSection(
                 slug=section["slug"], label=section["label"], category=section["category"],
                 npc_keys=npc_keys, sort_order=sort_order, enabled=True,
+                optional=bool(section.get("optional")),
             )
             session.add(row)
             session.flush()
         elif (row.label != section["label"] or row.category != section["category"]
-              or row.npc_keys != npc_keys or row.sort_order != sort_order):
+              or row.npc_keys != npc_keys or row.sort_order != sort_order
+              or bool(row.optional) != bool(section.get("optional"))):
             stats["sections_updated"] += 1
             if apply:
                 row.label = section["label"]
                 row.category = section["category"]
                 row.npc_keys = npc_keys
                 row.sort_order = sort_order
+                row.optional = bool(section.get("optional"))
 
         existing = {
             int(i.item_id): i
@@ -197,7 +215,7 @@ def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
                     current.enabled = False
 
     for slug, row in rows_by_slug.items():
-        if slug not in wanted_slugs and row.enabled:
+        if slug not in wanted_slugs and row.enabled and (row.optional or not optional_only):
             stats["sections_disabled"] += 1
             if apply:
                 row.enabled = False
@@ -247,6 +265,8 @@ def suggest_gaps(session, limit: int = 40) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Seed the Clan Log catalog")
     parser.add_argument("--apply", action="store_true", help="write (default: dry run)")
+    parser.add_argument("--optional-only", action="store_true",
+                        help="leave the default sections alone")
     parser.add_argument("--suggest", action="store_true",
                         help="list rare wiki lines the catalog is missing")
     parser.add_argument("--show", action="store_true", help="print every section")
@@ -262,19 +282,22 @@ def main() -> int:
         notes: list[str] = []
         sections = build_catalog(session, notes)
         total_items = sum(len(s["resolved"]) for s in sections)
-        print(f"catalog: {len(sections)} sections / {total_items} items")
+        optional = [s for s in sections if s.get("optional")]
+        print(f"catalog: {len(sections)} sections / {total_items} items, of which optional: "
+              f"{len(optional)} / {sum(len(s['resolved']) for s in optional)}")
 
         if args.show:
             for s in sections:
                 names = ", ".join(i["item_name"] for i in s["resolved"])
-                print(f"  [{s['category']}] {s['label']} ({len(s['resolved'])}): {names}")
+                mark = " (optional)" if s.get("optional") else ""
+                print(f"  [{s['category']}] {s['label']}{mark} ({len(s['resolved'])}): {names}")
 
         if notes:
             print(f"\n{len(notes)} notes:")
             for note in notes:
                 print("  ", note)
 
-        stats = apply_catalog(session, sections, args.apply)
+        stats = apply_catalog(session, sections, args.apply, args.optional_only)
         print("\n" + ("APPLIED" if args.apply else "DRY RUN") + ":", stats)
         if args.apply:
             session.commit()

@@ -9,8 +9,8 @@ import json
 import sqlalchemy as sa
 from alembic import op
 
-revision = "web197a_lead_change_layout"
-down_revision = "web196a_event_banner"
+revision = "web199a_lead_change_layout"
+down_revision = "web198a_event_banner"
 branch_labels = depends_on = None
 
 VIA = {"type": "text", "content": "{lead_via_line}"}

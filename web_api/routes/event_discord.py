@@ -1519,7 +1519,7 @@ async def apply_event_server(guild_id: str):
 
 
 # --------------------------------------------------------------------------- #
-# Banner (web196a)
+# Banner (web198a)
 # --------------------------------------------------------------------------- #
 def _set_banner(event_id: int, user_id: int, url) -> dict:
     with db_session() as s:

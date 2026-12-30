@@ -840,11 +840,17 @@ def _milestones(session, player_id: int, year: int, through: Optional[date]) -> 
             "top": [{"name": n, "icon_url": i, "count": int(c)} for n, i, c in badges[:6]],
         }
 
-    row = _scalar(session,
-        "SELECT COUNT(*) FROM clan_log_firsts WHERE player_id = :p "
+    from services.clan_log import optional_slot_ids
+
+    slots = _rows(session,
+        "SELECT item_id FROM clan_log_firsts WHERE player_id = :p "
         "AND obtained_at >= :s AND obtained_at < :e", p)
-    if row and row[0]:
-        out["clan_log_firsts"] = int(row[0])
+    if slots:
+        # Optional pages (easy clues, minigames) are not firsts worth a slide.
+        optional = optional_slot_ids(session)
+        count = sum(1 for (slot,) in slots if int(slot) not in optional)
+        if count:
+            out["clan_log_firsts"] = count
 
     names = _rows(session,
         "SELECT old_name FROM player_name_changes WHERE player_id = :p "

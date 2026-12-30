@@ -20,6 +20,7 @@ import sys
 from monitor.sdnotifier import SystemdWatchdog
 
 from sqlalchemy import text
+from services import bot_presence
 from services.notification_service import NotificationService
 from services.channel_names import ChannelNames
 from services.channel_cache import REFRESH_REQUEST_KEY as CHANNEL_REFRESH_REQUEST_KEY
@@ -1149,6 +1150,10 @@ async def create_tasks():
     drain_channel_cache_requests.start()
     print("Starting heartbeat monitoring...")
     heartbeat_check.start()
+    bot_presence_beat.start()
+    asyncio.create_task(bot_presence_beat())
+    bot_presence_sync.start()
+    asyncio.create_task(bot_presence_sync())
     notification_force.start()
     drain_discord_outbox.start()
     activity_launch_cards.start()
@@ -1780,6 +1785,8 @@ async def cache_bot_guilds():
         guilds = await _fetch_bot_guilds_rest()
         redis_client.setex("bot:guilds", 900, json.dumps(guilds))
         print(f"Cached bot:guilds ({len(guilds)} guilds).")
+        # Outlives the 15-minute cache above, for the homepage's bot card.
+        bot_presence.record_guild_count(len(guilds))
     except Exception as e:
         print(f"Couldn't refresh bot:guilds: {e}")
         return
@@ -1880,6 +1887,24 @@ async def notification_force():
 
 
 
+
+
+@Task.create(IntervalTrigger(seconds=15))
+async def bot_presence_beat():
+    """Record that the gateway connection is up (services/bot_presence.py):
+    the online dot and 30-day uptime on the homepage's bot card."""
+    if bot.is_ready:
+        await asyncio.to_thread(bot_presence.beat)
+
+
+@Task.create(IntervalTrigger(minutes=5))
+async def bot_presence_sync():
+    """Keep the uptime history in the database too, and restore it from there
+    if Redis ever lost it."""
+    try:
+        await asyncio.to_thread(bot_presence.sync)
+    except Exception as e:
+        print(f"Couldn't sync the bot uptime history: {e}")
 
 
 @Task.create(IntervalTrigger(seconds=60))

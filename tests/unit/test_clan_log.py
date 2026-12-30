@@ -486,3 +486,269 @@ def test_a_prefetched_rebuild_takes_its_roster_share_and_tails_without_double_co
     assert row["player_count"] == 1        # player 99 is not on this roster
     # The shared prefetch list is never written into.
     assert "npc_key" not in prefetched["claims"][0]
+
+
+# --------------------------------------------------------------------------- #
+# Slots members own from before tracking (suggestion #308)
+# --------------------------------------------------------------------------- #
+class _BoardSession:
+    """Answers build_payload's reads from canned rows."""
+
+    def __init__(self, ledger=(), pets=(), clog=()):
+        self.ledger, self.pets, self.clog = list(ledger), list(pets), list(clog)
+        self.sql = []
+
+    def execute(self, statement, params=None):
+        sql, params = str(statement), params or {}
+        self.sql.append(sql)
+        rows = []
+        if "FROM clan_log_firsts" in sql:
+            rows = self.ledger
+        elif "FROM player_pets" in sql or "FROM player_clog_items" in sql:
+            source = self.pets if "player_pets" in sql else self.clog
+            rows = [r for r in source
+                    if r[0] in params["items"] and r[1] in params["players"]]
+        elif "FROM players" in sql:
+            rows = [(pid, f"p{pid}") for pid in params["ids"]]
+
+        class _Result:
+            def fetchall(self_inner):
+                return rows
+
+            def scalar(self_inner):
+                return "Clan"
+
+        return _Result()
+
+
+def _board_catalog():
+    def item(item_id, source="drop", slot=None):
+        return {"item_id": item_id, "name": f"i{item_id}", "attributable": source == "drop",
+                "source": source, "slot_id": slot or item_id}
+
+    return {
+        "version": "v", "scoped": {300: {"a": -300}},
+        "canonical": {100: 100, 101: 100, 200: 200, 300: 300, 400: 400},
+        "sections": [{"slug": "s", "label": "S", "category": "bosses", "npc_keys": [],
+                      "items": [item(100), item(200, "pet"), item(300, slot=-300), item(400)]}],
+    }
+
+
+def _board(session, period="all", players=(1, 2)):
+    payload = clan_log.build_payload(session, 5, period, catalog=_board_catalog(),
+                                     player_ids=list(players))
+    return payload, {i["item_id"]: i for i in payload["sections"][0]["items"]}
+
+
+def test_an_undated_pet_fills_the_all_time_slot_without_a_date():
+    payload, items = _board(_BoardSession(pets=[(200, 1)]))
+    assert items[200]["obtained"] and items[200]["undated"]
+    assert items[200]["by"] == "p1" and items[200]["count"] == 1
+    assert "at" not in items[200]
+    assert payload["summary"]["obtained"] == 1
+    assert payload["recent"] == []      # never a "latest unlock"
+
+
+def test_a_synced_collection_log_fills_a_slot_through_its_variant_id():
+    _, items = _board(_BoardSession(clog=[(101, 1), (100, 2)]))
+    assert items[100]["count"] == 2 and items[100]["shared"]
+    # Several owners and no dates: nobody can be named as first.
+    assert "by" not in items[100]
+
+
+def test_the_same_owner_in_both_sources_counts_once():
+    _, items = _board(_BoardSession(pets=[(200, 1)], clog=[(200, 1)]))
+    assert items[200]["count"] == 1 and not items[200]["shared"]
+
+
+def test_ownership_never_replaces_a_dated_claim():
+    ledger = [(200, "2026-08", 2, datetime(2026, 8, 3), "pet", None, 1, 1)]
+    _, items = _board(_BoardSession(ledger=ledger, pets=[(200, 1)]))
+    assert items[200]["by"] == "p2" and items[200]["at"].startswith("2026-08-03")
+    assert "undated" not in items[200]
+
+
+def test_ownership_never_fills_a_shared_slot_or_counts_non_members():
+    _, items = _board(_BoardSession(clog=[(300, 1), (400, 99)]))
+    assert not items[300]["obtained"]
+    assert not items[400]["obtained"]
+
+
+@pytest.mark.parametrize("period", ["2026", "2026-08"])
+def test_ownership_never_fills_a_dated_window(period):
+    session = _BoardSession(pets=[(200, 1)], clog=[(100, 1)])
+    payload, _ = _board(session, period)
+    assert payload["summary"]["obtained"] == 0
+    assert not any("player_clog_items" in sql for sql in session.sql)
+
+
+def test_an_oversized_roster_skips_the_ownership_reads():
+    session = _BoardSession(pets=[(200, 1)])
+    payload, _ = _board(session, players=range(1, clan_log.MAX_ROSTER + 2))
+    assert payload["summary"]["obtained"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# Sections a clan turns on and off (suggestion #112)
+# --------------------------------------------------------------------------- #
+def _full_catalog():
+    def section(sid, slug, items, optional=False, npc_keys=()):
+        return {"id": sid, "slug": slug, "label": slug, "category": "misc",
+                "optional": optional, "npc_keys": list(npc_keys),
+                "items": [{"item_id": i, "name": f"i{i}", "attributable": True,
+                           "source": src, "slot_id": i} for i, src in items]}
+
+    sections = [
+        section(1, "boss", [(100, "drop"), (200, "pet")]),
+        section(2, "elite", [(300, "drop")], npc_keys=["elite"]),
+        section(3, "master", [(300, "drop")], npc_keys=["master"]),
+        section(4, "easy", [(500, "drop"), (510, "drop")], True, ["easy"]),
+        section(5, "beginner", [(500, "drop")], True, ["beginner"]),
+        section(6, "trawler", [(600, "clog")], True),
+        section(7, "aerial", [(600, "clog"), (610, "pet")], True),
+    ]
+    canonical = {i: i for i in (100, 200, 300, 500, 510, 600, 610)}
+    canonical[101] = 100
+    canonical[511] = 510
+    return {"sections": sections, "canonical": canonical, "version": "core",
+            "scoped": clan_log.scope_shared_items(sections)}
+
+
+def _view(raw=""):
+    return clan_log.catalog_for(_full_catalog(), clan_log.parse_section_choices(raw))
+
+
+def test_the_default_view_has_no_optional_sections_and_the_core_version():
+    view = _view()
+    assert [s["slug"] for s in view["sections"]] == ["boss", "elite", "master"]
+    assert view["version"] == view["ledger_version"] == view["core_version"] == "core"
+    assert set(view["canonical"]) == {100, 101, 200, 300}
+    assert view["optional_ids"] == set()
+
+
+def test_turning_a_section_on_tracks_its_items_and_changes_both_versions():
+    view = _view("+easy")
+    assert [s["slug"] for s in view["sections"]] == ["boss", "elite", "master", "easy"]
+    assert view["optional_ids"] == {500, 510, 511}
+    assert view["version"] == view["ledger_version"] != "core"
+    assert view["core_version"] == "core"
+
+
+def test_hiding_a_default_section_keeps_tracking_it():
+    view = _view("-boss")
+    assert [s["slug"] for s in view["sections"]] == ["elite", "master"]
+    assert 100 in view["canonical"] and view["pet_ids"] == [200]
+    assert view["ledger_version"] == "core" != view["version"]
+
+
+def test_unknown_and_malformed_choices_are_ignored():
+    assert _view("+gone,-gone,easy, ,+")["sections"] == _view()["sections"]
+
+
+def test_shared_optional_items_are_scoped_only_when_every_page_has_a_source():
+    scoped = _full_catalog()["scoped"]
+    assert set(scoped) == {300, 500}          # two clue tiers each
+    assert 600 not in scoped                  # no source: both pages fill
+    # Stable whichever of the two pages a clan has on.
+    slot = _view("+easy")["sections"][-1]["items"][0]["slot_id"]
+    assert slot == _view("+easy,+beginner")["sections"][-2]["items"][0]["slot_id"] < 0
+
+
+def test_a_rollup_claim_counts_every_drop_it_stands_for():
+    claim = {**_claim(100, 7, datetime(2026, 8, 1)), "count": 12}
+    row = clan_log.fold_claims([claim], {100: 100})[(100, "2026-08")]
+    assert row["obtained_count"] == 12 and row["player_count"] == 1
+
+
+def _refresh(monkeypatch, choices, cursor, full=False):
+    """Which reads one refresh does for a clan with these choices."""
+    calls = []
+    catalog = {"full": _full_catalog()}
+    stored = {"catalog_version": "core", "cursor": cursor} if cursor is not None else None
+    monkeypatch.setattr(clan_log, "section_choices",
+                        lambda s, g: clan_log.parse_section_choices(choices))
+    monkeypatch.setattr(clan_log, "visible_group_player_ids", lambda s, g: [1, 2])
+    monkeypatch.setattr(clan_log, "load_board", lambda s, g, p: stored)
+    monkeypatch.setattr(clan_log, "_max_id", lambda *a: 9)
+    monkeypatch.setattr(clan_log, "rebuild_group",
+                        lambda *a, **k: calls.append("rebuild") or {})
+    monkeypatch.setattr(clan_log, "_tail_group", lambda *a, **k: calls.append("tail") or {})
+    monkeypatch.setattr(clan_log, "backfill_optional",
+                        lambda *a, **k: calls.append("optional") or {})
+    saved = {}
+    monkeypatch.setattr(clan_log, "build_payload",
+                        lambda s, g, p, catalog, cursor, player_ids: {"cursor": cursor})
+    monkeypatch.setattr(clan_log, "save_board",
+                        lambda s, g, p, payload: saved.setdefault(p, payload))
+    clan_log.refresh_group(None, 5, catalog=catalog, full=full)
+    return calls, saved["all"]["cursor"]
+
+
+def test_a_board_from_before_sections_existed_is_not_rebuilt(monkeypatch):
+    roster = clan_log.roster_hash([1, 2])
+    calls, cursor = _refresh(monkeypatch, "", {"roster_hash": roster, "drop_id": 5})
+    assert calls == ["tail"]
+    assert cursor["ledger_version"] == cursor["core_version"] == "core"
+
+
+def test_turning_a_section_on_reads_only_that_sections_history_once(monkeypatch):
+    roster = clan_log.roster_hash([1, 2])
+    calls, cursor = _refresh(monkeypatch, "+easy", {"roster_hash": roster, "drop_id": 5})
+    assert calls == ["tail", "optional"]
+    calls, _ = _refresh(monkeypatch, "+easy", cursor)
+    assert calls == ["tail"]
+
+
+def test_a_roster_change_still_rebuilds_everything(monkeypatch):
+    calls, _ = _refresh(monkeypatch, "+easy", {"roster_hash": "old"})
+    assert calls == ["rebuild"]
+
+
+@pytest.mark.parametrize("choices,ledger,period,expect_fresh,expect_storable", [
+    ("", "core", "2026", False, False),        # nothing changed
+    ("-boss", "core", "2026", True, True),     # hidden: ledger already complete
+    ("-boss", "core", "all", True, False),     # the sweep owns the all-time board
+    ("+easy", "core", "2026", True, False),    # history not brought in yet
+])
+def test_a_settings_change_shows_at_once(monkeypatch, choices, ledger, period,
+                                         expect_fresh, expect_storable):
+    stored = {"catalog_version": "core", "cursor": {"ledger_version": ledger}}
+    monkeypatch.setattr(clan_log, "load_board", lambda s, g, p: stored)
+    monkeypatch.setattr(clan_log, "group_catalog", lambda s, g: _view(choices))
+    monkeypatch.setattr(clan_log, "build_payload", lambda *a, **k: {"fresh": True})
+    board, storable = clan_log.current_board(None, 5, period)
+    assert ("fresh" in board) is expect_fresh and storable is expect_storable
+
+
+def test_spec_optional_pages_never_repeat_the_default_board(spec_sections):
+    default = [s for s in spec_sections if not s["optional"]]
+    optional = [s for s in spec_sections if s["optional"]]
+    on_board = {i["item_id"] for s in default for i in s["items"]}
+    assert not {i["item_id"] for s in optional for i in s["items"]} & on_board
+    labels = {s["label"] for s in optional}
+    assert {"Beginner", "Easy", "Medium", "Hard", "Shared rewards", "Castle Wars",
+            "Forestry", "Slayer (the rest)"} <= labels
+    # Appended after the default board, so its order and version stay put.
+    assert spec_sections[:len(default)] == default
+
+
+def test_seeding_never_lets_an_optional_slot_claim_a_default_id():
+    def slot(item_id, variants=()):
+        return {"item_id": item_id, "item_name": str(item_id),
+                "variant_item_ids": list(variants)}
+
+    sections = [
+        {"label": "Boss", "resolved": [slot(1, [2])]},
+        {"label": "Page", "optional": True, "resolved": [slot(2), slot(3, [1, 4])]},
+    ]
+    catalog_source.keep_optional_off_the_board(sections, [])
+    assert sections[1]["resolved"] == [slot(3, [4])]
+
+
+def test_slots_sharing_a_name_are_told_apart_by_id():
+    sections = [{"items": [{"item_id": 1, "item_name": "Ancient page"},
+                           {"item_id": 2, "item_name": "Ancient page"},
+                           {"item_id": 3, "item_name": "Lamp (empty)"},
+                           {"item_id": 4, "item_name": "Rope"}]},
+                {"items": [{"item_id": 4, "item_name": "Rope"}]}]
+    assert catalog_source.repeated_names(sections) == {"ancient page"}

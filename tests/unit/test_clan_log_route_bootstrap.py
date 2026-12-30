@@ -37,7 +37,8 @@ class _Session:
 def board(monkeypatch):
     """Drive `_board` against a stubbed services.clan_log, reporting side effects."""
 
-    def _run(*, stored=None, ledger=(), roster=(), period="all", group_id=7):
+    def _run(*, stored=None, ledger=(), roster=(), period="all", group_id=7,
+             storable=False):
         calls = {"built": [], "saved": [], "session": _Session()}
 
         stub = types.ModuleType("services.clan_log")
@@ -45,7 +46,7 @@ def board(monkeypatch):
         stub.is_valid_period = lambda p: p == "all" or (
             len(p) in (4, 7) and p.replace("-", "").isdigit()
         )
-        stub.load_board = lambda s, gid, p: stored
+        stub.current_board = lambda s, gid, p: (stored, storable)
         stub.ledger_periods = lambda s, gid: list(ledger)
         stub.visible_group_player_ids = lambda s, gid: list(roster)
 
@@ -82,6 +83,13 @@ def test_a_stored_board_is_returned_untouched(board):
     calls = board(stored={"summary": {"obtained": 12, "total": 326}}, ledger=["all"])
     assert calls["result"]["summary"]["obtained"] == 12
     assert calls["built"] == [] and calls["saved"] == []
+
+
+def test_a_board_rebuilt_for_new_sections_is_stored_when_complete(board):
+    fresh = {"summary": {"obtained": 13, "total": 400}}
+    calls = board(stored=fresh, ledger=["all"], period="2026-08", storable=True)
+    assert calls["result"] is fresh
+    assert calls["saved"] == [(7, "2026-08")] and calls["session"].commits == 1
 
 
 def test_a_period_the_ledger_answers_for_is_built_and_stored(board):

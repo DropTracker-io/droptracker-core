@@ -472,8 +472,13 @@ def _clan_log_firsts(session, group_id: int, year: int,
         "      WHERE group_id = :g GROUP BY item_id) x "
         "  ON x.item_id = f.item_id AND x.m = f.month "
         "WHERE f.group_id = :g AND f.month <= :last", {"g": group_id, "last": last})
+    from services.clan_log import optional_slot_ids
+
+    optional = optional_slot_ids(session)
     firsts = {}
     for item, month, pid, at in rows:
+        if int(item) in optional:
+            continue
         firsts[int(item)] = {"player_id": int(pid), "year": int(str(month)[:4]), "at": at}
     this_year = {i: f for i, f in firsts.items() if f["year"] == year}
     if not this_year:

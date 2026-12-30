@@ -2,7 +2,8 @@
 
 A clip is a small recording (``db.player_clips``). A video of it is made only
 
-* for a notification in a clan that has ``post_clip_videos`` on (``post``),
+* for a notification in a clan that has ``post_clip_videos`` on, which it is
+  unless the clan turned it off (``post``),
 * when the clip's owner asks and their browser cannot make one (``request``),
 * for a Bug Tester's upload while the ``clip_auto_videos`` flag is on
   (``tester``).
@@ -133,7 +134,7 @@ def record_post(s, *, group_id, player_id, notification_type, guids, guild_id,
     if (notification_type not in POST_TYPES or not guids or player_id is None
             or group_id is None or group_id in SHARED_GROUPS or not guild_id):
         return False
-    if not group_config.is_truthy(group_config.get(s, group_id, SETTING)):
+    if not group_config.is_truthy(group_config.get_effective(s, group_id, SETTING)):
         return False
     if not switched_on():
         return False
@@ -157,19 +158,20 @@ def _clip_guids(clip) -> set:
 def match_posts(s, now: datetime) -> None:
     from db.models import ClipPost, PlayerClip
 
-    waiting = s.query(ClipPost).filter(ClipPost.status == "waiting").order_by(ClipPost.id).limit(200).all()
-    if not waiting:
-        return
+    # Nearly every notification waits here for a clip that never comes, so
+    # start from the few players who sent one: reading the oldest posts first
+    # would keep a new one waiting behind hundreds of others.
     found = (s.query(PlayerClip)
-             .filter(PlayerClip.player_id.in_({p.player_id for p in waiting}),
-                     PlayerClip.created_at >= now - CLIP_WAIT - timedelta(minutes=10)).all())
+             .filter(PlayerClip.created_at >= now - CLIP_WAIT - timedelta(minutes=10)).all())
+    waiting = (s.query(ClipPost)
+               .filter(ClipPost.status == "waiting",
+                       ClipPost.player_id.in_({c.player_id for c in found}))
+               .order_by(ClipPost.id).all()) if found else []
     known = [(c, _clip_guids(c)) for c in found]
     for post in waiting:
         guids = set(json.loads(post.guids))
         clip = next((c for c, has in known if c.player_id == post.player_id and has & guids), None)
         if clip is None:
-            if now - post.created_at > CLIP_WAIT:
-                post.status = "expired"
             continue
         post.clip_id = clip.id
         try:
@@ -177,6 +179,10 @@ def match_posts(s, now: datetime) -> None:
             post.status = "matched"
         except clips.ClipError as refused:
             post.status, post.error = "failed", refused.message
+    s.flush()
+    (s.query(ClipPost)
+     .filter(ClipPost.status == "waiting", ClipPost.created_at < now - CLIP_WAIT)
+     .update({"status": "expired"}, synchronize_session="evaluate"))
     s.commit()
 
 
@@ -383,7 +389,7 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
         render = find_render(s, post.clip_id, True)
         if s.get(PlayerClip, post.clip_id) is None:
             post.status, post.error = "failed", "the clip was deleted"
-        elif not group_config.is_truthy(group_config.get(s, post.group_id, SETTING)):
+        elif not group_config.is_truthy(group_config.get_effective(s, post.group_id, SETTING)):
             post.status, post.error = "failed", "videos were turned off"
         elif render is None or render.status == "failed":
             post.status = "failed"

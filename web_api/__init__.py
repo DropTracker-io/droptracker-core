@@ -58,6 +58,7 @@ from web_api.routes.events import events_bp
 from web_api.routes.file_transfers import file_transfers_bp
 from web_api.routes.group_admin import group_admin_bp
 from web_api.routes.group_roles import group_roles_bp
+from web_api.routes.group_audit import group_audit_bp
 from web_api.routes.group_blacklist import group_blacklist_bp
 from web_api.routes.submit_cards import submit_cards_bp
 from web_api.routes.group_always_list import group_always_list_bp
@@ -274,6 +275,7 @@ def create_app() -> Quart:
     app.register_blueprint(file_transfers_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_admin_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_roles_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(group_audit_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_blacklist_bp, url_prefix=API_PREFIX)
     app.register_blueprint(submit_cards_bp, url_prefix=API_PREFIX)
     app.register_blueprint(group_always_list_bp, url_prefix=API_PREFIX)

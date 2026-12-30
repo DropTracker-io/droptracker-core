@@ -3,8 +3,8 @@ Discord scheduled event already shows. Apply before upgrading the bot and API.""
 import sqlalchemy as sa
 from alembic import op
 
-revision = "web196a_event_banner"
-down_revision = "web195a_luck_ladder"
+revision = "web198a_event_banner"
+down_revision = "web197a_bot_uptime_days"
 branch_labels = depends_on = None
 
 

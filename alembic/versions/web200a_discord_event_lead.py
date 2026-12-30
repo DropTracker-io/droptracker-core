@@ -4,8 +4,8 @@ upgrading the bot, the events worker and the API."""
 import sqlalchemy as sa
 from alembic import op
 
-revision = "web198a_discord_event_lead"
-down_revision = "web197a_lead_change_layout"
+revision = "web200a_discord_event_lead"
+down_revision = "web199a_lead_change_layout"
 branch_labels = depends_on = None
 
 

@@ -440,7 +440,7 @@ class Event(Base):
     name = Column(String(120), nullable=False)
     description = Column(Text, nullable=True)
     status = Column(String(16), nullable=False, default="active")  # draft|active|past
-    # web196a: the 5:2 banner on the event page, also the cover of the Discord
+    # web198a: the 5:2 banner on the event page, also the cover of the Discord
     # scheduled event. Always a URL we minted (POST /events/{id}/banner).
     banner_url = Column(String(255), nullable=True)
     # EVENT_VISIBILITIES. "private" hides the event from the public site/lists —
@@ -1128,7 +1128,7 @@ class EventGuild(Base):
     sync_status = Column(String(16), nullable=False, default="pending")  # pending|synced|delete_pending|failed
     synced_at = Column(DateTime, nullable=True)
     last_error = Column(String(255), nullable=True)
-    # web196a: the banner the Discord event shows now, so an edit only sends
+    # web198a: the banner the Discord event shows now, so an edit only sends
     # the picture again when it changed. Written back by the bot.
     cover_url = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)

@@ -83,6 +83,7 @@ from .embed import GroupEmbed, Field
 from .site import GroupSite, GroupSitePage
 from .page_layout import PageLayout, LAYOUT_SCOPES
 from .group_setup import GuildBotEvent, GroupSetupAlert
+from .bot_uptime import BotUptimeDay
 from .group_bot_profile import GroupBotProfile
 from .group_notification_footer import GroupNotificationFooter
 from .guild_meta import Guild, GroupWomAssociation, GroupPersonalBestMessage, LBUpdate
@@ -383,6 +384,7 @@ __all__ = [
     "GroupSitePage",
     "PageLayout",
     "GuildBotEvent",
+    "BotUptimeDay",
     "GroupNotificationFooter",
     "GroupSetupAlert",
     "LAYOUT_SCOPES",

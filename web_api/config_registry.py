@@ -58,12 +58,15 @@ CONFIG_CATEGORIES: List[Dict[str, str]] = [
 ]
 
 # type ∈ channel | boolean | int | string | text | csv | bosslist | select
-#        | multiselect | petlist
+#        | multiselect | petlist | sectionlist
 # (bosslist stores a comma-separated boss-name list like csv; the frontend
 # renders it as a picker backed by GET /groups/{id}/pb-bosses. multiselect
 # stores comma-separated option values, in option order; its options are
 # {"value", "label"} dicts, where a select's are bare strings. petlist stores
-# a JSON array of canonical pet names, picked from the events pet catalog.)
+# a JSON array of canonical pet names, picked from the events pet catalog.
+# sectionlist stores a clan's Clan Log section choices as "+slug" (an optional
+# section turned on) and "-slug" (a default one turned off), comma-separated,
+# picked from GET /clan-log/sections and drawn on the website only.)
 GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     # --- Channels ---
     # NOTE: notification routing reads the channel_id_to_post_* keys (see
@@ -284,14 +287,15 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
     },
     # db/clip_videos.py. ``min_plugin``: can't be turned on until that plugin
     # version is out (utils/plugin_release.waiting_for). A clan that has it on
-    # already keeps it and can turn it off.
+    # already keeps it and can turn it off. On by default: a clan with no row
+    # has it on (utils/group_config.ABSENT_DEFAULTS).
     {
         "key": "post_clip_videos",
         "label": "Add video clips to notifications",
         "category": "style",
         "type": "boolean",
         "help": "When a member records a clip with the DropTracker plugin, a short video of the moment is added to the post about a minute later. The video shows nearby players and their names, but no chat. Members choose in the plugin whether they record.",
-        "default": False,
+        "default": True,
         "min_plugin": "6.1.50",
     },
     # utils/clip_card.LAYOUTS
@@ -1483,6 +1487,16 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "default": "all",
         "options": ["all", "year", "month"],
     },
+    # Which sections the board has (services/clan_log.group_catalog). Applies to
+    # the website, /clan-log and the standing message alike.
+    {
+        "key": "clan_log_sections",
+        "label": "Clan Log sections",
+        "category": "clan_log",
+        "type": "sectionlist",
+        "help": "Choose which collection log pages count towards your Clan Log. Bosses, raids and rare clue rewards are on by default; easier clues, minigames, skilling and other pages can be added.",
+        "default": "",
+    },
     # The message the bot edits. Written by the bot, not by an admin.
     {
         "key": "clan_log_message_id",
@@ -2033,6 +2047,26 @@ def coerce_multiselect(key: str, field: Dict[str, Any], value: Any) -> str:
     return ",".join(v for v in allowed if v in chosen)
 
 
+#: Every section in the catalog, chosen at once, is under 5,000 characters.
+SECTION_LIST_MAX_LENGTH = 8000
+_SECTION_CHOICE_RE = re.compile(r"[+-][a-z0-9_]{1,64}")
+
+
+def coerce_section_list(key: str, value: Any) -> str:
+    """Validate a sectionlist value and return its stored form: sorted
+    "+slug"/"-slug" entries, comma-separated, or "" for the default sections.
+    Slugs are not checked against the catalog: readers ignore unknown ones, and
+    a section can be retired after a clan chose it."""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value) > SECTION_LIST_MAX_LENGTH:
+        raise ConfigValidationError(key, f"'{key}' must be a list of sections.")
+    entries = {part.strip() for part in value.split(",") if part.strip()}
+    if not all(_SECTION_CHOICE_RE.fullmatch(e) for e in entries):
+        raise ConfigValidationError(key, f"'{key}' must be a list of sections.")
+    return ",".join(sorted(entries, key=lambda e: (e[1:], e[0])))
+
+
 def coerce_pet_list(key: str, value: Any) -> str:
     """Validate a petlist value (a list, a JSON array, or comma-separated
     names typed into the Discord panel) and return its stored form: a JSON
@@ -2145,6 +2179,9 @@ def coerce_to_storage(key: str, value: Any) -> str:
 
     if ftype == "petlist":
         return coerce_pet_list(key, value)
+
+    if ftype == "sectionlist":
+        return coerce_section_list(key, value)
 
     if key in _SNOWFLAKE_LIST_KEYS:
         return _coerce_snowflake_list(key, value)
