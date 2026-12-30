@@ -74,6 +74,7 @@ _LONG_VALUE_BASE_KEYS = {
     "notify_pet_duplicate_pets",
     "pb_notify_bosses",
     "voice_excluded_channels",
+    "clan_log_sections",
 }
 
 

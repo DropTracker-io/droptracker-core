@@ -43,8 +43,10 @@ from db.models.base import Session  # noqa: E402
 from db.models.clan_log import ClanLogItem, ClanLogSection  # noqa: E402
 from scripts.clan_log.catalog_source import (  # noqa: E402
     base_item_name,
+    keep_optional_off_the_board,
     norm,
     pick_slot_ids,
+    repeated_names,
 )
 from scripts.clan_log.catalog_spec import (  # noqa: E402
     CATEGORY_ORDER,
@@ -98,12 +100,16 @@ def build_catalog(session, notes: list[str], structure: dict | None = None) -> l
                      | {i["item_id"] for s in sections for i in s["items"]}
                      | set(stored_for.values()))
     counts = _drop_counts(session, all_ids)
+    same_name = repeated_names(sections)
 
     for section in sections:
         resolved, seen = [], set()
         for item in section["items"]:
             drawn = item["item_id"]
-            candidates = set(by_base.get(norm(base_item_name(item["item_name"])), set()))
+            name = norm(base_item_name(item["item_name"]))
+            # 26 different "Ancient page" slots: only the id tells them apart.
+            candidates = (set() if section.get("optional") and name in same_name
+                          else set(by_base.get(name, set())))
             if drawn in stored_for:
                 candidates.add(stored_for[drawn])
             if item["source_hint"] == SOURCE_PET:
@@ -121,6 +127,7 @@ def build_catalog(session, notes: list[str], structure: dict | None = None) -> l
                 notes.append(f"[{section['label']}] {item['item_name']}: no drop on record yet")
             resolved.append({**item, "item_id": primary, "variant_item_ids": variants})
         section["resolved"] = resolved
+    keep_optional_off_the_board(sections, notes)
     return sections
 
 
@@ -147,17 +154,20 @@ def apply_catalog(session, sections: list[dict], apply: bool) -> dict:
             row = ClanLogSection(
                 slug=section["slug"], label=section["label"], category=section["category"],
                 npc_keys=npc_keys, sort_order=sort_order, enabled=True,
+                optional=bool(section.get("optional")),
             )
             session.add(row)
             session.flush()
         elif (row.label != section["label"] or row.category != section["category"]
-              or row.npc_keys != npc_keys or row.sort_order != sort_order):
+              or row.npc_keys != npc_keys or row.sort_order != sort_order
+              or bool(row.optional) != bool(section.get("optional"))):
             stats["sections_updated"] += 1
             if apply:
                 row.label = section["label"]
                 row.category = section["category"]
                 row.npc_keys = npc_keys
                 row.sort_order = sort_order
+                row.optional = bool(section.get("optional"))
 
         existing = {
             int(i.item_id): i
@@ -262,12 +272,15 @@ def main() -> int:
         notes: list[str] = []
         sections = build_catalog(session, notes)
         total_items = sum(len(s["resolved"]) for s in sections)
-        print(f"catalog: {len(sections)} sections / {total_items} items")
+        optional = [s for s in sections if s.get("optional")]
+        print(f"catalog: {len(sections)} sections / {total_items} items, of which optional: "
+              f"{len(optional)} / {sum(len(s['resolved']) for s in optional)}")
 
         if args.show:
             for s in sections:
                 names = ", ".join(i["item_name"] for i in s["resolved"])
-                print(f"  [{s['category']}] {s['label']} ({len(s['resolved'])}): {names}")
+                mark = " (optional)" if s.get("optional") else ""
+                print(f"  [{s['category']}] {s['label']}{mark} ({len(s['resolved'])}): {names}")
 
         if notes:
             print(f"\n{len(notes)} notes:")

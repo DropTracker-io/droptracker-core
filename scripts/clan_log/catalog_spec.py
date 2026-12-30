@@ -16,6 +16,9 @@ Selection rules, as agreed with the owner on 2026-10-19:
   quest tablets, and rewards that are bought or awarded rather than dropped.
 * Clues show the mega rares plus the elite and master cosmetics, one section
   per in-game page.
+* Every other collection log page is an *optional* section (suggestion #112):
+  off until a clan turns it on. It lists only what the default board does not,
+  so no slot is counted twice and nothing on a default board changes.
 * Slots that only a collection-log sync can prove are kept when notable
   (``CLOG_ONLY``), and are never treated as evidence that a slot is missing.
 
@@ -154,6 +157,10 @@ NPC_EXTRAS = {
     "Elite": ["Clue Scroll (Elite)"],
     "Master (rare)": ["Clue Scroll (Master)"],
     "Master": ["Clue Scroll (Master)"],
+    "Beginner": ["Clue Scroll (Beginner)"],
+    "Easy": ["Clue Scroll (Easy)"],
+    "Medium": ["Clue Scroll (Medium)"],
+    "Hard": ["Clue Scroll (Hard)"],
 }
 # Section labels that are not themselves an NPC name.
 NO_SELF_KEY = frozenset({
@@ -166,7 +173,7 @@ NO_SELF_KEY = frozenset({
 
 CATEGORY_ORDER = [
     "raids", "gwd", "desert_treasure", "bosses", "slayer", "wilderness",
-    "group_bosses", "skilling_bosses", "clues", "misc",
+    "group_bosses", "skilling_bosses", "clues", "misc", "minigames", "activities",
 ]
 
 CATEGORY_LABELS = {
@@ -180,6 +187,8 @@ CATEGORY_LABELS = {
     "skilling_bosses": "Skilling bosses",
     "clues": "Treasure Trails",
     "misc": "Miscellaneous",
+    "minigames": "Minigames",
+    "activities": "Skilling and other",
 }
 
 BOSS_PAGES = [
@@ -216,6 +225,30 @@ CLUE_PAGES = [
     ("Master (rare)", "Master Treasure Trails (Rare)"),
     ("Master", "Master Treasure Trails"),
 ]
+
+
+# Optional pages: how the game's tabs map to board categories, and short labels
+# matching the clue sections already on the board.
+OPTIONAL_TAB_CATEGORY = {
+    "Bosses": "bosses", "Raids": "raids", "Clues": "clues",
+    "Minigames": "minigames", "Other": "activities",
+}
+OPTIONAL_LABELS = {
+    "Beginner Treasure Trails": "Beginner",
+    "Easy Treasure Trails": "Easy",
+    "Medium Treasure Trails": "Medium",
+    "Hard Treasure Trails": "Hard",
+    "Shared Treasure Trail Rewards": "Shared rewards",
+}
+# Pages the default board already shows part of: the rest of the page sits
+# next to that section, minus EXCLUDE.
+OPTIONAL_REST = {
+    "Slayer": ("slayer", "Slayer (the rest)"),
+    "TzHaar": ("misc", "TzHaar (the rest)"),
+    "Miscellaneous": ("misc", "Miscellaneous (the rest)"),
+}
+# Every pet here is on another page too.
+OPTIONAL_SKIP = frozenset({"All Pets"})
 
 
 def _folded(names) -> frozenset:
@@ -259,10 +292,11 @@ def build_sections(structure: dict) -> list[dict]:
     out: list[dict] = []
 
     def add(category: str, label: str, items: list[tuple[int, str]],
-            source_page: Optional[str] = None) -> None:
+            source_page: Optional[str] = None, optional: bool = False,
+            attributable: bool = True) -> None:
         if not items:
             return
-        names = [] if label in NO_SELF_KEY else [source_page or label]
+        names = [] if label in NO_SELF_KEY or optional else [source_page or label]
         names += NPC_EXTRAS.get(label, [])
         keys = sorted({npc_match_key(n) for n in names if n})
         rows = []
@@ -272,14 +306,17 @@ def build_sections(structure: dict) -> list[dict]:
                 "item_id": int(item_id),
                 "item_name": name,
                 "source_hint": SOURCE_PET if pet else (
-                    SOURCE_CLOG if name.casefold() in clog_only else SOURCE_DROP),
-                "attributable": not pet and name.casefold() not in clog_only,
+                    SOURCE_CLOG if name.casefold() in clog_only or not attributable
+                    else SOURCE_DROP),
+                "attributable": (attributable and not pet
+                                 and name.casefold() not in clog_only),
             })
         out.append({
             "slug": slugify(f"{category} {label}"),
             "label": label,
             "category": category,
             "npc_keys": keys,
+            "optional": optional,
             "items": rows,
         })
 
@@ -334,11 +371,40 @@ def build_sections(structure: dict) -> list[dict]:
         "Obsidian cape", "Toktz-ket-xil", "Obsidian helmet", "Obsidian platebody",
         "Obsidian platelegs"})))
     add("misc", "Miscellaneous", page("Miscellaneous", only=MISC_RARES))
+
+    # Optional sections last: appending leaves every default section's
+    # sort_order, and so the catalog version every board is scored on, alone.
+    on_board = {i["item_id"] for s in out for i in s["items"]}
+    for tab in structure["tabs"]:
+        for entry in tab["pages"]:
+            name = entry["name"]
+            if name in OPTIONAL_SKIP:
+                continue
+            rest = [(i, n) for i, n in pages[name] if i not in on_board]
+            if name in OPTIONAL_REST:
+                category, label = OPTIONAL_REST[name]
+                rest = [(i, n) for i, n in rest if n.casefold() not in exclude]
+            else:
+                partly_shown = len(rest) * 2 < len(pages[name])
+                if tab["name"] in ("Bosses", "Raids") or partly_shown:
+                    # Shown already; what is left was excluded on purpose. A
+                    # boss page the spec does not know yet is still offered.
+                    if len(rest) < len(pages[name]):
+                        continue
+                category = OPTIONAL_TAB_CATEGORY.get(tab["name"], "activities")
+                label = OPTIONAL_LABELS.get(name, name)
+            # Most minigame and skilling rewards are bought or made, never
+            # dropped, so only a synced log can prove them.
+            add(category, label, rest, optional=True,
+                attributable=category not in ("minigames", "activities"))
     return out
 
 
 def shared_items_without_npc_keys(sections: list[dict]) -> list[str]:
     """Sections holding a shared item they could never be credited for."""
+    # Optional pages without a boss or clue tier share their items instead (see
+    # services.clan_log.scope_shared_items).
+    sections = [s for s in sections if not s.get("optional")]
     seen: dict[int, int] = {}
     for section in sections:
         for item in section["items"]:

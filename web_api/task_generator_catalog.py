@@ -113,7 +113,7 @@ def assemble_catalog(s) -> list[dict]:
     for slug, npc_keys, name, attributable in s.execute(text(
             "SELECT c.slug, c.npc_keys, i.item_name, i.attributable FROM clan_log_items i "
             "JOIN clan_log_sections c ON c.id = i.section_id "
-            "WHERE c.enabled = 1 AND i.enabled = 1 "
+            "WHERE c.enabled = 1 AND c.optional = 0 AND i.enabled = 1 "
             "ORDER BY c.sort_order, i.sort_order, i.id")):
         slug = str(slug)
         if slug not in section_items:

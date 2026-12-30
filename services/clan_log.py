@@ -38,6 +38,14 @@ is owned: pets read from the adventure log (``player_pets`` with no
 the ledger left empty, marked ``undated``. Never on a year or month board, and
 never stored in the ledger (suggestion #308).
 
+**Each clan picks its sections.** Every other collection log page is an
+optional section, off until the clan turns it on, and any default section can
+be turned off (``clan_log_sections``; suggestion #112). :func:`load_catalog` is
+the default board and :func:`group_catalog` is one clan's. Only sections a clan
+turned on are read for it, so a clan that never touches the setting costs and
+shows exactly what it did before. A hidden default section still fills in the
+ledger, so showing it again is instant.
+
 What the board cannot know is stated on it rather than hidden: a slot nobody's
 drops, pets or synced log shows is indistinguishable from one never obtained,
 so the UI says "not seen by DropTracker", never "never obtained".
@@ -138,21 +146,110 @@ def month_of(when: datetime) -> str:
 # --------------------------------------------------------------------------- #
 # Catalog
 # --------------------------------------------------------------------------- #
+#: The group setting holding a clan's section choices: ``+slug`` turns an
+#: optional section on, ``-slug`` turns a default one off, comma-separated.
+#: Only differences from the default are stored, so a section added to the
+#: default board later still reaches clans that changed something else.
+SECTIONS_CONFIG_KEY = "clan_log_sections"
+
+
+def parse_section_choices(raw: Optional[str]) -> tuple[frozenset, frozenset]:
+    """``(turned on, turned off)`` slugs from the stored setting."""
+    on, off = set(), set()
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if len(part) > 1 and part[0] in "+-":
+            (on if part[0] == "+" else off).add(part[1:])
+    return frozenset(on), frozenset(off)
+
+
+def section_choices(session, group_id: int) -> tuple[frozenset, frozenset]:
+    """One clan's choices. Read straight from the row: the list can outgrow
+    ``config_value``, and ``utils.group_config`` never reads ``long_value``."""
+    row = session.execute(
+        text(
+            "SELECT config_value, long_value FROM group_configurations "
+            "WHERE group_id = :gid AND config_key = :key ORDER BY id LIMIT 1"
+        ),
+        {"gid": group_id, "key": SECTIONS_CONFIG_KEY},
+    ).first()
+    return parse_section_choices((row[0] or row[1]) if row else None)
+
+
 def load_catalog(session) -> dict:
-    """The curated list of obtainable slots, shaped for both matching and render.
+    """The default board's slots, shaped for both matching and render.
 
     Returns ``{"sections": [...], "canonical": {item_id: canonical_item_id},
     "scoped": {item_id: {npc_key: slot_id}}, "version": str}``. ``canonical``
     folds variant ids (charged/uncharged, damaged) onto the slot they
     represent, so a drop of any of them credits the one board cell. ``scoped``
     lists the items that appear in more than one section; every item entry
-    carries the ``slot_id`` its ledger rows are keyed by.
+    carries the ``slot_id`` its ledger rows are keyed by. ``full`` holds every
+    section, optional ones included, for :func:`catalog_for`.
     """
+    return catalog_for(_load_full_catalog(session))
+
+
+def group_catalog(session, group_id: int, catalog: Optional[dict] = None) -> dict:
+    """The catalog one clan's board is scored on. ``catalog`` (any result of
+    :func:`load_catalog`) saves re-reading the sections for every clan."""
+    full = (catalog or {}).get("full") or _load_full_catalog(session)
+    return catalog_for(full, section_choices(session, group_id))
+
+
+def catalog_for(full: dict, choices: tuple = (frozenset(), frozenset())) -> dict:
+    """One view of the full catalog: default sections plus those turned on,
+    minus those turned off. Pure.
+
+    ``sections`` is what shows. ``canonical`` is what the ledger tracks: every
+    default item (hidden or not) plus the optional sections turned on, whose
+    raw ids are also in ``optional_ids``. ``version`` changes with what shows,
+    ``ledger_version`` with what is tracked, and both equal ``core_version``
+    for a clan on the default board.
+    """
+    on, off = choices
+    core = [s for s in full["sections"] if not s.get("optional")]
+    extra = [s for s in full["sections"] if s.get("optional") and s["slug"] in on]
+    hidden = sorted(s["slug"] for s in core if s["slug"] in off)
+    tracked = core + extra
+    tracked_items = {i["item_id"] for s in tracked for i in s["items"]}
+    extra_items = {i["item_id"] for s in extra for i in s["items"]}
+    canonical = {raw: slot for raw, slot in full["canonical"].items()
+                 if slot in tracked_items}
+    core_version = full["version"]
+    ledger_version = core_version
+    if extra:
+        ledger_version = _short_hash([core_version] + [
+            f"{s['slug']}:{i['item_id']}" for s in extra for i in s["items"]])
+    version = _short_hash([ledger_version, *hidden]) if hidden else ledger_version
+    order = {id(s): n for n, s in enumerate(full["sections"])}
+    return {
+        "sections": sorted((s for s in tracked if s["slug"] not in off or s.get("optional")),
+                           key=lambda s: order[id(s)]),
+        "canonical": canonical,
+        "scoped": {item: keys for item, keys in full["scoped"].items()
+                   if item in tracked_items},
+        "pet_ids": [i["item_id"] for s in tracked for i in s["items"]
+                    if i["source"] == SOURCE_PET],
+        "optional_ids": {raw for raw, slot in canonical.items() if slot in extra_items},
+        "version": version,
+        "ledger_version": ledger_version,
+        "core_version": core_version,
+        "full": full,
+    }
+
+
+def _short_hash(parts: Iterable[str]) -> str:
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+
+def _load_full_catalog(session) -> dict:
+    """Every enabled section, optional ones included."""
     rows = session.execute(
         text(
             "SELECT s.id, s.slug, s.label, s.category, s.npc_keys, s.sort_order, "
             "       i.item_id, i.item_name, i.variant_item_ids, i.attributable, "
-            "       i.source_hint, i.sort_order "
+            "       i.source_hint, i.sort_order, s.optional "
             "FROM clan_log_sections s "
             "JOIN clan_log_items i ON i.section_id = s.id AND i.enabled = 1 "
             "WHERE s.enabled = 1 "
@@ -164,12 +261,12 @@ def load_catalog(session) -> dict:
     by_id: dict[int, dict] = {}
     canonical: dict[int, int] = {}
     for (sid, slug, label, category, npc_keys, _so, item_id, item_name,
-         variants, attributable, source_hint, _iso) in rows:
+         variants, attributable, source_hint, _iso, optional) in rows:
         section = by_id.get(int(sid))
         if section is None:
             section = {
                 "id": int(sid), "slug": slug, "label": label,
-                "category": category or "other",
+                "category": category or "other", "optional": bool(optional),
                 "npc_keys": _json_list(npc_keys), "items": [],
             }
             by_id[int(sid)] = section
@@ -210,15 +307,22 @@ def scope_shared_items(sections: list[dict]) -> dict[int, dict[str, int]]:
     ``slot_id`` in place. A drop of a shared item credits the section whose
     ``npc_keys`` hold the dropping NPC, and nothing when no section does (a
     draconic visage from a frost dragon fills neither Vorkath nor KBD).
+
+    Optional pages with no NPC (the angler outfit on two minigame pages) share
+    the item instead: scoping them would leave a slot nothing could ever fill.
     """
     seen: dict[int, int] = defaultdict(int)
     for section in sections:
         for item in section["items"]:
             seen[item["item_id"]] += 1
+    shareable = {item["item_id"] for section in sections
+                 if section.get("optional") and not section["npc_keys"]
+                 for item in section["items"]}
     scoped: dict[int, dict[str, int]] = {}
     for section in sections:
         for item in section["items"]:
-            if seen[item["item_id"]] < 2 or item["source"] == SOURCE_PET:
+            if (seen[item["item_id"]] < 2 or item["source"] == SOURCE_PET
+                    or item["item_id"] in shareable):
                 continue
             slot = slot_id_for(section["id"], item["item_id"])
             item["slot_id"] = slot
@@ -229,17 +333,20 @@ def scope_shared_items(sections: list[dict]) -> dict[int, dict[str, int]]:
 
 
 def catalog_version(session) -> str:
-    """Changes whenever the catalog does — part of the image cache signature so
-    an admin edit invalidates every rendered board."""
+    """Changes whenever the default catalog does — part of the image cache
+    signature so an admin edit invalidates every rendered board. Optional
+    sections are left out: they reach only the clans that turned them on, whose
+    versions :func:`catalog_for` derives."""
     row = session.execute(
         text(
             "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM clan_log_items "
-            "WHERE enabled = 1"
+            "WHERE enabled = 1 AND section_id NOT IN "
+            "(SELECT id FROM clan_log_sections WHERE optional = 1)"
         )
     ).first()
     sections = session.execute(
         text("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM clan_log_sections "
-             "WHERE enabled = 1")
+             "WHERE enabled = 1 AND optional = 0")
     ).first()
     raw = f"{row[0]}:{row[1]}:{sections[0]}:{sections[1]}"
     return hashlib.sha1(raw.encode()).hexdigest()[:12]
@@ -307,6 +414,74 @@ def _claims_from_drops(session, item_ids: list[int], player_ids: Optional[list[i
          "npc_id": int(r[5]) if r[5] is not None else None}
         for r in rows if r[3]
     ]
+
+
+#: Items per rollup read. The engine drops a connection after 30s; every
+#: optional page for a 500-member clan is ~24s cold in one statement.
+_ROLLUP_CHUNK = 150
+
+
+def _claims_from_rollup(session, item_ids: list[int], player_ids: list[int]) -> list[dict]:
+    """Drops of optional-page items, one claim per member and month.
+
+    From ``player_item_hourly_totals`` rather than ``drops``: these pages hold
+    items with tens of thousands of drops each, and the rollup answers from an
+    index. The price is no ``drop_id`` or screenshot, and a first-of-month time
+    good to the hour. ``count`` carries how many drops the claim stands for.
+    """
+    if not item_ids or not player_ids:
+        return []
+    sql = text(
+        "SELECT item_id, player_id, LEFT(date_hour, 7) AS m, MIN(last_drop_time), "
+        "       SUM(drop_count) "
+        "FROM player_item_hourly_totals "
+        "WHERE item_id IN :items AND player_id IN :players "
+        "GROUP BY item_id, player_id, m"
+    ).bindparams(bindparam("items", expanding=True), bindparam("players", expanding=True))
+    claims = []
+    for start in range(0, len(item_ids), _ROLLUP_CHUNK):
+        for item_id, player_id, _m, at, count in session.execute(
+            sql, {"items": item_ids[start:start + _ROLLUP_CHUNK], "players": player_ids}
+        ).fetchall():
+            if at:
+                claims.append({
+                    "ref_id": None, "item_id": int(item_id), "player_id": int(player_id),
+                    "at": at, "proof": None, "source": SOURCE_DROP, "npc_id": None,
+                    "count": int(count or 1),
+                })
+    return claims
+
+
+def _rollup_pointer() -> Optional[int]:
+    """The newest ``drop_id`` the rollup has folded in, or None if unknown."""
+    try:
+        from services.item_totals import get_pointer
+
+        pointer = get_pointer()
+        return int(pointer) if pointer else None
+    except Exception:
+        return None
+
+
+def _optional_drop_claims(session, catalog: dict, player_ids: list[int]) -> list[dict]:
+    """Every drop of the optional items a clan tracks, from the beginning.
+
+    An item credited by its dropping NPC (the black pickaxe on two clue tiers)
+    needs the drop itself; there are few of those. The rest come from the
+    rollup plus the drops it has not folded in yet.
+    """
+    scoped = catalog.get("scoped") or {}
+    ids = sorted(catalog.get("optional_ids") or ())
+    by_npc = [i for i in ids if catalog["canonical"][i] in scoped]
+    plain = [i for i in ids if catalog["canonical"][i] not in scoped]
+    claims = _claims_from_drops(session, by_npc, player_ids)
+    # Read before the rollup, so a drop folded in between is seen twice (a
+    # count one too high) rather than never.
+    pointer = _rollup_pointer()
+    claims += _claims_from_rollup(session, plain, player_ids)
+    if pointer:
+        claims += _claims_from_drops(session, plain, player_ids, pointer)
+    return claims
 
 
 def _claims_from_collection(session, item_ids: list[int], player_ids: list[int],
@@ -473,7 +648,7 @@ def fold_claims(claims: list[dict], canonical: dict[int, int],
         # Counts and contributors are tallied outside the winner so that a
         # later-seen-but-earlier claim taking over the row does not reset them.
         players[key].add(int(claim["player_id"]))
-        counts[key] += 1
+        counts[key] += int(claim.get("count") or 1)
         current = out.get(key)
         better = (
             current is None
@@ -616,11 +791,10 @@ def rebuild_group(session, group_id: int, catalog: Optional[dict] = None,
     if not player_ids:
         return {"inserted": 0, "updated": 0, "unchanged": 0, "roster": 0}
 
-    item_ids = sorted(catalog["canonical"].keys())
-    pet_ids = [
-        i["item_id"] for s in catalog["sections"] for i in s["items"]
-        if i["source"] == SOURCE_PET
-    ]
+    optional_ids = set(catalog.get("optional_ids") or ())
+    all_ids = sorted(catalog["canonical"].keys())
+    item_ids = [i for i in all_ids if i not in optional_ids]
+    pet_ids = _pet_ids(catalog)
     if prefetched is not None:
         roster = set(player_ids)
         # Copies: attach_npc_keys writes into claims, and the list is shared.
@@ -629,8 +803,9 @@ def rebuild_group(session, group_id: int, catalog: Optional[dict] = None,
                                      prefetched["max_drop_id"])
     else:
         claims = _claims_from_drops(session, item_ids, player_ids)
-    claims += _claims_from_collection(session, item_ids, player_ids)
-    claims += _claims_from_pets(session, pet_ids or item_ids, player_ids)
+    claims += _optional_drop_claims(session, catalog, player_ids)
+    claims += _claims_from_collection(session, all_ids, player_ids)
+    claims += _claims_from_pets(session, pet_ids or all_ids, player_ids)
     attach_npc_keys(session, claims, catalog)
 
     stats = upsert_ledger(session, group_id, fold_claims(
@@ -638,6 +813,30 @@ def rebuild_group(session, group_id: int, catalog: Optional[dict] = None,
     stats["roster"] = len(player_ids)
     stats["claims"] = len(claims)
     return stats
+
+
+def _pet_ids(catalog: dict) -> list[int]:
+    """Every tracked pet, including those in a default section a clan hid."""
+    if "pet_ids" in catalog:
+        return catalog["pet_ids"]
+    return [i["item_id"] for s in catalog["sections"] for i in s["items"]
+            if i["source"] == SOURCE_PET]
+
+
+def backfill_optional(session, group_id: int, catalog: dict, player_ids: list[int]) -> dict:
+    """Bring in the history of the optional sections a clan has on.
+
+    What turning a section on needs: the default board's history is already in
+    the ledger, and re-reading it costs far more than the new pages do.
+    """
+    ids = sorted(catalog.get("optional_ids") or ())
+    pets = [i for i in _pet_ids(catalog) if i in set(ids)]
+    claims = _optional_drop_claims(session, catalog, player_ids)
+    claims += _claims_from_collection(session, ids, player_ids)
+    claims += _claims_from_pets(session, pets, player_ids)
+    attach_npc_keys(session, claims, catalog)
+    return upsert_ledger(session, group_id, fold_claims(
+        claims, catalog["canonical"], catalog.get("scoped")))
 
 
 # --------------------------------------------------------------------------- #
@@ -668,7 +867,7 @@ def build_payload(session, group_id: int, period: str,
     """
     if not is_valid_period(period):
         raise ValueError(f"bad period: {period!r}")
-    catalog = catalog or load_catalog(session)
+    catalog = catalog or group_catalog(session, group_id)
 
     rows = session.execute(
         text(
@@ -841,6 +1040,48 @@ def load_board(session, group_id: int, period: str) -> Optional[dict]:
         return None
 
 
+def _ledger_versions(stored: Optional[dict]) -> tuple[Optional[str], Optional[str]]:
+    """``(core, ledger)`` versions the ledger was last brought up to, from the
+    stored all-time board. Boards stored before optional sections existed carry
+    neither, and tracked exactly the catalog they were scored on."""
+    stored = stored or {}
+    cursor = stored.get("cursor") or {}
+    before = stored.get("catalog_version")
+    return cursor.get("core_version", before), cursor.get("ledger_version", before)
+
+
+def current_board(session, group_id: int, period: str) -> tuple[Optional[dict], bool]:
+    """``(board, storable)`` for a period that has a stored board.
+
+    The stored board as it is, unless the clan changed its sections (or the
+    catalog changed) since: then a fresh one, so a settings change shows at
+    once instead of at the next sweep. ``storable`` is False for a board that
+    must not be saved: the all-time board belongs to the sweep, which reads its
+    cursor to know what it still has to bring in, and until that has happened
+    a new section's months are incomplete.
+    """
+    stored = load_board(session, group_id, period)
+    if stored is None:
+        return None, False
+    catalog = group_catalog(session, group_id)
+    if stored.get("catalog_version") == catalog["version"]:
+        return stored, False
+    everything = stored if period == PERIOD_ALL else load_board(session, group_id, PERIOD_ALL)
+    caught_up = _ledger_versions(everything)[1] == catalog["ledger_version"]
+    return (build_payload(session, group_id, period, catalog=catalog),
+            caught_up and period != PERIOD_ALL)
+
+
+def optional_slot_ids(session) -> set[int]:
+    """Ledger keys that belong only to optional sections. For readers that rank
+    a clan's rare finds: a common clue item is not one, even for a clan that
+    chose to track it."""
+    slots = {True: set(), False: set()}
+    for section in _load_full_catalog(session)["sections"]:
+        slots[section["optional"]].update(i["slot_id"] for i in section["items"])
+    return slots[True] - slots[False]
+
+
 def stored_periods(session, group_id: int) -> list[str]:
     """Every period this group has a stored board for, newest first (all-time
     pinned to the front)."""
@@ -887,7 +1128,7 @@ def refresh_group(session, group_id: int, catalog: Optional[dict] = None,
     brings history the tail cursor already passed, and a new catalog item was
     never scanned for at all.
     """
-    catalog = catalog or load_catalog(session)
+    catalog = group_catalog(session, group_id, catalog)
     player_ids = visible_group_player_ids(session, group_id)
     if not player_ids:
         return {"skipped": "empty roster"}
@@ -895,12 +1136,16 @@ def refresh_group(session, group_id: int, catalog: Optional[dict] = None,
     stored = load_board(session, group_id, PERIOD_ALL) or {}
     cursor = dict(stored.get("cursor") or {})
     current_roster = roster_hash(player_ids)
+    core_version, ledger_version = _ledger_versions(stored)
     stale = (
         full
         or not stored
-        or stored.get("catalog_version") != catalog["version"]
+        or core_version != catalog["core_version"]
         or cursor.get("roster_hash") != current_roster
     )
+    # Turning an optional section on only needs that section's history.
+    sections_changed = bool(catalog["optional_ids"]) and (
+        ledger_version != catalog["ledger_version"])
 
     # Watermarks are read BEFORE the scan, never after. The scan is unbounded
     # above (``... WHERE drop_id > :cursor``), so a watermark read afterwards
@@ -923,8 +1168,12 @@ def refresh_group(session, group_id: int, catalog: Optional[dict] = None,
     else:
         stats = _tail_group(session, group_id, catalog, player_ids, cursor)
         mode = "tail"
+        if sections_changed:
+            stats["optional"] = backfill_optional(session, group_id, catalog, player_ids)
+            mode = "sections"
 
-    cursor.update({"roster_hash": current_roster, **watermarks})
+    cursor.update({"roster_hash": current_roster, "core_version": catalog["core_version"],
+                   "ledger_version": catalog["ledger_version"], **watermarks})
 
     for period in (periods or current_periods()):
         payload = build_payload(session, group_id, period, catalog=catalog,
@@ -938,10 +1187,7 @@ def refresh_group(session, group_id: int, catalog: Optional[dict] = None,
 def _tail_group(session, group_id: int, catalog: dict, player_ids: list[int],
                 cursor: dict) -> dict:
     item_ids = sorted(catalog["canonical"].keys())
-    pet_ids = [
-        i["item_id"] for s in catalog["sections"] for i in s["items"]
-        if i["source"] == SOURCE_PET
-    ]
+    pet_ids = _pet_ids(catalog)
     claims = _claims_from_drops(session, item_ids, player_ids, cursor.get("drop_id"))
     claims += _claims_from_collection(session, item_ids, player_ids, cursor.get("log_id"))
     claims += _claims_from_pets(session, pet_ids or item_ids, player_ids,

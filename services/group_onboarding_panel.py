@@ -212,9 +212,10 @@ def _fields():
     from utils.plugin_release import waiting_for
     from web_api.config_registry import GROUP_CONFIG_FIELDS, WEB_ONLY_CATEGORIES
 
-    # A setting that waits for a plugin release is left out until then.
+    # A setting that waits for a plugin release is left out until then, and a
+    # sectionlist (a hundred-odd checkboxes) is drawn on the website only.
     return [f for f in GROUP_CONFIG_FIELDS
-            if f["key"] not in HIDDEN_KEYS and not f.get("managed") and f.get("type") != "password"
+            if f["key"] not in HIDDEN_KEYS and not f.get("managed") and f.get("type") not in ("password", "sectionlist")
             and f.get("category") not in WEB_ONLY_CATEGORIES and not waiting_for(f)]
 
 

@@ -204,9 +204,9 @@ ENTITY_REGISTRY: Dict[str, Dict[str, Any]] = {
         "pk": "id",
         "columns": [
             "id", "slug", "label", "category", "npc_keys", "sort_order",
-            "enabled", "created_at", "updated_at",
+            "enabled", "optional", "created_at", "updated_at",
         ],
-        "editable": ["label", "category", "npc_keys", "sort_order", "enabled"],
+        "editable": ["label", "category", "npc_keys", "sort_order", "enabled", "optional"],
         "search_text": ["slug", "label", "category"],
         "search_int": ["id"],
         "developer_readable": True,

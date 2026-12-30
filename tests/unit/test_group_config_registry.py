@@ -113,6 +113,15 @@ class TestRegistry:
         # Only fields that declare max_length get the trim treatment.
         assert reg.coerce_to_storage("vc_to_display_monthly_loot_text", " padded ") == " padded "
 
+    def test_coerce_to_storage_sectionlist(self):
+        key = "clan_log_sections"
+        assert reg.coerce_to_storage(key, None) == reg.coerce_to_storage(key, "") == ""
+        # Sorted by section, the order the website compares against.
+        assert reg.coerce_to_storage(key, "-raids_cox, +clues_easy") == "+clues_easy,-raids_cox"
+        for bad in ("clues_easy", "+Clues", "+a b", ["+a"], "+" + "a" * 9000):
+            with pytest.raises(reg.ConfigValidationError):
+                reg.coerce_to_storage(key, bad)
+
     def test_coerce_to_storage_messagelist(self):
         # Accepts a JSON string or a real list; stores normalized JSON.
         raw = '["{player_name} has died to {source}!"]'

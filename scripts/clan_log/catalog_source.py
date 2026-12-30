@@ -56,3 +56,34 @@ def pick_slot_ids(drawn_id: int, candidates: set[int],
         if i != primary and (drop_counts.get(i, 0) > 0 or i == drawn_id)
     )
     return primary, variants
+
+
+def keep_optional_off_the_board(sections: list[dict], notes: list[str]) -> None:
+    """Drop optional slots and variants that resolved to an id a default section
+    owns. Every id folds onto one slot, so an overlap would move a default
+    slot's credit to the optional section."""
+    owned = {i for s in sections if not s.get("optional") for item in s["resolved"]
+             for i in (item["item_id"], *item["variant_item_ids"])}
+    primaries = {item["item_id"] for s in sections for item in s["resolved"]}
+    for section in sections:
+        if not section.get("optional"):
+            continue
+        kept = []
+        for item in section["resolved"]:
+            if item["item_id"] in owned:
+                notes.append(f"[{section['label']}] {item['item_name']}: already on the board")
+                continue
+            item["variant_item_ids"] = [
+                v for v in item["variant_item_ids"] if v not in owned and v not in primaries]
+            kept.append(item)
+        section["resolved"] = kept
+
+
+def repeated_names(sections: list[dict]) -> set[str]:
+    """Base names that belong to more than one slot, so a name lookup would
+    fold different items into one."""
+    ids: dict[str, set[int]] = {}
+    for section in sections:
+        for item in section["items"]:
+            ids.setdefault(norm(base_item_name(item["item_name"])), set()).add(item["item_id"])
+    return {name for name, found in ids.items() if len(found) > 1}
