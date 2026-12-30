@@ -170,15 +170,13 @@ def png(monkeypatch):
     monkeypatch.setattr(posts, "_fetch", lambda url: b"png")
 
 
-def on_discord(payload, names, showing):
-    """The message as Discord hands it back: shown files are links with an id,
-    the rest is under ``attachments``."""
-    ids = {n: str(900 + i) for i, n in enumerate(names)}
-
+def on_discord(payload, names):
+    """The message as Discord hands it back: links with an id for the files it
+    shows, and not a word about the others."""
     def media(m):
         name = m["url"].removeprefix("attachment://")
-        return {"url": CDN + name + "?ex=1&hm=2", "attachment_id": ids[name],
-                "proxy_url": "p"} if name in ids else {"url": m["url"], "proxy_url": "p"}
+        return {"url": CDN + name + "?ex=1&hm=2", "attachment_id": str(900 + names.index(name)),
+                "proxy_url": "p"} if name in names else {"url": m["url"], "proxy_url": "p"}
 
     def part(p, n=[0]):
         n[0] += 1
@@ -191,8 +189,42 @@ def on_discord(payload, names, showing):
             p["items"] = [{"media": media(i["media"]), "spoiler": False} for i in p["items"]]
         return p
 
-    return {"id": "20", "flags": V2, "components": [part(p) for p in payload["components"]],
-            "attachments": [{"id": i, "filename": n, "url": CDN + n} for n, i in ids.items() if n not in showing]}
+    return {"id": "20", "flags": V2, "components": [part(p) for p in payload["components"]], "attachments": []}
+
+
+class Clicked:
+    """Discord's side of a click on a card with the files ``names``."""
+    def __init__(self, payload, names):
+        self.names, self.live, self.said, self.refused = names, on_discord(payload, names), [], 0
+
+    async def post_initial_response(self, response, *_):
+        self.said.append(response["type"])
+
+    async def get_interaction_message(self, *_):
+        return self.live
+
+    async def edit_interaction_message(self, payload, *_):
+        # Any list of files, or a file that is not there, is refused.
+        if "attachments" in payload or not set(shown(payload["components"])) <= set(self.names):
+            self.refused += 1
+            raise Refused(400)
+        self.payload, self.live = payload, on_discord(payload, self.names)
+
+    async def post_followup(self, payload, *_):
+        self.said.append(payload)
+
+
+@pytest.fixture
+def button(monkeypatch):
+    monkeypatch.setitem(sys.modules, "interactions", SimpleNamespace(Extension=object, listen=lambda *_: lambda f: f))
+    for name in ("interactions.api", "interactions.api.events"):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    return _load("_clip_view_button_under_test", "services/clip_view_button.py")
+
+
+#: Its message is left out on purpose: the library has taken it apart by then.
+CLICK = {"type": 3, "id": "1", "token": "t", "data": {"custom_id": "clip_view:en"},
+         "message": {"id": "20", "components": [object()]}}
 
 
 def shown(components):
@@ -240,30 +272,46 @@ async def test_a_screenshot_above_the_post_can_move_inside_too(post, png):
 
 
 @pytest.mark.parametrize("content, embeds", [("hi", [EMBED]), ("a line", [])])
-async def test_the_button_swaps_back_and_forth(post, png, monkeypatch, content, embeds):
-    monkeypatch.setitem(sys.modules, "interactions", SimpleNamespace(Extension=object, listen=lambda *_: lambda f: f))
-    for name in ("interactions.api", "interactions.api.events"):
-        monkeypatch.setitem(sys.modules, name, MagicMock())
+async def test_the_button_swaps_back_and_forth(post, png, button, content, embeds):
     message = {"id": "20", "content": content, "embeds": embeds, "components": [
         {"type": 1, "id": 4, "components": [{"type": 2, "id": 5, "style": 5, "label": "Site", "url": "https://x"}]}]}
     if not embeds:
         message["attachments"] = [{"id": "7", "filename": "a.png", "url": CDN + "a.png"}]
     payload, names = await _edit(post, message, "switch_button")
     assert shown(payload["components"]) == ["clip.mp4"]
-    button = _load("_clip_view_button_under_test", "services/clip_view_button.py")
+    http = Clicked(payload, names)
     for now, label in (("screenshot.png", "Show video"), ("clip.mp4", "Show screenshot"), ("screenshot.png", "Show video")):
-        live = on_discord(payload, names, shown(payload["components"]))
-        reply = button.answer({"type": 3, "data": {"custom_id": "clip_view:en"}, "message": live})
-        assert reply["type"] == 7
-        payload = reply["data"]
-        assert shown(payload["components"]) == [now]
-        assert {a["id"] for a in payload["attachments"]} == {"900", "901"}  # Neither file is dropped.
-        buttons = [c for c in posts.clip_card._walk(payload["components"]) if c["type"] == 2]
+        await button.answer(http, 1, CLICK)
+        assert shown(http.payload["components"]) == [now]
+        buttons = [c for c in posts.clip_card._walk(http.payload["components"]) if c["type"] == 2]
         assert [b["label"] for b in buttons] == [label, "Site"]
-    live["attachments"], live["components"] = [], live["components"]
-    gone = button.answer({"type": 3, "data": {"custom_id": "clip_view:en"}, "message": live})
-    assert gone["type"] == 4 and gone["data"]["flags"] == 64
-    assert button.answer({"type": 3, "data": {"custom_id": "clip_viewer"}, "message": live}) is None
+        assert posts.clip_card.is_card(http.live)  # Also while the video is not the one shown.
+    assert http.said == [6, 6, 6] and http.refused == 0
+
+
+async def test_a_button_that_does_not_name_the_screenshot(post, png, button):
+    payload, names = await _edit(post, {"id": "20", "embeds": [EMBED]}, "switch_button")
+    old = [c for c in posts.clip_card._walk(payload["components"]) if c.get("custom_id")][0]
+    assert old["custom_id"] == "clip_view:en:screenshot.png"
+    old["custom_id"] = "clip_view:en"
+    http = Clicked(payload, names)
+    await button.answer(http, 1, CLICK)
+    assert shown(http.payload["components"]) == ["screenshot.png"] and http.refused == 1  # .jpg came first.
+    assert "clip_view:en:screenshot.png" in str(http.payload)
+
+
+async def test_a_click_that_goes_wrong(post, png, button):
+    payload, names = await _edit(post, {"id": "20", "embeds": [EMBED]}, "switch_button")
+    gone = Clicked(payload, ["clip.mp4"])
+    await button.answer(gone, 1, CLICK)
+    assert gone.said == [6, {"content": "The other one is no longer available.", "flags": 64}]
+    broken = Clicked(payload, names)
+    broken.live = None
+    await button.answer(broken, 1, CLICK)
+    assert "try again" in broken.said[1]["content"]
+    other = Clicked(payload, names)
+    await button.answer(other, 1, {**CLICK, "data": {"custom_id": "clip_viewer"}})
+    assert other.said == []
 
 
 @pytest.mark.parametrize("layout", ["video_inside", "both_above", "switch_button", "nonsense", None])
@@ -283,7 +331,7 @@ async def test_a_long_post_or_a_refused_card_goes_above(post, png):
 
 async def test_a_card_that_has_its_video_is_left_alone(post, png):
     payload, names = await _edit(post, {"id": "20", "embeds": [EMBED]}, "video_inside")
-    http = Http(on_discord(payload, names, shown(payload["components"])))
+    http = Http(on_discord(payload, names))
     await posts.add_video(http, post)
     assert http.calls == []
 
@@ -293,15 +341,15 @@ async def test_staff_changes_reach_a_card(post, png, layout):
     card = posts.clip_card
     payload, names = await _edit(post, {"id": "20", "embeds": [EMBED]}, layout)
     media = shown(payload["components"])
-    live = on_discord(payload, names, media)
+    live = on_discord(payload, names)
     assert card.is_card(live) and card.note(live) is None
-    live = on_discord(card.with_note(live, "Edited", "nl"), names, media)
-    live = on_discord(card.with_note(live, "Again"), names, media)
+    live = on_discord(card.with_note(live, "Edited", "nl"), names)
+    live = on_discord(card.with_note(live, "Again"), names)
     assert card.note(live) == "-# Edited\n-# Again"
     hidden = card.with_embed(live, {"title": "[HIDDEN]", "image": {"url": "https://x/shot.png"}})
     assert shown(hidden["components"]) == media and "Eldritch" not in str(hidden)
     assert ("clip_view" in str(hidden)) is (layout == "switch_button")
-    assert {a["id"] for a in hidden["attachments"]} == {"900", "901"}
+    assert "attachments" not in hidden  # Discord refuses an edit of a card that lists its files.
 
 
 async def test_a_video_that_was_made_again_replaces_the_old_one(post, png):

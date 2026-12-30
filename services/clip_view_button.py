@@ -1,8 +1,8 @@
 """The button that swaps a notification's screenshot and video.
 
-``utils.clip_card`` puts it there. Everything needed is in the message that
-comes with the click, so a post keeps working for as long as it exists. The
-swap changes the post itself: everyone in the channel sees it.
+``utils.clip_card`` puts it there. Everything needed is in the post itself, so
+it keeps working for as long as the post exists. The swap changes the post:
+everyone in the channel sees it.
 """
 from __future__ import annotations
 
@@ -17,26 +17,44 @@ from utils.i18n import tr
 log = logging.getLogger("clip_view_button")
 
 _COMPONENT = 3
-_REPLY, _UPDATE = 4, 7
+_LATER = {"type": 6}  # Answered in time; the post is changed afterwards.
 _EPHEMERAL = 64
 
 
-def answer(data: dict) -> dict | None:
-    """The response to a click, or None if it was on some other button."""
+async def swap(http, app_id, token: str) -> bool:
+    """Show the other one. False if Discord no longer has it.
+
+    The post is read again: the copy that comes with the click is shared with
+    the library, which has turned its components into objects of its own by now.
+    """
+    for edit in clip_card.swapped(await http.get_interaction_message(app_id, token)):
+        try:
+            await http.edit_interaction_message(edit, app_id, token)
+            return True
+        except Exception as exc:
+            if getattr(exc, "status", None) != 400:
+                raise
+            log.warning("[ClipView] Discord refused a swap: %s", exc)
+    return False
+
+
+async def answer(http, app_id, data: dict) -> None:
+    """Handle a click. Does nothing if it was on some other button."""
     if data.get("type") != _COMPONENT:
-        return None
+        return
     locale = clip_card.button_locale((data.get("data") or {}).get("custom_id"))
     if locale is None:
-        return None
+        return
+    token = data["token"]
+    await http.post_initial_response(_LATER, data["id"], token)
     try:
-        edit = clip_card.swapped(data.get("message") or {}, locale)
+        if await swap(http, app_id, token):
+            return
+        text = tr("The other one is no longer available.", locale)
     except Exception:
         log.exception("[ClipView] could not swap")
-        edit = None
-    if edit is None:
-        return {"type": _REPLY, "data": {
-            "content": tr("The other one is no longer available.", locale), "flags": _EPHEMERAL}}
-    return {"type": _UPDATE, "data": edit}
+        text = tr("An error occurred processing your request. Please try again.", locale)
+    await http.post_followup({"content": text, "flags": _EPHEMERAL}, app_id, token)
 
 
 class ClipViewButton(Extension):
@@ -45,12 +63,8 @@ class ClipViewButton(Extension):
 
     @listen("raw_interaction_create")
     async def on_raw_clip_view(self, event: RawGatewayEvent) -> None:
-        data = event.data or {}
-        response = answer(data)
-        if response is None:
-            return
         try:
-            await self.bot.http.post_initial_response(response, data["id"], data["token"])
+            await answer(self.bot.http, self.bot.app.id, event.data or {})
         except Exception:
             log.exception("[ClipView] click failed")
 

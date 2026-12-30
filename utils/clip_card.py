@@ -29,6 +29,7 @@ VIDEO = "clip.mp4"
 #: The screenshot's name on a card, plus its own ending.
 SHOT = "screenshot"
 IMAGE_ENDINGS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+_LIKELY = (".jpg", ".png", ".jpeg", ".webp", ".gif")
 BUTTON = "clip_view"
 #: The field staff changes are written down in, in any language.
 HISTORY = frozenset(tr("History", locale) for locale in LOCALES)
@@ -134,10 +135,12 @@ def _container(embed: dict, media: list) -> dict:
     return out
 
 
-def _switch(showing_video: bool, locale: str) -> dict:
+def _switch(showing_video: bool, locale: str, shot: str) -> dict:
+    """The button. It carries the screenshot's name, which Discord does not
+    tell while the video is the one shown."""
     label = tr("Show screenshot", locale) if showing_video else tr("Show video", locale)
     return {"type": ROW, "components": [
-        {"type": BUTTON_TYPE, "style": 2, "label": label, "custom_id": f"{BUTTON}:{locale}"}]}
+        {"type": BUTTON_TYPE, "style": 2, "label": label, "custom_id": f"{BUTTON}:{locale}:{shot}"}]}
 
 
 def build(message: dict, embeds: list, shot: str, layout: str, locale: str = "en") -> dict:
@@ -149,7 +152,7 @@ def build(message: dict, embeds: list, shot: str, layout: str, locale: str = "en
     video = _gallery(f"attachment://{VIDEO}")
     above, media = [], [video]
     if layout == "switch_button":
-        media.append(_switch(True, locale))
+        media.append(_switch(True, locale, _file_name(shot)))
     else:
         above = [_gallery(shot)]
     parts = [_text(message["content"])] if (message.get("content") or "").strip() else []
@@ -172,6 +175,11 @@ def _payload(parts: list) -> dict:
 
 # --------------------------------------------------------------------------- #
 # A card that is already on Discord
+#
+# Checked on Discord, 2026-12-30: a file that no component shows stays on the
+# message and can be shown again by its name, but Discord never lists it. An
+# edit must leave ``attachments`` out: with it, even naming every file by id,
+# Discord finds none of them and refuses the edit.
 # --------------------------------------------------------------------------- #
 def _walk(parts):
     for part in parts or []:
@@ -215,29 +223,16 @@ def _sendable(media: dict) -> dict:
     return {"url": f"attachment://{name}" if name else media["url"]}
 
 
-def _files(message: dict) -> dict:
-    """``{name: id}`` of every upload on a card.
-
-    Discord lists only the ones that are not shown under ``attachments``; the
-    ones that are shown carry their id where they are shown.
-    """
-    files = {a.get("filename"): a["id"] for a in message.get("attachments") or []}
-    for media in _media(message.get("components")):
-        name = _file_name(media.get("url") or "")
-        if name and media.get("attachment_id"):
-            files[name] = media["attachment_id"]
-    return files
-
-
-def _keep(message: dict) -> dict:
-    """The ``attachments`` part of an edit: everything stays."""
-    ids = [{"id": i} for i in _files(message).values()]
-    return {"attachments": ids} if ids else {}
+def _button(message: dict) -> dict | None:
+    """The switch button of a card, if it has one."""
+    return next((c for c in _walk(message.get("components")) if button_locale(c.get("custom_id"))), None)
 
 
 def has_video(message: dict) -> bool:
-    return VIDEO in _files(message) or any(
-        _file_name(m.get("url") or "") == VIDEO for m in _media(message.get("components")))
+    """Whether the video is on ``message``, shown or behind the button."""
+    return (any(a.get("filename") == VIDEO for a in message.get("attachments") or [])
+            or any(_file_name(m.get("url") or "") == VIDEO for m in _media(message.get("components")))
+            or _button(message) is not None)
 
 
 def is_card(message: dict) -> bool:
@@ -255,32 +250,39 @@ def _shows(part: dict) -> str | None:
 
 def button_locale(custom_id) -> str | None:
     """The language in a switch button's id; None for any other button."""
-    name, _, locale = str(custom_id or "").partition(":")
+    name, locale, _ = (str(custom_id or "") + "::").split(":", 2)
     return (locale or "en") if name == BUTTON else None
 
 
-def swapped(message: dict, locale: str) -> dict | None:
-    """The edit that shows the other of the two, or None if that one is gone."""
-    files = _files(message)
-    shot = next((n for n in files if os.path.splitext(n or "")[0] == SHOT), None)
+def swapped(message: dict) -> list:
+    """The edits that show the other of the two, to be tried in this order.
+
+    More than one only for a button that does not say what the screenshot is
+    called (those made on 2026-12-29). Empty if this is not such a post.
+    """
     parts = _clean(message.get("components") or [])
     # The gallery right before the button; walked flat, it comes before its row.
-    gallery = to_video = None
+    gallery = shown = None
     for part in _walk(parts):
-        shown = _shows(part)
-        if shown:
-            gallery, to_video = part, shown != VIDEO
+        if _shows(part):
+            gallery, shown = part, _shows(part)
         elif part.get("type") == ROW and any(
                 button_locale(b.get("custom_id")) for b in part.get("components") or []):
             break
     else:
-        return None
-    other = VIDEO if to_video else shot
-    if gallery is None or other not in files:
-        return None
-    gallery["items"] = [{"media": {"url": f"attachment://{other}"}}]
-    part["components"] = _switch(to_video, locale)["components"]
-    return {**_payload(parts), **_keep(message)}
+        return []
+    if gallery is None:
+        return []
+    custom_id = _button({"components": [part]})["custom_id"]
+    locale, named = button_locale(custom_id), custom_id.split(":")[2:]
+    shots = [shown] if shown != VIDEO else named or [SHOT + e for e in _LIKELY]
+    edits = []
+    for shot in shots:
+        to_video = shown != VIDEO
+        gallery["items"] = [{"media": {"url": f"attachment://{VIDEO if to_video else shot}"}}]
+        part["components"] = _switch(to_video, locale, shot)["components"]
+        edits.append(copy.deepcopy(_payload(parts)))
+    return edits
 
 
 def with_embed(message: dict, embed: dict) -> dict:
@@ -296,7 +298,7 @@ def with_embed(message: dict, embed: dict) -> dict:
             break
     embed = {k: v for k, v in embed.items() if k != "image"}
     parts[at] = _container(embed, media)
-    return {**_payload(parts), **_keep(message)}
+    return _payload(parts)
 
 
 def _notes(parts) -> dict | None:
@@ -321,4 +323,4 @@ def with_note(message: dict, line: str, locale: str = "en") -> dict:
     else:
         home = next((p["components"] for p in parts if p["type"] == CONTAINER), parts)
         home.append(_text(f"**{tr('History', locale)}**\n-# {line}"))
-    return {**_payload(parts), **_keep(message)}
+    return _payload(parts)
