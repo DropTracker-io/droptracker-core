@@ -22,7 +22,6 @@ from __future__ import annotations
 
 NOT_REGISTERED_TIP = ("This account has not been claimed on DropTracker.\n"
                       "Claim your in-game name in our Discord to register.")
-POINTS_TIP = "View more info about points (click to open wiki)"
 NO_RECENT = "No recent submissions available"
 
 
@@ -71,7 +70,25 @@ def group_card(*, name, group_id, description=None, icon_path=None, members=None
     }
 
 
-def player_card(*, name, player_id, registered, total_loot, rank, points, groups=None, recent=None):
+def badge_stat(badges, profile):
+    """The badges tile, or None without any. ``badges``: active awards, newest
+    first, as ``{key, name, icon_path}``; the same badge won twice is one icon.
+
+    Plugins before 6.1.59 show the count and list the names on hover; newer
+    ones draw ``icons`` across the card instead.
+    """
+    won = {}
+    for badge in badges or []:
+        won.setdefault(badge["key"], {**badge, "times": 0})["times"] += 1
+    if not won:
+        return None
+    names = [b["name"] + (f" (x{b['times']})" if b["times"] > 1 else "") for b in won.values()]
+    stat = _stat("Badges", str(len(won)), _action("web", profile), "\n".join(names))
+    stat["icons"] = [{"path": b["icon_path"], "tip": n} for b, n in zip(won.values(), names) if b.get("icon_path")]
+    return stat
+
+
+def player_card(*, name, player_id, registered, total_loot, rank, badges=None, groups=None, recent=None):
     """A player's detail card."""
     subtitle = ({"text": "Registered Player", "tone": "good", "tip": None} if registered
                 else {"text": "Not registered!", "tone": "warn", "tip": NOT_REGISTERED_TIP})
@@ -82,6 +99,7 @@ def player_card(*, name, player_id, registered, total_loot, rank, points, groups
             line += f" ({group.get('members')} members)"
         lines.append(line)
     profile = f"players/{player_id}/view" if player_id is not None else f"players/{name}/view"
+    badges_tile = badge_stat(badges, profile)
     return {
         "title": name,
         "group_id": None,
@@ -93,8 +111,7 @@ def player_card(*, name, player_id, registered, total_loot, rank, points, groups
         "stats": [
             _stat("Total Loot", f"{total_loot} GP"),
             _stat("Global Rank", f"#{rank}"),
-            _stat("Lifetime Points", f"{points} pts", _action("web", "wiki/points"), POINTS_TIP),
-        ],
+        ] + ([badges_tile] if badges_tile else []),
         "recent": recent or [],
         "recent_group": False,
         "recent_empty": NO_RECENT,

@@ -895,3 +895,12 @@ class TestFanOutDisplay:
         assert pn.fan_out_event_notification(
             object(), "event_started", {"id": 9, "name": "Bingo"}, {}) == 2
         assert all("display" not in env for _, env in pushed)
+
+
+def test_event_proof_on_the_cdn_reaches_the_plugin():
+    def entry(url):
+        return pn.team_submission_entries([{"player_id": 1, "proof_url": url}], {}, {})[0]
+    new = entry("https://video.droptracker.io/dt_img/user-upload/3/drop/Kree'arra/a%20b.png")
+    assert new["screenshot_path"] == "user-upload/3/drop/Kree'arra/a b.png"
+    old = entry("https://www.droptracker.io/img/user-upload/3/a.png")
+    assert old["submission_image_path"] == "user-upload/3/a.png" and "screenshot_path" not in old

@@ -1,6 +1,7 @@
 from datetime import datetime
 import asyncio
 import heapq
+import os
 from typing import List, Tuple
 import time
 import threading
@@ -13,13 +14,15 @@ from sqlalchemy import bindparam, or_, text
 
 from api.core import get_db_session, redis_client, redis_tracker
 from api.panel_cards import player_card
-from api.routes.helpers import assemble_submission_data
+from api.routes.helpers import IMG_ROOT, assemble_submission_data
 from utils.format import (find_player_by_rsn, format_number,
                           normalize_player_display_equivalence, player_name_search_expr)
 from utils import value_overrides
+from utils.plugin_urls import img_relative
 from services.redis_updates import get_player_current_month_total
 from data.TOP_NPCS import TOP_NPCS
 from db import Player, NotifiedSubmission, NpcList, Group, GroupConfiguration, get_current_partition
+from db.models import Badge, PlayerBadge
 
 
 players_bp = Blueprint("players", __name__)
@@ -127,6 +130,38 @@ def _collect_top_players_from_totals(redis_conn, partition: int, limit: int = 5,
     return [(player_id, total_loot) for total_loot, player_id in top_entries_desc]
 
 
+#: Pictures of the badges' emoji, which Swing can't draw; made by scripts/fetch_badge_icons.py.
+BADGE_ICONS = "badges/emoji"
+
+
+def badge_icon_path(icon_url, emoji):
+    """``/img/`` path of a badge's picture: its own, else its emoji's."""
+    own = img_relative(icon_url)
+    if own or not emoji:
+        return own
+    name = "-".join(f"{ord(c):x}" for c in emoji if c != "\ufe0f")
+    path = f"{BADGE_ICONS}/{name}.png"
+    return path if os.path.exists(IMG_ROOT + path) else None
+
+
+def player_badges(db_session, player_id):
+    """The badges a player holds, newest first, for their panel card."""
+    try:
+        rows = (
+            db_session.query(Badge.key, Badge.name, Badge.icon_url, Badge.icon_emoji)
+            .join(PlayerBadge, PlayerBadge.badge_id == Badge.badge_id)
+            .filter(PlayerBadge.player_id == player_id, PlayerBadge.status == "active",
+                    Badge.active == True)  # noqa: E712
+            .order_by(PlayerBadge.awarded_at.desc())
+            .all()
+        )
+    except Exception as e:
+        print(f"player_search: failed reading badges: {e}")
+        return []
+    return [{"key": key, "name": name, "icon_path": badge_icon_path(url, emoji)}
+            for key, name, url, emoji in rows]
+
+
 @players_bp.get("/player_search")
 async def player_search():
     player_name = request.args.get("name", None)
@@ -223,7 +258,7 @@ async def player_search():
             "card": player_card(
                 name=player.player_name, player_id=player.player_id,
                 registered=player.user_id is not None, total_loot=format_number(player_loot),
-                rank=player_rank, points=player_lifetime_points, groups=player_groups,
+                rank=player_rank, badges=player_badges(db_session, player.player_id), groups=player_groups,
                 recent=final_submission_data),
             "player_name": player.player_name,
             "droptracker_player_id": player.player_id,

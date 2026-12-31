@@ -1,8 +1,9 @@
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from utils.format import convert_from_ms, format_number
 from api.core import get_db_session
-from db import Player, PersonalBestEntry, NpcList, Drop, ItemList, CollectionLogEntry
+from db import Player, PersonalBestEntry, NpcList, Drop, ItemList, CollectionLogEntry, Group
+from db.models import ClipPost
 from utils.plugin_urls import img_relative
 
 # On-disk root for everything served under https://www.droptracker.io/img/
@@ -35,6 +36,44 @@ def _img_path(stored_path):
     return None
 
 
+def screenshot_path(stored):
+    """Path of a screenshot under the CDN's ``dt_img/``, or None.
+
+    New screenshots live there, not under ``/img/``, and that is an address the
+    plugin holds itself from 6.1.59 on (DropTrackerUrls.SCREENSHOTS). Its own
+    key: an older plugin would look for the path under ``/img/``.
+    """
+    from utils.image_storage import IMG_PREFIX, key_from_url
+
+    key = key_from_url(str(stored)) if stored else None
+    return unquote(key[len(IMG_PREFIX) + 1:]) if key else None
+
+
+def video_links(submissions, db_session):
+    """``{message_id: "guild/channel/message"}`` for posts that carry a video.
+
+    The rendered video exists only in the clan's own Discord post
+    (db.clip_videos), so the plugin links to the post and Discord decides who
+    may watch it.
+    """
+    ids = {str(s.message_id) for s in submissions if s.message_id}
+    if not ids:
+        return {}
+    try:
+        rows = (
+            db_session.query(ClipPost.message_id, ClipPost.channel_id, Group.guild_id)
+            .join(Group, Group.group_id == ClipPost.group_id)
+            .filter(ClipPost.group_id.in_({s.group_id for s in submissions}),
+                    ClipPost.message_id.in_(ids),
+                    ClipPost.status == "sent")
+            .all()
+        )
+    except Exception as e:
+        print(f"Could not look up submission videos: {e}")
+        return {}
+    return {str(m): f"{g}/{c}/{m}" for m, c, g in rows if g}
+
+
 async def assemble_submission_data(submissions, db_session=None):
     local_session_created = False
     if not db_session:
@@ -45,8 +84,11 @@ async def assemble_submission_data(submissions, db_session=None):
     pbs = []
     clogs = []
     try:
+        videos = video_links(submissions, db_session)
         for submission in submissions:
             submission_data = {}
+            if str(submission.message_id) in videos:
+                submission_data["video_path"] = videos[str(submission.message_id)]
             submission_data["date_received"] = submission.date_added.isoformat()
             player = db_session.query(Player).filter(Player.player_id == submission.player_id).first()
             submission_data["player_name"] = player.player_name
@@ -78,6 +120,9 @@ async def assemble_submission_data(submissions, db_session=None):
                         submission_img_url = str(pb_entry.image_url)
                         submission_data["submission_image_url"] = submission_img_url.replace("/store/droptracker/disc/static/assets/img/", "https://www.droptracker.io/img/")
                         submission_data["submission_image_url"] = quote(submission_data["submission_image_url"], safe=':/?#[]@!$&\'()*+,;=')
+                        cdn_path = screenshot_path(pb_entry.image_url)
+                        if cdn_path:
+                            submission_data["screenshot_path"] = cdn_path
                         relative = _img_path(pb_entry.image_url)
                         if relative:
                             submission_data["submission_image_path"] = relative
@@ -106,6 +151,9 @@ async def assemble_submission_data(submissions, db_session=None):
                         submission_img_url = str(drop_entry.image_url)
                         submission_data["submission_image_url"] = submission_img_url.replace("/store/droptracker/disc/static/assets/img/", "https://www.droptracker.io/img/")
                         submission_data["submission_image_url"] = quote(submission_data["submission_image_url"], safe=':/?#[]@!$&\'()*+,;=')
+                        cdn_path = screenshot_path(drop_entry.image_url)
+                        if cdn_path:
+                            submission_data["screenshot_path"] = cdn_path
                         relative = _img_path(drop_entry.image_url)
                         if relative:
                             submission_data["submission_image_path"] = relative
@@ -132,6 +180,9 @@ async def assemble_submission_data(submissions, db_session=None):
                         submission_img_url = str(clog_entry.image_url)
                         submission_data["submission_image_url"] = submission_img_url.replace("/store/droptracker/disc/static/assets/img/", "https://www.droptracker.io/img/")
                         submission_data["submission_image_url"] = quote(submission_data["submission_image_url"], safe=':/?#[]@!$&\'()*+,;=')
+                        cdn_path = screenshot_path(clog_entry.image_url)
+                        if cdn_path:
+                            submission_data["screenshot_path"] = cdn_path
                         relative = _img_path(clog_entry.image_url)
                         if relative:
                             submission_data["submission_image_path"] = relative

@@ -50,16 +50,15 @@ def test_group_preview_says_what_is_still_loading():
 
 def test_player_cards():
     reg = pc.player_card(name="Ra ine", player_id=3422, registered=True, total_loot="5.6M", rank=812,
-                         points=1500, groups=[{"name": "DT Testers", "members": 37}, {"name": "GIMs", "members": None}],
+                         groups=[{"name": "DT Testers", "members": 37}, {"name": "GIMs", "members": None}],
                          recent=[])
     assert reg["subtitle"] == {"text": "Registered Player", "tone": "good", "tip": None}
     assert reg["list_title"] == "Groups:" and reg["list"] == ["- DT Testers (37 members)", "- GIMs"]
     assert [(s["label"], s["value"]) for s in reg["stats"]] == [
-        ("Total Loot", "5.6M GP"), ("Global Rank", "#812"), ("Lifetime Points", "1500 pts")]
-    assert reg["stats"][2]["action"] == {"type": "web", "value": "wiki/points"}
+        ("Total Loot", "5.6M GP"), ("Global Rank", "#812")]
     assert reg["actions"][1]["action"] == {"type": "web", "value": "players/3422/view"}
 
-    unreg = pc.player_card(name="Ra ine", player_id=None, registered=False, total_loot="0", rank=1, points=0)
+    unreg = pc.player_card(name="Ra ine", player_id=None, registered=False, total_loot="0", rank=1)
     assert unreg["subtitle"]["tone"] == "warn" and "\n" in unreg["subtitle"]["tip"]
     assert unreg["list_title"] is None and unreg["list"] == []
     assert unreg["actions"][1]["action"]["value"] == "players/Ra ine/view"
@@ -67,6 +66,25 @@ def test_player_cards():
 
 def test_cards_only_use_actions_the_plugin_knows():
     cards = [pc.group_card(name="g", group_id=1, invite_code="x", top_player="p"),
-             pc.player_card(name="p", player_id=1, registered=True, total_loot="1", rank=1, points=1)]
+             pc.player_card(name="p", player_id=1, registered=True, total_loot="1", rank=1,
+                            badges=[{"key": "k", "name": "n"}])]
     for card in cards:
         assert {a["type"] for a in _all_actions(card)} <= ACTIONS
+
+
+def test_badges_tile_counts_each_badge_once():
+    badges = [{"key": "crown", "name": "Daily Loot Leader", "icon_path": "badges/emoji/1f451.png"},
+              {"key": "bug", "name": "Bug Tester", "icon_path": None},
+              {"key": "crown", "name": "Daily Loot Leader", "icon_path": "badges/emoji/1f451.png"}]
+    card = pc.player_card(name="Ra ine", player_id=3422, registered=True, total_loot="5.6M", rank=812, badges=badges)
+    tile = card["stats"][2]
+    assert (tile["label"], tile["value"]) == ("Badges", "2")
+    assert tile["action"] == {"type": "web", "value": "players/3422/view"}
+    assert tile["tip"] == "Daily Loot Leader (x2)\nBug Tester"
+    # A badge without a picture is still counted and named.
+    assert tile["icons"] == [{"path": "badges/emoji/1f451.png", "tip": "Daily Loot Leader (x2)"}]
+
+
+def test_no_badges_no_tile():
+    card = pc.player_card(name="x", player_id=1, registered=True, total_loot="0", rank=1, badges=[])
+    assert [s["label"] for s in card["stats"]] == ["Total Loot", "Global Rank"]

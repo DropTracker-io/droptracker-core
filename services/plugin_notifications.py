@@ -39,7 +39,9 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from urllib.parse import unquote
 
+from utils.image_storage import IMG_PREFIX, key_from_url
 from utils.task_progress import DISTINCT_GROUP_MODES, DISTINCT_ITEM_KINDS, GROUP_MODES
 
 INBOX_KEY_TEMPLATE = "plugin:notify:{player_id}"
@@ -1091,6 +1093,11 @@ def team_submission_entries(rows, tasks_by_id, item_ids_by_name) -> list:
         proof_path = _img_relative(row.get("proof_url"))
         if proof_path:
             entry["submission_image_path"] = proof_path
+        else:
+            # On the CDN, which the plugin knows from 6.1.59 on.
+            key = key_from_url(row.get("proof_url"))
+            if key:
+                entry["screenshot_path"] = unquote(key[len(IMG_PREFIX) + 1:])
         if item_id:
             detail = {
                 "type": "clog_item" if submission_type == "clog" else "item",
