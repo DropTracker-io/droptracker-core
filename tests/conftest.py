@@ -191,6 +191,15 @@ if "services.event_effort" not in sys.modules:
     sys.modules["services.event_effort"] = _mod
     _spec.loader.exec_module(_mod)
 
+# services/event_skill_effort.py — skilling effort's read side. Its database
+# imports are all inside functions, so the real module loads here too.
+_SKILL_EFFORT_PATH = _Path(__file__).resolve().parent.parent / "services" / "event_skill_effort.py"
+if "services.event_skill_effort" not in sys.modules:
+    _spec = _importlib_util.spec_from_file_location("services.event_skill_effort", _SKILL_EFFORT_PATH)
+    _mod = _importlib_util.module_from_spec(_spec)
+    sys.modules["services.event_skill_effort"] = _mod
+    _spec.loader.exec_module(_mod)
+
 # services/task_generator.py — the event "Fill for me" core. Pure by design
 # (stdlib-only, catalog injected), so load the real module: the generator
 # tests assert on its sizing and selection decisions directly.

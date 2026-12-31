@@ -50,6 +50,7 @@ here: the event worker calls this, and that package drags in every blueprint.
 from __future__ import annotations
 
 import json
+import logging
 import math
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
@@ -737,10 +738,24 @@ def _ehe_hours(session, event_id: int, player_ids) -> tuple:
             "kills": kills, "completions": completions, "rolls": rolls,
             "last_at": last_at, "frozen_at": frozen_at,
         })
-    hours = {pid: round(float(rows_to_summary(rows, rates, derived)
-                              .get("ehb_hours") or 0.0), 2)
-             for pid, rows in grouped.items()}
-    return hours, bool(rates)
+    known = bool(rates)
+    skills: dict = {}
+    try:
+        from services.event_skill_effort import skill_rows_by_player
+
+        # Empty for events activated before skilling effort existed
+        # (event_effort.SKILL_EFFORT_SINCE), so a re-sync of an old award
+        # still pays what it paid.
+        skills = skill_rows_by_player(session, event_id, pids)
+    except Exception:
+        # Wait and retry, like a cold rate cache, rather than underpay.
+        logging.getLogger(__name__).exception(
+            "skilling effort could not be priced for event %s", event_id)
+        known = False
+    hours = {pid: round(float(rows_to_summary(grouped.get(pid) or [], rates, derived,
+                                              skills.get(pid)).get("ehb_hours") or 0.0), 2)
+             for pid in {*grouped, *skills}}
+    return hours, known
 
 
 def _took_part(session, event_id: int, player_ids) -> set:

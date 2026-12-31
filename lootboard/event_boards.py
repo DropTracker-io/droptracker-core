@@ -64,6 +64,7 @@ _FALLBACK_COLOURS = [
 ]
 
 EFFORT_NOTE = msg("KC and EHE count the bosses this event tracks. EHE = Efficient Hours towards Event.")
+EFFORT_SKILL_NOTE = msg("KC counts the bosses this event tracks. EHE (Efficient Hours towards Event) also counts XP for its skill tasks.")
 EFFORT_PENDING_NOTE = msg("EHE is unavailable right now and will fill in shortly.")
 
 
@@ -120,7 +121,7 @@ def wants_lootboard(session, event) -> bool:
 # --------------------------------------------------------------------------- #
 
 def effort_by_player(session, event_id: int, player_ids) -> Tuple[Dict[int, dict], bool]:
-    """``({player_id: {"kills", "hours", "estimated"}}, rates_known)`` priced
+    """``({player_id: {"kills", "hours", "estimated", "skilling"}}, rates_known)`` priced
     exactly like the event pages (services/event_effort.rows_to_summary)."""
     from db.models import EventEffort, NpcEhbRate, NpcList
     from services.event_effort import rows_to_summary
@@ -156,13 +157,17 @@ def effort_by_player(session, event_id: int, player_ids) -> Tuple[Dict[int, dict
             "kills": kills, "completions": completions, "rolls": rolls,
             "last_at": last_at, "frozen_at": frozen_at,
         })
+    from services.event_skill_effort import skill_rows_for_display
+
+    skills = skill_rows_for_display(session, event_id, pids)
     out = {}
-    for pid, rows in grouped.items():
-        summary = rows_to_summary(rows, rates, derived)
+    for pid in {*grouped, *skills}:
+        summary = rows_to_summary(grouped.get(pid) or [], rates, derived, skills.get(pid))
         out[pid] = {
             "kills": int(summary.get("kills") or 0),
             "hours": round(float(summary.get("ehb_hours") or 0.0), 1),
             "estimated": float(summary.get("ehb_estimated_hours") or 0.0) > 0,
+            "skilling": bool(summary.get("skills")),
         }
     return out, bool(rates)
 
@@ -303,8 +308,8 @@ async def render_event_board(session, event, *, force: bool = False,
     effort, rates_known = ({}, True)
     if show_effort:
         effort, rates_known = effort_by_player(session, event.id, player_ids)
-        # An event that tracks no bosses (skilling, pure item hunts) would
-        # show two columns of zeroes forever: leave them off until a kill lands.
+        # An event with no tracked effort (pure item hunts) would show two
+        # columns of zeroes forever: leave them off until some is recorded.
         show_effort = bool(effort)
 
     names = {int(pid): nm for pid, nm in
@@ -318,7 +323,8 @@ async def render_event_board(session, event, *, force: bool = False,
 
     note = None
     if show_effort:
-        note = tr(EFFORT_NOTE if rates_known else EFFORT_PENDING_NOTE, board_loc)
+        note = EFFORT_SKILL_NOTE if any(e.get("skilling") for e in effort.values()) else EFFORT_NOTE
+        note = tr(note if rates_known else EFFORT_PENDING_NOTE, board_loc)
     text_color = get_dynamic_color(bg_img) if use_dynamic_colors else (255, 255, 0)
     spec = PanelSpec(
         title=tr("Players This Event", board_loc),

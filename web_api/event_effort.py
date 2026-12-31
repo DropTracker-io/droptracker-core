@@ -21,6 +21,9 @@ known yet" rather than wrong. Bosses WOM publishes no rate for fall back to
 WOM one. Clue tiers are priced differently again — only the openings matched by
 a scroll dealt inside the window count, so their ``ehb_hours`` is routinely
 lower than their ``kills`` implies (``services/event_effort.CLUE_TIERS``).
+
+XP gained for an event's skilling tasks is part of ``ehb_hours`` too, listed
+per skill under ``skills`` (``services/event_skill_effort.py``).
 """
 from __future__ import annotations
 
@@ -93,10 +96,20 @@ def _group_rows(rows) -> dict:
     return grouped
 
 
-def _summarize(rows, rates, derived_rates, *, boss_limit: int) -> dict:
+def _skill_rows(s, event_id: int, player_ids) -> dict:
+    from services.event_skill_effort import skill_rows_for_display
+
+    return skill_rows_for_display(s, event_id, player_ids)
+
+
+def _unix(at) -> Optional[int]:
+    return int(at.timestamp()) if isinstance(at, datetime) else None
+
+
+def _summarize(rows, rates, derived_rates, *, boss_limit: int, skill_rows=None) -> dict:
     from services.event_effort import rows_to_summary
 
-    summary = rows_to_summary(rows, rates, derived_rates)
+    summary = rows_to_summary(rows, rates, derived_rates, skill_rows)
     last_at = summary.get("last_at")
     bosses = []
     for b in summary.get("bosses", [])[:boss_limit]:
@@ -117,7 +130,17 @@ def _summarize(rows, rates, derived_rates, *, boss_limit: int) -> dict:
         "kills": int(summary.get("kills") or 0),
         "bosses": bosses,
         "boss_count": len(summary.get("bosses") or []),
-        "last_at": int(last_at.timestamp()) if isinstance(last_at, datetime) else None,
+        # Skilling tasks: the part of ehb_hours that came from XP, and the XP
+        # behind it. `hours` is what counted, `full_hours` what the XP is worth
+        # before leaving out time the player's kills already cover.
+        "skill_hours": round(float(summary.get("skill_hours") or 0.0), 2),
+        "skills": [
+            {"skill": k["skill"], "xp": int(k["xp"]), "hours": round(k["hours"], 2),
+             "full_hours": round(k["full_hours"], 2), "frozen": bool(k.get("frozen")),
+             "last_at": _unix(k.get("last_at"))}
+            for k in summary.get("skills") or []
+        ],
+        "last_at": _unix(last_at),
         "frozen": int(summary.get("frozen") or 0),
     }
 
@@ -142,11 +165,13 @@ def effort_by_player(s, event_id: int, player_ids: Iterable[int],
         grouped = _group_rows(_rows_for(s, event_id, pids))
     except Exception:
         return {}
+    skills = _skill_rows(s, event_id, pids)
     rates = _rates()
     derived = _derived_rates(s)
     return {
-        pid: _summarize(rows, rates, derived, boss_limit=boss_limit)
-        for pid, rows in grouped.items()
+        pid: _summarize(grouped.get(pid) or [], rates, derived, boss_limit=boss_limit,
+                        skill_rows=skills.get(pid))
+        for pid in [*grouped, *(p for p in skills if p not in grouped)]
     }
 
 
@@ -168,16 +193,19 @@ def effort_report(s, event_id: int, roster: Iterable[dict],
         grouped = _group_rows(_rows_for(s, event_id))
     except Exception:
         grouped = {}
+    roster = list(roster or [])
+    skills = _skill_rows(s, event_id, [m.get("player_id") for m in roster])
     rates = _rates()
     derived = _derived_rates(s)
 
     players = []
-    for member in roster or []:
+    for member in roster:
         pid = member.get("player_id")
         if pid is None:
             continue
         rows = grouped.get(int(pid)) or []
-        summary = _summarize(rows, rates, derived, boss_limit=boss_limit)
+        summary = _summarize(rows, rates, derived, boss_limit=boss_limit,
+                             skill_rows=skills.get(int(pid)))
         last_at = summary["last_at"]
         # No effort at all => idle since they joined, or since the event began.
         reference = last_at or member.get("joined_at")
@@ -211,6 +239,7 @@ def effort_report(s, event_id: int, roster: Iterable[dict],
             "ehb_estimated_hours": round(
                 sum(p["ehb_estimated_hours"] for p in players), 2),
             "kills": sum(p["kills"] for p in players),
+            "skill_hours": round(sum(p["skill_hours"] for p in players), 2),
         },
         # Surfaced so the UI can say "EHB unavailable" rather than showing a
         # confident 0 when the rate table simply hasn't been fetched yet.

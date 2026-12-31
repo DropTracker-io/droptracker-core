@@ -22,6 +22,10 @@ complete for the team, so kills after the tile is done don't inflate the score.
 excluded from EHE entirely until a player's openings could be checked against
 what they were actually dealt during the window — see :data:`CLUE_TIERS`.
 
+**Skilling.** XP and skilling tasks earn effort too (suggestion #321): the XP
+the ledger credited, priced at the player's own efficient XP rate, and never on
+top of kills that earned the same XP. See :func:`credit_skill_hours`.
+
 This module is deliberately pure — no DB, no Redis, no network, stdlib-only
 module imports — so it loads under the unit-test suite's stubbed ``services``
 package and the scoring rules can be tested directly. Config parsing stays in
@@ -30,6 +34,7 @@ already-extracted descriptors plus two injected lookups.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Callable, Iterable, Optional
 
 # ── Caps ─────────────────────────────────────────────────────────────────────
@@ -429,8 +434,171 @@ def _price_clue_row(row, kills: int, derived_rates: Optional[dict]) -> Optional[
     return hours, paired, rolled
 
 
+# ── Skilling effort (suggestion #321) ────────────────────────────────────────
+#: Skilling hours count on events ACTIVATED from this moment (server time, UTC).
+#:
+#: Skilling effort is derived on read from the completion ledger, so without a
+#: start date it would appear on every event ever run: finished events would
+#: change their standings, a re-synced clan-points award would pay different
+#: participation points, and a running event would jump mid-way. Events that
+#: were already going keep the number they were being played for.
+SKILL_EFFORT_SINCE = datetime(2027, 1, 1)
+
+#: Skills whose XP comes from killing things. A boss kill's EHB hours already
+#: cover the time that XP took, and Slayer XP arrives with the melee, Ranged or
+#: Magic XP of the same hits. Prayer is not here: it is trained on purpose.
+COMBAT_SKILLS = frozenset({
+    "attack", "strength", "defence", "ranged", "magic", "hitpoints", "slayer",
+})
+
+#: Tracked "NPCs" that are really skilling content, as (name fragment, skills
+#: it trains). Their kill hours already pay for that XP, and they are not
+#: combat, so they never offset combat XP.
+_SKILLING_SOURCES = (
+    ("wintertodt", frozenset({"firemaking", "woodcutting", "fletching", "construction"})),
+    ("tempoross", frozenset({"fishing", "cooking", "construction"})),
+    ("zalcano", frozenset({"mining", "smithing", "runecraft"})),
+    ("guardians of the rift", frozenset({"runecraft", "mining", "crafting"})),
+    ("hespori", frozenset({"farming"})),
+    ("fishing trawler", frozenset({"fishing"})),
+    ("hunters' loot sack", frozenset({"hunter"})),
+    ("agility course", frozenset({"agility"})),
+    ("hallowed sepulchre", frozenset({"agility"})),
+    ("salvage", frozenset({"sailing"})),
+    ("vale offerings", frozenset({"fletching", "woodcutting"})),
+    ("gold key", frozenset({"firemaking", "prayer"})),
+    ("rogues' chest", frozenset({"thieving"})),
+    ("master farmer", frozenset({"thieving"})),
+)
+
+#: Pickpocket targets that are also killed: nothing on the row says which, so
+#: their hours offset both Thieving and combat XP.
+_PICKPOCKET_NPCS = frozenset({
+    "man", "woman", "farmer", "h.a.m. member", "guard", "rogue", "knight",
+    "elf", "vyre", "tzhaar-hur",
+})
+
+
+def skill_effort_applies(kind, activated_at) -> bool:
+    """Whether an event's skilling tasks earn effort. Events activated before
+    :data:`SKILL_EFFORT_SINCE` keep the figures they were run with, and a
+    SOTW/BOTW records no effort at all (the race metric is the effort)."""
+    if _norm(kind) in ("sotw", "botw"):
+        return False
+    return activated_at is not None and activated_at >= SKILL_EFFORT_SINCE
+
+
+def _report_id(row) -> tuple:
+    """What identifies the XP report behind a ledger row. One report writes one
+    row per task that matched, under the same guid; loot-sweep entries cut it
+    to 60 characters and add a ``#m0`` suffix."""
+    guid = str(row.get("guid") or "").split("#", 1)[0][:60]
+    return (guid,) if guid else (row.get("at"), row.get("quantity"))
+
+
+def fold_xp_rows(rows: Iterable[dict]) -> dict:
+    """``{player_id: {skill: {"xp", "last_at", "team_id", "tasks"}}}`` from the
+    XP rows of an event's completion ledger.
+
+    ``rows`` are ``{"player_id", "team_id", "task_id", "skill", "quantity",
+    "extra", "guid", "at"}``. The ledger is the right source because each of its
+    rows is already the XP gained since the player's last report, inside the
+    event and scoring windows and after they joined, and because nothing more is
+    written once the task is complete (the freeze). Two things need undoing:
+
+    * two tasks on one skill each hold a row for the same report, and that XP
+      was gained once;
+    * a lightning round multiplies the credited quantity. ``extra`` is the part
+      it added, which nobody trained.
+    """
+    reports: dict = {}
+    for row in rows or ():
+        skill = _norm(row.get("skill"))
+        pid = row.get("player_id")
+        try:
+            xp = int(row.get("quantity") or 0) - int(row.get("extra") or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid is None or not skill or xp <= 0:
+            continue
+        entry = reports.setdefault(int(pid), {}).setdefault(
+            skill, {"reports": {}, "last_at": None, "team_id": None, "tasks": set()})
+        key = _report_id(row)
+        entry["reports"][key] = max(entry["reports"].get(key, 0), xp)
+        entry["tasks"].add(row.get("task_id"))
+        at = row.get("at")
+        if at is not None and (entry["last_at"] is None or at >= entry["last_at"]):
+            entry["last_at"] = at
+            entry["team_id"] = row.get("team_id")
+    return {
+        pid: {skill: {"xp": sum(e["reports"].values()), "last_at": e["last_at"],
+                      "team_id": e["team_id"], "tasks": e["tasks"]}
+              for skill, e in skills.items()}
+        for pid, skills in reports.items()
+    }
+
+
+def _clean_hours(value) -> float:
+    try:
+        hours = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return hours if 0 < hours < float("inf") else 0.0
+
+
+def credit_skill_hours(skill_rows: Iterable[dict], bosses: Iterable[dict]) -> list:
+    """One player's skilling hours, less whatever their kills already paid for.
+
+    ``skill_rows`` are ``{"skill", "xp", "hours", "last_at", "frozen"}`` with
+    ``hours`` the efficient hours the XP is worth on its own; ``bosses`` are the
+    priced entries of :func:`rows_to_summary`. Returned rows carry the credited
+    ``hours`` and the original as ``full_hours``.
+
+    The rule is conservative on purpose, because nothing records which kill
+    earned which XP:
+
+    * Combat XP (:data:`COMBAT_SKILLS`) counts only above the hours already
+      counted for kills. A week at a boss is paid by its kill rate alone;
+      training with no tracked kills is paid by its XP.
+    * Slayer XP comes with the combat XP of the same hits, so of the two only
+      the larger counts.
+    * Skilling content tracked by kill count (Wintertodt, Tempoross, an agility
+      course) offsets the skills it trains in the same way.
+    * Clue hours offset nothing: opening caskets trains no skill.
+    """
+    combat_paid = 0.0
+    paid: dict = {}
+    for boss in bosses or ():
+        hours = _clean_hours(boss.get("ehb_hours"))
+        name = _norm(boss.get("name"))
+        if hours <= 0 or clue_tier(name) is not None:
+            continue
+        trained = next((skills for part, skills in _SKILLING_SOURCES if part in name), None)
+        if trained is None:
+            combat_paid += hours
+            trained = ("thieving",) if name in _PICKPOCKET_NPCS else ()
+        for skill in trained:
+            paid[skill] = paid.get(skill, 0.0) + hours
+
+    rows = [{**row, "full_hours": _clean_hours(row.get("hours"))} for row in skill_rows or ()]
+    slayer = sum(r["full_hours"] for r in rows if r["skill"] == "slayer")
+    fighting = sum(r["full_hours"] for r in rows
+                   if r["skill"] in COMBAT_SKILLS and r["skill"] != "slayer")
+    combat = max(slayer, fighting)
+    share = max(combat - combat_paid, 0.0) / combat if combat > 0 else 0.0
+    for row in rows:
+        if row["skill"] in COMBAT_SKILLS:
+            counted = (row["skill"] == "slayer") == (slayer > fighting)
+            row["hours"] = row["full_hours"] * share if counted else 0.0
+        else:
+            row["hours"] = max(row["full_hours"] - paid.get(row["skill"], 0.0), 0.0)
+    rows.sort(key=lambda r: (-r["hours"], -int(r.get("xp") or 0), r["skill"]))
+    return rows
+
+
 def rows_to_summary(rows: Iterable[dict], rates: dict,
-                    derived_rates: Optional[dict] = None) -> dict:
+                    derived_rates: Optional[dict] = None,
+                    skill_rows: Optional[Iterable[dict]] = None) -> dict:
     """Fold one player's effort rows into the shape the read model exposes.
 
     ``rows`` are ``{"npc_id", "npc_name", "boss_metric", "kills", "completions",
@@ -457,6 +625,11 @@ def rows_to_summary(rows: Iterable[dict], rates: dict,
     pricing only the openings a matching in-window roll paid for.
     :data:`BOSS_BODYGUARDS` rows are skipped outright: the boss's rate already
     covers them.
+
+    ``skill_rows`` (``services/event_skill_effort.py``) add skilling effort:
+    ``ehb_hours`` includes what :func:`credit_skill_hours` leaves of them, which
+    is also reported alone as ``skill_hours`` and per skill in ``skills``.
+    ``bosses`` and ``kills`` stay about kills.
     """
     bosses, total_kills = [], 0
     total_hours = 0.0
@@ -527,11 +700,19 @@ def rows_to_summary(rows: Iterable[dict], rates: dict,
             }
         )
     bosses.sort(key=lambda b: (-b["ehb_hours"], -b["kills"], str(b["name"] or "")))
+    skills = credit_skill_hours(skill_rows, bosses)
+    skill_hours = sum(row["hours"] for row in skills)
+    for row in skills:
+        row_last = row.get("last_at")
+        if row_last is not None and (last_at is None or row_last > last_at):
+            last_at = row_last
     return {
-        "ehb_hours": total_hours,
+        "ehb_hours": total_hours + skill_hours,
         "ehb_estimated_hours": estimated_hours,
+        "skill_hours": skill_hours,
         "kills": total_kills,
         "bosses": bosses,
+        "skills": skills,
         "last_at": last_at,
         "frozen": frozen,
     }
