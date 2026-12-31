@@ -332,6 +332,12 @@ def _store(acc_hash, fingerprint, model_bytes, pet_bytes, pin=False):
                 state.model_fingerprint = fingerprint
                 state.pinned_model_fingerprint = fingerprint
                 db_session.commit()
+            # So is a pet we lack: the fingerprint covers the outfit, not the
+            # follower, and an outfit first worn without a pet is stored
+            # without one. A pet already stored is kept as it is, because
+            # browsers and the CDN cache that file as immutable.
+            if pet_bytes and not model_exists(player_id, fingerprint, pet=True):
+                store_model(player_id, fingerprint, pet_bytes, pet=True)
             return {"stored": False, "player_id": player_id, "pinned": pin,
                     "url": model_url(player_id, fingerprint)}
 

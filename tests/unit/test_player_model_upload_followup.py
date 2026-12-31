@@ -213,6 +213,45 @@ class TestStoreThread:
         assert not any(c[0] in ("store", "prune") for c in calls)
 
 
+class TestPetOfAnOutfitWeHold:
+    """The fingerprint covers the outfit, not the follower, so an outfit first
+    worn without a pet comes back later with one (suggestion #318)."""
+
+    @pytest.fixture
+    def state(self, calls, monkeypatch):
+        state = _State(model_fingerprint="old")
+        session = _Session({route.Player: _Obj(player_id=3), route.PlayerState: state})
+        monkeypatch.setattr(route, "get_db_session", lambda: session)
+        monkeypatch.setattr(player_model, "model_url", lambda pid, fp, **kw: "u")
+        return state
+
+    def _hold(self, monkeypatch, *, pet):
+        monkeypatch.setattr(player_model, "model_exists",
+                            lambda pid, fp, **kw: pet if kw.get("pet") else True)
+
+    @pytest.mark.parametrize("pin", [False, True])
+    def test_a_pet_we_lack_is_stored(self, state, calls, monkeypatch, pin):
+        self._hold(monkeypatch, pet=False)
+
+        result = route._store("hash", "abcd", b"model", b"pet", pin=pin)
+
+        assert calls == [("store", 3, "abcd", True)], "the pet only, not the outfit again"
+        assert result["stored"] is False
+        assert state.pinned_model_fingerprint == ("abcd" if pin else None)
+
+    def test_a_pet_we_hold_is_not_replaced(self, state, calls, monkeypatch):
+        self._hold(monkeypatch, pet=True)
+        route._store("hash", "abcd", b"model", b"pet", pin=True)
+        assert calls == []
+
+    def test_a_rejected_pet_does_not_cost_the_pin(self, state, monkeypatch):
+        self._hold(monkeypatch, pet=False)
+        monkeypatch.setattr(player_model, "store_model", lambda *a, **kw: None)
+        result = route._store("hash", "abcd", b"model", b"bad", pin=True)
+        assert result["pinned"] is True
+        assert state.pinned_model_fingerprint == "abcd"
+
+
 def _stub_queue(monkeypatch, enqueue):
     """The follow-up queues the render (services.gear_render_queue) rather
     than drawing it inline; stand in for the queue."""
