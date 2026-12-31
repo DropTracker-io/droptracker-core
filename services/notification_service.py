@@ -4297,16 +4297,20 @@ class NotificationService:
             # in-Discord signup flow (services/event_signup_discord.py).
             # Button labels follow the reader's language: built per
             # destination, since a multi-clan event posts to several groups.
+            signups = 0
+            if notification_type == "event_signup_prompt":
+                from services.event_signup_prompt import signup_button_rows, signup_count
+
+                try:
+                    signups = signup_count(db_session, event.id)
+                except Exception:
+                    signups = 0  # the count is extra; the sweep fills it in
+
             def _extra_rows_for(event_loc):
                 extra_rows = []
                 if notification_type == "event_signup_prompt":
                     try:
-                        extra_rows.append(interactions.ActionRow(interactions.Button(
-                            style=interactions.ButtonStyle.PRIMARY,
-                            label=tr("Sign up", event_loc),
-                            emoji="\U0001F4DD",
-                            custom_id=f"evtsignup:{event.id}",
-                        )))
+                        extra_rows.extend(signup_button_rows(event.id, signups, event_loc))
                     except Exception:
                         extra_rows = []  # never let a component error drop the post
                 # Review buttons on "awaiting review" cards (suggestion #198):
@@ -4459,10 +4463,11 @@ class NotificationService:
                     # retire its button when sign-ups close (web70a) — without
                     # this the post advertises a window it no longer honours.
                     if notification_type == "event_signup_prompt" and sent_message is not None:
-                        from services.event_signup_prompt import record_prompt
+                        from services.event_signup_prompt import record_prompt, remember_shown
 
                         record_prompt(db_session, event.id, dest["channel_id"],
                                       sent_message.id, dest.get("group_id"))
+                        remember_shown(sent_message.id, signups, dest_ping)
                 except interactions.errors.Forbidden:
                     if len(destinations) == 1:
                         raise

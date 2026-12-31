@@ -1323,6 +1323,7 @@
   "Showing up to 15 most recent entries.": "De 15 meest recente aanpassingen.",
   "Shows chat from clanmates the game has muted to members who use the plugin with the bridge on. A muted player's messages only appear on their own screen, so nobody else in the clan sees them. When their plugin relays a message that nobody else saw, it is shown in game to members with the plugin, with a muted icon by the name. It also appears in the bridge channel with the same icon. Only a player's own messages are relayed this way.": "Toont chat van clangenoten die door de game gemute zijn aan leden die de plugin met de brug aan gebruiken. De berichten van een gemute speler verschijnen alleen op zijn eigen scherm, dus niemand anders in de clan ziet ze. Als zijn plugin een bericht doorgeeft dat niemand anders zag, wordt het in de game getoond aan leden met de plugin, met een mute-icoon bij de naam. Het verschijnt ook in het brugkanaal met hetzelfde icoon. Alleen de eigen berichten van een speler worden zo doorgegeven.",
   "Sign up": "Aanmelden",
+  "{count} signed up": "{count} aangemeld",
   "Sign up for {event}": "Meld je aan voor {event}",
   "Sign up!": "Meld je aan!",
   "Sign-ups close": "Aanmelden sluit",

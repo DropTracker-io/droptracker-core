@@ -6,10 +6,15 @@ keep e.g. one "achievements" forum with a thread per notification type instead
 of a dozen text channels):
 
     {"id", "name", "position", "type": "text"}
+    {"id", "name", "position", "type": "text", "announcement": true}
     {"id", "name", "position", "type": "forum"}
     {"id", "name", "position", "type": "category"}
     {"id", "name", "position", "type": "voice"}
     {"id", "name", "position", "type": "thread", "parent_id": "<forum/text id>"}
+
+An announcement channel is typed "text" because every picker and check may use
+it exactly like one; ``announcement`` only lets the picker label it. Leaving
+the kind out made a saved one read as deleted (bug #324).
 
 Note this cache is NOT a list of places the bot can post. It is the guild's
 channel inventory, and each picker filters it for its own purpose — voice
@@ -66,12 +71,12 @@ def shape_channel_cache(raw_channels: Iterable, threads: Iterable) -> List[dict]
     ``raw_channels`` are interactions.py channel objects (or anything with
     ``id``/``name``/``position`` and a class name); ``threads`` need
     ``id``/``name``/``parent_id``. Threads whose parent isn't a cached
-    text/forum channel (e.g. under an announcement channel) are dropped.
+    text/announcement/forum channel are dropped.
     """
     channels = []
     for c in raw_channels:
         kind = type(c).__name__
-        if kind == "GuildText":
+        if kind in ("GuildText", "GuildNews"):
             ctype = "text"
         elif kind == "GuildForum":
             ctype = "forum"
@@ -89,9 +94,10 @@ def shape_channel_cache(raw_channels: Iterable, threads: Iterable) -> List[dict]
             ctype = "voice"
         else:
             continue
-        channels.append(
-            {"id": str(c.id), "name": c.name, "position": c.position or 0, "type": ctype}
-        )
+        entry = {"id": str(c.id), "name": c.name, "position": c.position or 0, "type": ctype}
+        if kind == "GuildNews":
+            entry["announcement"] = True
+        channels.append(entry)
     channels.sort(key=lambda c: c["position"])
 
     threads_by_parent: dict[str, list[dict]] = {}
