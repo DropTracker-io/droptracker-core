@@ -418,7 +418,8 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
 def remake_post(s, post_id: int, now: datetime | None = None) -> None:
     """Have the video of a message made again, to take the place of the one it
     has. For a video that was made before something about videos got better.
-    Commits. Raises ``ClipError`` if no video can be made now.
+    If the message does not take the new one it keeps the old: no reply is
+    sent. Commits. Raises ``ClipError`` if no video can be made now.
     """
     from db.models import ClipPost, PlayerClip
 

@@ -375,15 +375,19 @@ async def test_a_remade_video_replaces_one_of_the_same_size(post, png):
 
 @pytest.mark.parametrize("layout, seen, outcome", [
     ("video_inside", len(MP4), ["edit"]), ("switch_button", len(MP4), ["edit"]),
-    ("switch_button", 5, ["edit", "reply"]),  # Discord kept showing the old file.
+    ("switch_button", 5, None),  # Discord kept showing the old file: left as it is.
 ])
 async def test_a_remade_video_goes_inside_a_card(post, png, monkeypatch, layout, seen, outcome):
     payload, names = await _edit(post, {"id": "20", "embeds": [EMBED]}, layout)
     live = on_discord(payload, names)
     monkeypatch.setattr(posts, "_size", lambda url: seen)
     http = Http(live)
-    await posts.add_video(http, {**post, "replace": True})
-    assert [c[0] for c in http.calls] == outcome
+    if outcome is None:
+        with pytest.raises(LookupError):
+            await posts.add_video(http, {**post, "replace": True})
+    else:
+        await posts.add_video(http, {**post, "replace": True})
+    assert [c[0] for c in http.calls] == ["edit"]
     _, again, files, video = http.calls[0]
     assert files == ["clip.mp4"] and video == MP4 and "attachments" not in again
     assert shown(again["components"]) == shown(payload["components"])

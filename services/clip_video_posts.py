@@ -184,7 +184,7 @@ async def _replaced(http, post: dict, message: dict) -> bool:
 
     The new file is uploaded under the same name. Whether Discord then shows
     the new one is checked by its size, since a card does not list its files.
-    False if the card still has the old video: the caller sends a reply.
+    False if the card still has the old video.
     """
     channel, message_id = post["channel_id"], post["message_id"]
     payload = clip_card.showing_video(message)
@@ -218,6 +218,7 @@ async def add_video(http, post: dict) -> None:
     if post.get("replace") and clip_card.is_card(message):
         if await _replaced(http, post, message):
             return
+        raise LookupError("the post kept its old video")  # No second post for a remake.
     elif post.get("replace") or _outdated(message, post["path"]):  # Made again: this one takes its place.
         message = {**message, "attachments": [a for a in message.get("attachments") or []
                                               if a.get("filename") != FILE_NAME]}
@@ -245,6 +246,8 @@ async def add_video(http, post: dict) -> None:
                 print(f"clip videos: message {message_id} refused an edit "
                       f"({post.get('layout')}): HTTP {status}")
 
+    if post.get("replace"):
+        raise LookupError("the message did not take the new video")
     sent, status = await _status_of(_upload(
         lambda payload, files: http.create_message(payload, channel, files=files),
         {"message_reference": {"message_id": message_id, "fail_if_not_exists": True},
