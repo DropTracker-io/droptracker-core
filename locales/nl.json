@@ -1,4 +1,6 @@
 {
+  "DropTracker is connected": "DropTracker is verbonden",
+  "This is a test post for **{group}**. Your clan's posts will show up here.": "Dit is een testbericht voor **{group}**. De berichten van je clan verschijnen hier.",
   "Awaiting final results": "Wachten op de eindstand",
   "Show this clan's Loot Rush or Jackpot standings": "Bekijk de Loot Rush- of Jackpot-stand van deze clan",
   "Event ID from the website, including past events. Defaults to the latest active race.": "Evenement-ID van de website, ook voor afgelopen evenementen. Standaard de nieuwste actieve race.",

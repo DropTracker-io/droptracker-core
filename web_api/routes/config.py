@@ -655,7 +655,7 @@ def load_starting_values() -> dict:
     Secrets, bot-managed message ids and the group's own name are left out:
     none of them has a meaningful starting value.
     """
-    from db.group_creation import TEMPLATE_GROUP_ID
+    from db.group_creation import STARTING_VALUES, TEMPLATE_GROUP_ID
     from db.models.group import Group as _Group
 
     with db_session() as s:
@@ -670,6 +670,7 @@ def load_starting_values() -> dict:
             # Duplicate (group_id, config_key) rows exist; the lowest id is the
             # one every reader's .first() sees.
             stored.setdefault(r.config_key, _effective_stored_value(r))
+    stored.update(STARTING_VALUES)
 
     # groups.description's own default, which is what a new group shows.
     import inspect

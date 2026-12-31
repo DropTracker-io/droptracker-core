@@ -7,6 +7,9 @@ registry default for keys the template lacks, and never hand out secrets.
 """
 from __future__ import annotations
 
+import ast
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -55,22 +58,43 @@ def _row(key, value, long_value=None):
     return SimpleNamespace(config_key=key, config_value=value, long_value=long_value)
 
 
+def _starting_values():
+    """The real constant: conftest stubs ``db.group_creation`` as a mock."""
+    tree = ast.parse((Path(__file__).parents[2] / "db" / "group_creation.py").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and node.targets[0].id == "STARTING_VALUES":
+            return ast.literal_eval(node.value)
+    raise AssertionError("STARTING_VALUES not found")
+
+
 def _load(monkeypatch, rows):
+    monkeypatch.setattr(sys.modules["db.group_creation"], "STARTING_VALUES", _starting_values())
     monkeypatch.setattr(cfg, "db_session", lambda: _CM(_Session(rows)))
     monkeypatch.setattr(cfg, "GroupConfiguration", _FakeConfigRow)
     return cfg.load_starting_values()
 
 
 def test_template_row_wins_over_registry_default(monkeypatch):
-    out = _load(monkeypatch, [_row("minimum_value_to_notify", "1000"), _row("send_stacks_of_items", "1")])
-    assert out["minimum_value_to_notify"] == 1000
+    out = _load(monkeypatch, [_row("level_minimum_for_notifications", "75"), _row("send_stacks_of_items", "1")])
+    assert out["level_minimum_for_notifications"] == 75
     assert out["send_stacks_of_items"] is True
+
+
+def test_starting_values_win_over_the_template_row(monkeypatch):
+    # The template is a live group with a 1,000 GP minimum; new clans start at 1M.
+    assert _load(monkeypatch, [_row("minimum_value_to_notify", "1000")])["minimum_value_to_notify"] == 1_000_000
+    assert _load(monkeypatch, [])["minimum_value_to_notify"] == 1_000_000
+
+
+def test_starting_values_are_valid_settings():
+    for key, value in _starting_values().items():
+        assert reg.coerce_to_storage(key, value) == value
 
 
 def test_lowest_id_duplicate_wins(monkeypatch):
     # Rows arrive ordered by id; the first is the one every reader's .first() sees.
-    out = _load(monkeypatch, [_row("minimum_value_to_notify", "1000"), _row("minimum_value_to_notify", "9")])
-    assert out["minimum_value_to_notify"] == 1000
+    out = _load(monkeypatch, [_row("level_minimum_for_notifications", "75"), _row("level_minimum_for_notifications", "9")])
+    assert out["level_minimum_for_notifications"] == 75
 
 
 def test_absent_key_falls_back_to_registry_default(monkeypatch):

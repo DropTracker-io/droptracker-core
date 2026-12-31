@@ -126,6 +126,7 @@ def main():
             cfg = {c.config_key: c.config_value for c in
                    s.query(GroupConfiguration).filter(GroupConfiguration.group_id == gid)}
             assert cfg.get("export_api_key"), "export_api_key must always be minted"
+            assert cfg.get("minimum_value_to_notify") == "1000000", "new clans start at 1M"
             if "clan_name" in cfg:
                 assert cfg["clan_name"] == name
             if "authed_users" in cfg:

@@ -42,6 +42,13 @@ MAX_GROUP_NAME_LEN = 30
 # Template group whose configuration rows are cloned onto every new group.
 # This mirrors the Discord bot, which copies all rows from ``group_id = 1``.
 TEMPLATE_GROUP_ID = 1
+# Where a new clan starts, when that differs from the template group's own row.
+# Kept in code rather than on group 1, which is a live group with its own needs.
+# 1M is the value most new clans moved to by hand; the template's 1,000 GP
+# announced nearly every drop until somebody found the setting.
+STARTING_VALUES = {
+    "minimum_value_to_notify": "1000000",
+}
 # Template user whose configuration rows are cloned when we have to create the
 # owner's DropTracker user account on the fly (mirrors ``try_create_user``).
 TEMPLATE_USER_ID = 1
@@ -160,8 +167,9 @@ def _clone_group_configurations(group: Group, group_name: str, owner_discord_id:
     """Clone the template group's configuration onto ``group``.
 
     Mirrors the Discord bot exactly: every row from ``group_id = 1`` is copied,
-    with ``clan_name`` overridden to the new group's name and ``authed_users``
-    set to a JSON array containing the owner's Discord id.
+    with ``clan_name`` overridden to the new group's name, ``authed_users`` set
+    to a JSON array containing the owner's Discord id, and ``STARTING_VALUES``
+    winning over the template's own rows.
     """
     default_config = (
         session.query(GroupConfiguration)
@@ -172,7 +180,7 @@ def _clone_group_configurations(group: Group, group_name: str, owner_discord_id:
     new_config = []
     saw_export_key = False
     for option in default_config:
-        option_value = option.config_value
+        option_value = STARTING_VALUES.get(option.config_key, option.config_value)
         if option.config_key == "clan_name":
             option_value = group_name
         if option.config_key == "authed_users":
@@ -191,6 +199,19 @@ def _clone_group_configurations(group: Group, group_name: str, owner_discord_id:
                 group=group,
             )
         )
+
+    seen_keys = {option.config_key for option in default_config}
+    for key, value in STARTING_VALUES.items():
+        if key not in seen_keys:
+            new_config.append(
+                GroupConfiguration(
+                    group_id=group.group_id,
+                    config_key=key,
+                    config_value=value,
+                    updated_at=datetime.now(),
+                    group=group,
+                )
+            )
 
     # Guarantee the group always has an export API key even if the template
     # group is missing the row.
