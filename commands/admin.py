@@ -129,7 +129,7 @@ class ClanCommands(Extension):
                             value=tr("Nothing posts to Discord until you choose a drops channel. Run "
                                      "{command} here, or [continue on the website]({url}).", loc,
                                      command=f"</group-setup:{await get_command_id(self.bot, 'group-setup')}>",
-                                     url=f"{WEBSITE_URL}/groups/new?group={new_id}&step=3"),
+                                     url=f"{WEBSITE_URL}/groups/new?group={new_id}&step=posts"),
                             inline=False)
             embed.set_footer(f"https://discord.gg/droptracker")
             await ctx.send(embed=embed, ephemeral=True)

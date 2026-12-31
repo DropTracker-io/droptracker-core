@@ -234,6 +234,8 @@ async def setup_status(group_id: int):
 #   GET  /groups/{id}/features                 group admins
 #   POST /groups/{id}/features/{key}           {channel_id?} switch one on
 #   POST /groups/{id}/member-guide             {channel_id}  post the guide
+#   POST /groups/{id}/test-post                {channel_id}  try a channel out
+#   GET  /groups/{id}/test-post/{post_id}      did it arrive?
 # --------------------------------------------------------------------------- #
 def _load_group_or_404(s, group_id: int):
     from db import Group
@@ -320,6 +322,24 @@ async def post_group_feature(group_id: int, key: str):
     return private_no_store(jsonify({"ok": True, "feature": await asyncio.to_thread(_reload)}))
 
 
+def _assert_own_channel(s, group, channel_id) -> None:
+    """Only a channel in one of the group's own servers: an admin of this
+    group must not be able to make the bot post elsewhere."""
+    from db import Guild
+    from web_api.common import abort_problem
+
+    conn = _redis()
+    guild_ids = {str(r.guild_id) for r in s.query(Guild.guild_id).filter(Guild.group_id == group.group_id)}
+    if group.guild_id:
+        guild_ids.add(str(group.guild_id))
+    known = [c for g in guild_ids if (c := _channel_cache(conn, g))]
+    if not known:
+        abort_problem(409, "Channels not loaded yet",
+                      "We couldn't load your server's channels. Try again in a minute.")
+    if not any(str(channel_id) in c for c in known):
+        abort_problem(422, "Not your channel", "That channel isn't in your clan's Discord server.")
+
+
 @group_setup_bp.post("/groups/<int:group_id>/member-guide")
 async def post_member_guide(group_id: int):
     """Queue the members' getting-started guide for a channel. The bot sends
@@ -342,20 +362,7 @@ async def post_member_guide(group_id: int):
         with db_session() as s:
             assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             group = _load_group_or_404(s, group_id)
-            # Only a channel in one of the group's own servers: an admin of
-            # this group must not be able to make the bot post elsewhere.
-            from db import Guild
-
-            conn = _redis()
-            guild_ids = {str(r.guild_id) for r in s.query(Guild.guild_id).filter(Guild.group_id == group_id)}
-            if group.guild_id:
-                guild_ids.add(str(group.guild_id))
-            known = [c for g in guild_ids if (c := _channel_cache(conn, g))]
-            if not known:
-                abort_problem(409, "Channels not loaded yet",
-                              "We couldn't load your server's channels. Try again in a minute.")
-            if not any(str(channel_id) in c for c in known):
-                abort_problem(422, "Not your channel", "That channel isn't in your clan's Discord server.")
+            _assert_own_channel(s, group, channel_id)
             enqueue(
                 s,
                 channel_id=str(channel_id),
@@ -368,5 +375,104 @@ async def post_member_guide(group_id: int):
                 actor_user_id=user_id,
             )
             return {"ok": True, "channel_id": str(channel_id)}
+
+    return private_no_store(jsonify(await asyncio.to_thread(_run)))
+
+
+# --------------------------------------------------------------------------- #
+# Test post: the last thing the setup wizard does, so an owner sees the bot
+# speak in their channel (or learns that it can't) before they leave.
+# --------------------------------------------------------------------------- #
+TEST_POST_REF = "setup_test"
+#: A repeat press inside this window follows the post already on its way.
+TEST_POST_REUSE_SECONDS = 15
+#: Per group, so the button can't be used to flood a channel.
+TEST_POST_LIMIT = 10
+TEST_POST_WINDOW_MINUTES = 10
+
+
+def _test_post_embed(group_name, loc: str) -> dict:
+    from utils.i18n import tr
+
+    return {
+        "title": tr("DropTracker is connected", loc),
+        "description": tr("This is a test post for **{group}**. Your clan's posts will show up here.",
+                          loc, group=group_name),
+        "color": 0xC9A14A,
+        "footer": {"text": "The DropTracker | droptracker.io"},
+    }
+
+
+@group_setup_bp.post("/groups/<int:group_id>/test-post")
+async def post_test_post(group_id: int):
+    from web_api.common import abort_problem
+    from web_api.config_registry import parse_channel_ref
+    from web_api.deps import json_body
+
+    user_id = current_user_id()
+    body = await json_body(required=False)
+    channel_id = parse_channel_ref((body or {}).get("channel_id"))
+    if not channel_id:
+        abort_problem(422, "Pick a channel", "Choose the channel to test.")
+
+    def _run():
+        from db.models import DiscordOutbox
+        from services.discord_outbox import enqueue
+        from utils.i18n import group_locale
+
+        with db_session() as s:
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
+            group = _load_group_or_404(s, group_id)
+            _assert_own_channel(s, group, channel_id)
+            now = datetime.now()
+            recent = (
+                s.query(DiscordOutbox)
+                .filter(DiscordOutbox.ref_type == TEST_POST_REF,
+                        DiscordOutbox.ref_id == group_id,
+                        DiscordOutbox.created_at >= now - timedelta(minutes=TEST_POST_WINDOW_MINUTES))
+                .order_by(DiscordOutbox.id.desc())
+                .all()
+            )
+            fresh = now - timedelta(seconds=TEST_POST_REUSE_SECONDS)
+            for row in recent:
+                if row.channel_id == str(channel_id) and row.status in ("pending", "sending") \
+                        and row.created_at >= fresh:
+                    return {"ok": True, "id": row.id}
+            if len(recent) >= TEST_POST_LIMIT:
+                abort_problem(429, "Too many test posts", "Wait a few minutes before sending another.")
+            row = enqueue(
+                s,
+                channel_id=str(channel_id),
+                embed=_test_post_embed(group.group_name, group_locale(s, group_id)),
+                kind="message",
+                ref_type=TEST_POST_REF,
+                ref_id=group_id,
+                actor_user_id=user_id,
+            )
+            return {"ok": True, "id": row.id}
+
+    return private_no_store(jsonify(await asyncio.to_thread(_run)))
+
+
+@group_setup_bp.get("/groups/<int:group_id>/test-post/<int:post_id>")
+async def get_test_post(group_id: int, post_id: int):
+    """pending | sent | failed. The raw Discord error stays server-side; the
+    client has one plain sentence for a channel the bot can't post in."""
+    from web_api.common import abort_problem
+
+    user_id = current_user_id()
+
+    def _run():
+        from db.models import DiscordOutbox
+
+        with db_session() as s:
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
+            row = s.query(DiscordOutbox).filter(
+                DiscordOutbox.id == post_id,
+                DiscordOutbox.ref_type == TEST_POST_REF,
+                DiscordOutbox.ref_id == group_id).first()
+            if row is None:
+                abort_problem(404, "Not found", "No such test post.")
+            return {"id": row.id, "status": row.status if row.status in ("sent", "failed") else "pending"}
 
     return private_no_store(jsonify(await asyncio.to_thread(_run)))
