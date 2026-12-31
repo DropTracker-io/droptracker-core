@@ -44,6 +44,10 @@ class GuildNews(SimpleNamespace):
     pass
 
 
+class DMChannel(SimpleNamespace):
+    pass
+
+
 def _channel(cls, id, name, position):
     return cls(id=id, name=name, position=position)
 
@@ -83,10 +87,24 @@ def test_stage_channels_count_as_voice():
 
 
 def test_channel_kinds_the_cache_has_no_use_for_are_still_excluded():
-    # Announcement channels and DMs have no picker behind them; leaving the
-    # fallthrough in place keeps the payload to kinds a picker actually offers.
-    out = shape_channel_cache([_channel(GuildNews, 11, "announcements", 0)], [])
+    # DMs and the like have no picker behind them; leaving the fallthrough in
+    # place keeps the payload to kinds a picker actually offers.
+    out = shape_channel_cache([_channel(DMChannel, 11, "someone", 0)], [])
     assert out == []
+
+
+def test_announcement_channels_are_offered_like_text_channels():
+    # Left out, a saved announcement channel read as "no longer exists on
+    # Discord" and could not be picked at all (bug #324).
+    out = shape_channel_cache(
+        [_channel(GuildNews, 11, "news", 1), _channel(GuildText, 6, "general", 0)],
+        [_thread(20, "patch notes", 11)],
+    )
+    assert out == [
+        {"id": "6", "name": "general", "position": 0, "type": "text"},
+        {"id": "11", "name": "news", "position": 1, "type": "text", "announcement": True},
+        {"id": "20", "name": "patch notes", "position": 1, "type": "thread", "parent_id": "11"},
+    ]
 
 
 def test_categories_are_typed_for_the_per_team_channel_picker():
