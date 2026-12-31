@@ -1,14 +1,19 @@
-"""A player's own recorder clips. Private: only the account's owner sees them.
+"""A player's own recorder clips. Private: only the account's owner sees them,
+and whoever comes from the game with a link for that account (``db.clip_access``).
 
   GET    /api/v1/me/clips                     -> how many clips each account has
+  GET    /api/v1/me/clips/library             -> the clips of all accounts together
   GET    /api/v1/me/players/{playerId}/clips  -> the clips of one linked account
   GET    /api/v1/me/clips/{clipId}            -> one clip and whether it can be played
   POST   /api/v1/me/clips/{clipId}/open       -> prepare it for the viewer
   GET    /api/v1/me/clips/{clipId}/bundle     -> the playable file
+  GET    /api/v1/me/clips/{clipId}/poster     -> its preview picture (JPEG)
   DELETE /api/v1/me/clips/{clipId}            -> remove it for good
   GET    /api/v1/me/clips/{clipId}/video      -> whether there is an MP4
   POST   /api/v1/me/clips/{clipId}/video      -> have one made
   GET    /api/v1/me/clips/{clipId}/video/file -> the MP4
+
+  POST   /api/v1/clips/link                   -> trade a link's code for a session
 
   GET    /api/v1/admin/clips                  -> every clip (site staff)
   GET    /api/v1/admin/clips/overview         -> totals, videos, rented machines
@@ -26,10 +31,13 @@ import os
 from quart import Blueprint, jsonify, request, send_file
 
 from db import AuditLog, Player
+from db import clip_access as access
+from db import clip_posters as posters
 from db import clip_videos as videos
 from db import player_clips as clips
 from web_api.common import abort_problem, db_session, parse_page, private_no_store
-from web_api.deps import assert_superadmin, current_user_id, is_superadmin, load_user
+from web_api.deps import (assert_superadmin, current_user_id, is_superadmin, load_user,
+                          optional_user_id)
 
 player_clips_bp = Blueprint("v1_player_clips", __name__)
 
@@ -49,6 +57,19 @@ def _clip_dict(clip) -> dict:
     }
 
 
+def _redis():
+    from utils.redis import redis_client
+
+    return redis_client.client
+
+
+async def _viewer() -> tuple[int | None, int | None]:
+    """``(user, account a link was opened for)``, either may be None. 401 without both."""
+    token = request.cookies.get(access.COOKIE)
+    guest = await asyncio.to_thread(access.guest_player, _redis(), token) if token else None
+    return (current_user_id() if guest is None else optional_user_id()), guest
+
+
 def _staff_clip(s, user_id: int, clip_id: str):
     from db.models import PlayerClip
 
@@ -62,12 +83,12 @@ async def _with_clip(clip_id: str, work, *, staff: str | None = None):
 
     ``staff``: site staff may do this to anyone's clip; ``"log"`` also notes it.
     """
-    user_id = current_user_id()
+    user_id, guest = await _viewer()
 
     def _run():
         with db_session() as s:
-            clip = clips.owned_clip(s, user_id, clip_id)
-            if clip is None and staff:
+            clip = access.find_clip(s, user_id, guest, clip_id)
+            if clip is None and staff and user_id is not None:
                 clip = _staff_clip(s, user_id, clip_id)
                 if clip is not None and staff == "log":
                     s.add(AuditLog(actor_user_id=user_id, group_id=None, action="clip.watch",
@@ -100,6 +121,41 @@ async def count_my_clips():
                     .filter(PlayerClip.user_id == user_id, Player.user_id == user_id)
                     .group_by(PlayerClip.player_id).all())
             return {"players": [{"player_id": p, "clips": n} for p, n in rows]}
+
+    return private_no_store(jsonify(await asyncio.to_thread(_load)))
+
+
+@player_clips_bp.get("/me/clips/library")
+async def my_clip_library():
+    """All of it at once: an account holds a few hundred clips at most."""
+    user_id, guest = await _viewer()
+
+    def _load():
+        from sqlalchemy import false, or_
+
+        from db.models import PlayerClip
+
+        with db_session() as s:
+            accounts = (s.query(Player.player_id, Player.player_name)
+                        .filter(or_(false() if user_id is None else Player.user_id == user_id,
+                                    false() if guest is None else Player.player_id == guest))
+                        .order_by(Player.player_name).all())
+            linked = s.get(Player, guest) if guest is not None else None
+            rows = (s.query(PlayerClip)
+                    .join(Player, Player.player_id == PlayerClip.player_id)
+                    .filter(access.visible(user_id, guest))
+                    .order_by(PlayerClip.created_at.desc(), PlayerClip.id.desc()).all())
+            return {
+                "signed_in": user_id is not None,
+                "game_account": linked and {
+                    "player_id": linked.player_id, "player_name": linked.player_name,
+                    "can_save": access.may_save(s, linked)},
+                "custom_max": clips.MAX_CUSTOM,
+                "automatic_max": clips.MAX_AUTOMATIC,
+                "accounts": [{"player_id": p, "player_name": name} for p, name in accounts],
+                "clips": [{**_clip_dict(c), "poster": posters.state(c),
+                           "can_delete": access.may_delete(c, user_id)} for c in rows],
+            }
 
     return private_no_store(jsonify(await asyncio.to_thread(_load)))
 
@@ -167,9 +223,28 @@ async def get_my_clip_bundle(clip_id: str):
     return private_no_store(response)
 
 
+@player_clips_bp.get("/me/clips/<clip_id>/poster")
+async def get_my_clip_poster(clip_id: str):
+    def _find(s, clip):
+        path = posters.poster_path(clip.player_id, clip.id)
+        if not os.path.isfile(path):
+            abort_problem(404, "Not found", "There is no picture of this clip.")
+        return path
+
+    response = await send_file(await _with_clip(clip_id, _find, staff="read"), mimetype="image/jpeg")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    # It never changes, and a page shows dozens: the owner's own browser may keep it.
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return response
+
+
 @player_clips_bp.delete("/me/clips/<clip_id>")
 async def delete_my_clip(clip_id: str):
+    user_id, _guest = await _viewer()
+
     def _delete(s, clip):
+        if not access.may_delete(clip, user_id):
+            abort_problem(403, "Sign in", "Sign in to delete clips of a claimed account.")
         player_id = clip.player_id
         s.delete(clip)
         s.commit()
@@ -213,6 +288,19 @@ async def get_my_clip_video_file(clip_id: str):
     response = await send_file(await _with_clip(clip_id, _find), mimetype="video/mp4")
     response.headers["X-Content-Type-Options"] = "nosniff"
     return private_no_store(response)
+
+
+# --------------------------------------------------------------------------- #
+# Coming from the game, without signing in
+# --------------------------------------------------------------------------- #
+@player_clips_bp.post("/clips/link")
+async def open_clips_link():
+    body = await request.get_json(silent=True) or {}
+    code = body.get("code") if isinstance(body, dict) else None
+    token = await asyncio.to_thread(access.redeem, _redis(), code)
+    if token is None:
+        abort_problem(404, "Link expired", "This link has expired or was already used.")
+    return private_no_store(jsonify({"token": token, "max_age": access.GUEST_SECONDS}))
 
 
 # --------------------------------------------------------------------------- #

@@ -1019,6 +1019,48 @@
         }
       }
     },
+    "/clips/link": {
+      "post": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "openClipsLink",
+        "summary": "Trade the code of a plugin link for a session that opens one account's clips",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClipsLinkSession"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/me/clips": {
       "get": {
         "tags": [
@@ -1038,6 +1080,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MyClipCounts"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/clips/library": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "getMyClipLibrary",
+        "summary": "The recorder clips of all your linked accounts, newest first",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every linked account, and every clip made on them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClipLibrary"
                 }
               }
             }
@@ -1224,6 +1295,49 @@
             "$ref": "#/components/responses/Error"
           },
           "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/clips/{clipId}/poster": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "operationId": "getMyClipPoster",
+        "summary": "The preview picture of one of your clips",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture.",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -1737,6 +1851,98 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PlayerClip"
+            }
+          }
+        }
+      },
+      "ClipLibrary": {
+        "type": "object",
+        "required": [
+          "signed_in",
+          "game_account",
+          "custom_max",
+          "automatic_max",
+          "accounts",
+          "clips"
+        ],
+        "properties": {
+          "signed_in": {
+            "type": "boolean"
+          },
+          "game_account": {
+            "nullable": true,
+            "type": "object",
+            "description": "The account a link from the RuneLite plugin was opened for.",
+            "required": [
+              "player_id",
+              "player_name",
+              "can_save"
+            ],
+            "properties": {
+              "player_id": {
+                "type": "integer"
+              },
+              "player_name": {
+                "type": "string"
+              },
+              "can_save": {
+                "type": "boolean",
+                "description": "Its clips are saved: it is claimed, or in a group."
+              }
+            }
+          },
+          "custom_max": {
+            "type": "integer"
+          },
+          "automatic_max": {
+            "type": "integer"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "player_id",
+                "player_name"
+              ],
+              "properties": {
+                "player_id": {
+                  "type": "integer"
+                },
+                "player_name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "clips": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/PlayerClip"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "poster",
+                    "can_delete"
+                  ],
+                  "properties": {
+                    "poster": {
+                      "type": "string",
+                      "enum": [
+                        "ready",
+                        "waiting",
+                        "none"
+                      ]
+                    },
+                    "can_delete": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              ]
             }
           }
         }
@@ -4038,6 +4244,22 @@
           },
           "invite_url": {
             "type": "string"
+          }
+        }
+      },
+      "ClipsLinkSession": {
+        "type": "object",
+        "required": [
+          "token",
+          "max_age"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "max_age": {
+            "type": "integer",
+            "description": "Seconds."
           }
         }
       }

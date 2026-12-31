@@ -14,6 +14,7 @@ Files, under ``CLIP_ROOT``::
     {player id}/{clip id}.bundle.gz the playable version
     {player id}/{clip id}.json      what the converter said about it
     {player id}/{clip id}.mp4       a video, if one was made (``db.clip_videos``)
+    {player id}/{clip id}.jpg       the preview picture (``db.clip_posters``), kept
     {player id}/{clip id}.group.*   the same three with names and chat, briefly
 
 **The recording and the .group files are never served.** They hold nearby
@@ -137,7 +138,7 @@ def delete_files(player_id: int, clip_id: str) -> None:
     kinds = [group + kind for group in ("", ".group") for kind in (".bundle.gz", ".json", ".mp4")]
     for path in (_queue_path(clip_id), _queue_path(clip_id, group=True),
                  _claim_path(clip_id), _claim_path(clip_id + ".group"),
-                 *(clip_path(player_id, clip_id, kind) for kind in (".json.gz", *kinds))):
+                 *(clip_path(player_id, clip_id, kind) for kind in (".json.gz", ".jpg", *kinds))):
         try:
             os.unlink(path)
         except FileNotFoundError:
@@ -187,15 +188,16 @@ def read_head(data: bytes) -> dict:
 
 
 def store_clip(s, player, data: bytes, *, custom: bool, now: datetime | None = None):
-    """Keep an uploaded clip for the account's owner. Commits.
+    """Keep an uploaded clip for the account. Commits.
 
-    An account nobody has claimed has no one who could open its clips, and
-    whoever claimed it later must not be handed them, so those are refused.
+    Refused for a player nobody has claimed who is in no group either
+    (``db.clip_access``).
     """
+    from db import clip_access
     from db.models import PlayerClip
 
-    if player.user_id is None:
-        raise ClipError(403, "unclaimed", "Claim your account on droptracker.io to save clips.")
+    if not clip_access.may_save(s, player):
+        raise ClipError(403, "unclaimed", clip_access.NOT_SAVED)
     head = read_head(data)
     mine = (s.query(PlayerClip).filter(PlayerClip.player_id == player.player_id)
             .order_by(PlayerClip.created_at.desc(), PlayerClip.id.desc()).all())
@@ -244,13 +246,9 @@ def store_clip(s, player, data: bytes, *, custom: bool, now: datetime | None = N
 # --------------------------------------------------------------------------- #
 def owned_clip(s, user_id: int, clip_id: str):
     """The clip, if this user made it and still owns the account. Else None."""
-    from db.models import Player, PlayerClip
+    from db import clip_access
 
-    if not CLIP_ID.fullmatch(clip_id):
-        return None
-    return (s.query(PlayerClip).join(Player, Player.player_id == PlayerClip.player_id)
-            .filter(PlayerClip.id == clip_id, PlayerClip.user_id == user_id,
-                    Player.user_id == user_id).first())
+    return clip_access.find_clip(s, user_id, None, clip_id)
 
 
 def clip_state(player_id: int, clip_id: str, group: bool = False) -> dict:
@@ -308,8 +306,9 @@ def request_conversion(s, clip) -> dict:
     waiting = {name for name in os.listdir(queue) if CLIP_ID.fullmatch(name)}
     mine = 0
     if waiting:
-        mine = (s.query(PlayerClip).filter(PlayerClip.id.in_(waiting),
-                                           PlayerClip.user_id == clip.user_id).count())
+        whose = (PlayerClip.player_id == clip.player_id if clip.user_id is None
+                 else PlayerClip.user_id == clip.user_id)
+        mine = s.query(PlayerClip).filter(PlayerClip.id.in_(waiting), whose).count()
     if mine >= MAX_WAITING_USER or len(waiting) >= MAX_WAITING:
         raise ClipError(429, "busy", "Other clips are being prepared. Try again in a minute.")
     queue_conversion(clip.player_id, clip.id)

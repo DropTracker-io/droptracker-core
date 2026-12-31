@@ -30,8 +30,10 @@ are deleted as soon as the last message has the video.
     {"app": ..., "token": ..., "machines": [...],   the Fly app, its deploy token
      "key_sha256": ...,                             of the machines' own key
      "hourly_usd": 0.1833, "idle_usd_month": 0.38,  for the admin page's estimate
-     "paused": true}                                no new videos, for now;
+     "paused": true,                                no new videos, for now;
                                                     opened clips still work
+     "posters": true}                               the machines' worker also draws
+                                                    preview pictures (``db.clip_posters``)
 """
 from __future__ import annotations
 
@@ -68,6 +70,8 @@ MAX_TRIES = 2
 MAX_DAY, MAX_DAY_PLAYER = 1000, 60
 MAX_WAITING_PLAYER = 3
 JOBS_PER_MACHINE = 4
+#: Preview pictures alone start a machine at most this often.
+POSTER_WAKE = timedelta(minutes=5)
 
 
 def utcnow() -> datetime:
@@ -655,12 +659,14 @@ def overview(s, now: datetime | None = None, days: int = 30) -> dict:
 # --------------------------------------------------------------------------- #
 # The regular pass
 # --------------------------------------------------------------------------- #
-_next_wake = _next_sync = _next_prune = datetime.min
+_next_wake = _next_sync = _next_prune = _next_poster = datetime.min
 
 
 def tick(s) -> list[dict]:
     """Everything but the Discord calls. Returns the messages to add videos to."""
-    global _next_wake, _next_sync, _next_prune
+    from db import clip_posters
+
+    global _next_wake, _next_sync, _next_prune, _next_poster
     clips.expire_conversions()
     now = utcnow()
     if now >= _next_prune:
@@ -671,6 +677,11 @@ def tick(s) -> list[dict]:
         return []
     match_posts(s, now)
     queued = advance(s, now) + clips.waiting_conversions()
+    if not queued and now >= _next_poster:
+        _next_poster = now + timedelta(minutes=1)
+        if clip_posters.due(s, now):
+            # However many are waiting, one machine is enough: no person is.
+            queued, _next_poster = 1, now + POSTER_WAKE
     if queued and now >= _next_wake:
         _next_wake = now + timedelta(seconds=30)
         for problem in wake(cfg, queued):

@@ -44,6 +44,8 @@ def s():
         c.execute(text("CREATE TABLE players (" + ", ".join(
             col.name + (" INTEGER PRIMARY KEY" if col.primary_key else "")
             for col in Player.__table__.columns) + ")"))
+        c.execute(text("CREATE TABLE user_group_association (id INTEGER PRIMARY KEY, player_id INTEGER, "
+                       "user_id INTEGER, group_id INTEGER)"))
     PlayerClip.__table__.create(engine)
     with OrmSession(engine, expire_on_commit=False) as session:
         session.execute(Player.__table__.insert(), [
@@ -99,11 +101,25 @@ def test_store_keeps_the_file_and_its_owner(root, s):
     assert pc.clip_state(1, clip_id)["state"] == "stored"
 
 
-def test_an_unclaimed_account_is_refused(root, s):
-    with pytest.raises(pc.ClipError) as e:
-        pc.store_clip(s, player(s, 3), raw([DROP]), custom=False)
-    assert e.value.code == "unclaimed"
+def join(s, player_id, group_id):
+    s.execute(text("INSERT INTO user_group_association (player_id, group_id) VALUES (:p, :g)"),
+              {"p": player_id, "g": group_id})
+    s.commit()
+
+
+def test_an_unclaimed_player_needs_a_clan(root, s):
+    for shared in (1, 2):  # Everyone is in these.
+        join(s, 3, shared)
+        with pytest.raises(pc.ClipError) as e:
+            pc.store_clip(s, player(s, 3), raw([DROP]), custom=False)
+        assert e.value.code == "unclaimed"
     assert s.query(PlayerClip).count() == 0
+    join(s, 3, 77)
+    clip_id = pc.store_clip(s, player(s, 3), raw([DROP]), custom=False)
+    assert s.get(PlayerClip, clip_id).user_id is None
+    player(s, 3).user_id = 7
+    s.commit()
+    assert pc.owned_clip(s, 7, clip_id) is None, "whoever claims the account did not make it"
 
 
 def test_own_clips_stop_at_the_limit_and_nothing_is_lost(root, s, monkeypatch):
