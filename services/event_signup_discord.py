@@ -241,6 +241,13 @@ class EventSignupButtons(Extension):
             session.rollback()
             raise
         self._bump(ev.id)
+        # The public post counts entries (suggestion #323).
+        try:
+            from services.event_signup_prompt import refresh_soon
+
+            refresh_soon(self.bot, ev.id)
+        except Exception:
+            log.debug("event signup: could not schedule count refresh", exc_info=True)
         if result.get("pooled"):
             msg = "✅ " + tr("**{player}** is in the sign-up pool for **{event}**. "
                              "Team assignments come later — watch this channel!", loc,
