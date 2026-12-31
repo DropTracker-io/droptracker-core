@@ -12,6 +12,7 @@ from data.submissions.kc_milestones import (
     KC_SEED_GAP_BOUND,
     highest_crossed_milestone,
     parse_kill_count,
+    plugin_fields,
     should_seed_silently,
 )
 
@@ -126,3 +127,26 @@ class TestRecordKillCountAfterACorrection:
         row = self._row(498, announced_kc=501)
         result = self._record(monkeypatch, row, 490)
         assert result.advanced is False and row.kill_count == 498
+
+
+class TestPluginFields:
+    """What /load_config tells the plugin to screenshot (ticket #622)."""
+
+    def test_defaults_match_the_announcement(self):
+        assert plugin_fields([("notify_kc_milestones", "1")]) == {
+            "kc_milestone_first": True, "kc_milestone_interval": 100}
+
+    def test_off_unless_the_master_toggle_is_on(self):
+        off = {"kc_milestone_first": False, "kc_milestone_interval": 0}
+        assert plugin_fields([]) == off
+        assert plugin_fields([("notify_first_kc", "1"), ("kc_milestone_interval", "50")]) == off
+
+    def test_stored_values_first_row_wins(self):
+        assert plugin_fields([
+            ("notify_kc_milestones", "true"), ("notify_first_kc", "0"),
+            ("kc_milestone_interval", "1"), ("kc_milestone_interval", "500"),
+        ]) == {"kc_milestone_first": False, "kc_milestone_interval": 1}
+
+    def test_unusable_interval_is_off(self):
+        rows = [("notify_kc_milestones", "1"), ("kc_milestone_interval", "")]
+        assert plugin_fields(rows)["kc_milestone_interval"] == 0

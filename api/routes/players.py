@@ -496,6 +496,10 @@ def _group_configs_for(player_name, acc_hash, db_session):
             c.config_key: (c.config_value if c.config_value not in (None, "") else c.long_value)
             for c in current_group_configs
         })
+        # Kill count milestones, so the plugin can screenshot the kill (ticket #622).
+        from data.submissions.kc_milestones import plugin_fields
+        milestone_fields = plugin_fields(
+            (c.config_key, c.config_value) for c in current_group_configs)
         group_configs.append({"group_id": group_id,
                             "group_name": group.group_name,
                             "min_value": get_config_value(current_group_configs, "minimum_value_to_notify"),
@@ -534,6 +538,7 @@ def _group_configs_for(player_name, acc_hash, db_session):
                             "minimum_ca_tier": get_config_value(current_group_configs, "min_ca_tier_to_notify"),
                             "track_xp_events": xp_events_active,
                             "active_event": event_active,
+                            **milestone_fields,
                             **relay_fields})
     return group_configs
 

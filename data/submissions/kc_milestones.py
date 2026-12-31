@@ -92,6 +92,33 @@ def should_seed_silently(prev: Optional[int], new: int, bound: int = KC_SEED_GAP
     return (new - prev) > bound
 
 
+def plugin_fields(config_rows) -> dict:
+    """A group's milestone settings as the plugin reads them (/load_config), so
+    it can screenshot a kill this module is going to announce (ticket #622).
+
+    ``config_rows`` are the group's ``(key, value)`` pairs, lowest id first.
+    Same defaults as handle_kill_count; both fields are off without the master
+    toggle."""
+    stored = {}
+    for key, value in config_rows:
+        stored.setdefault(key, value)
+
+    def read(key, default):
+        value = stored.get(key)
+        return default if value is None else value
+
+    if not is_truthy_config(read(CONFIG_MASTER_KEY, "0")):
+        return {"kc_milestone_first": False, "kc_milestone_interval": 0}
+    try:
+        interval = max(int(read(CONFIG_INTERVAL_KEY, DEFAULT_INTERVAL)), 0)
+    except (TypeError, ValueError):
+        interval = 0  # as highest_crossed_milestone treats it
+    return {
+        "kc_milestone_first": is_truthy_config(read(CONFIG_FIRST_KILL_KEY, "1")),
+        "kc_milestone_interval": interval,
+    }
+
+
 @dataclass
 class KcResult:
     previous: Optional[int]  # stored watermark before this submission (None = no row)
