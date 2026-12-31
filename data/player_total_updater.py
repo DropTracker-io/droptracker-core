@@ -340,7 +340,11 @@ async def update():
             session.rollback()
             return {"status": "failed", "error": str(e)}
 
-async def _run_periodic_refold(module, label: str, full: bool = True) -> None:
+# How often a re-fold pass stops between days to let the tailer catch up.
+ROLLUP_TAIL_EVERY_SEC = 60
+
+
+async def _run_periodic_refold(module, label: str, full: bool = True, tail=None) -> None:
     """Day-chunk ABSOLUTE re-fold of the current partition(s), capped at the
     tailer pointer, to heal drops the additive tailer skipped (auto-increment
     commit-order gaps — see <module>.refold_day).
@@ -351,8 +355,16 @@ async def _run_periodic_refold(module, label: str, full: bool = True) -> None:
     recomputed and put back if that day fails, so an edit landing mid-pass is
     never dropped.
 
+    ``tail`` is the loop's own "fold new drops, then beat" step. A full pass
+    grows with the month (7-20 min by its last week), so between days it is run
+    again once ROLLUP_TAIL_EVERY_SEC has gone by: otherwise new drops wait for
+    the whole pass and the dead-man alert fires on a healthy loop.
+
     Runs in the SAME loop as the tailer (never concurrently with it), so the
-    rollup has a single writer and the pointer is stable for the whole pass.
+    rollup has a single writer and the pointer is stable while a day is being
+    recomputed. The tailer moves it between days, so the cap MUST be re-read
+    after every ``tail``: recomputing a day under an older cap would overwrite,
+    and permanently lose, the drops the tailer just added to it.
     Drives one day per executor call, sending watchdog heartbeats *while* each
     day's statement runs so a heavy day can't trip WatchdogSec (30s)."""
     from services import rollup_refold
@@ -362,6 +374,7 @@ async def _run_periodic_refold(module, label: str, full: bool = True) -> None:
         return  # tailer not seeded yet; nothing folded, nothing to re-fold
     loop = asyncio.get_event_loop()
     touched = 0
+    last_tail = time.monotonic()  # the caller has just run the tailer
 
     dirty = rollup_refold.dirty_days(label)
     plan = module.refold_plan()
@@ -369,11 +382,23 @@ async def _run_periodic_refold(module, label: str, full: bool = True) -> None:
         plan = rollup_refold.select_plan(plan, datetime.now().date(), dirty)
 
     for partition, day_start, day_end in plan:
+        if tail is not None and time.monotonic() - last_tail >= ROLLUP_TAIL_EVERY_SEC:
+            try:
+                await tail()
+            except Exception as e:
+                deadman.beat(label, error=e)
+                print(f"{label}: folding new drops mid re-fold failed: {e}")
+            last_tail = time.monotonic()
+            # Re-read even after a failure: some batches may have been folded.
+            cap = module.get_pointer()
+            if not cap:
+                print(f"{label}: tailer pointer missing, re-fold stopped before {day_start}")
+                return
         day_was_dirty = day_start in dirty
         if day_was_dirty:
             rollup_refold.unmark(label, day_start)
         day_ok = False
-        def _do(p=partition, a=day_start, b=day_end):
+        def _do(p=partition, a=day_start, b=day_end, cap=cap):
             with Session() as s:
                 try:
                     return module.refold_day(s, p, a, b, cap)
@@ -433,6 +458,14 @@ async def npc_totals_loop():
                 s.rollback()
                 raise
 
+    async def tail():
+        # The beat means "new drops are being folded", so it belongs here and
+        # not after the re-fold, which can outlast the alert threshold.
+        scanned = await asyncio.get_event_loop().run_in_executor(None, run_once)
+        if scanned:
+            print(f"npc_totals: folded {scanned} new drops into hourly rollup")
+        deadman.beat("npc_totals")
+
     from services import rollup_refold
 
     last_refold = 0.0  # 0 => re-fold on first pass (heals gaps right after a restart)
@@ -440,18 +473,14 @@ async def npc_totals_loop():
     while not shutdown_event.is_set():
         try:
             await send_watchdog_heartbeat()
-            loop = asyncio.get_event_loop()
-            scanned = await loop.run_in_executor(None, run_once)
-            if scanned:
-                print(f"npc_totals: folded {scanned} new drops into hourly rollup")
+            await tail()
 
             if time.time() - last_refold >= npc_totals.REFOLD_INTERVAL_SEC:
                 last_refold = time.time()  # set before running so a failure can't retry-storm
                 full = time.time() - last_full_refold >= rollup_refold.FULL_INTERVAL_SEC
                 if full:
                     last_full_refold = last_refold
-                await _run_periodic_refold(npc_totals, "npc_totals", full=full)
-            deadman.beat("npc_totals")
+                await _run_periodic_refold(npc_totals, "npc_totals", full=full, tail=tail)
         except Exception as e:
             deadman.beat("npc_totals", error=e)
             print(f"Error in npc totals loop: {e}")
@@ -480,6 +509,14 @@ async def item_totals_loop():
                 s.rollback()
                 raise
 
+    async def tail():
+        # The beat means "new drops are being folded", so it belongs here and
+        # not after the re-fold, which can outlast the alert threshold.
+        scanned = await asyncio.get_event_loop().run_in_executor(None, run_once)
+        if scanned:
+            print(f"item_totals: folded {scanned} new drops into hourly rollup")
+        deadman.beat("item_totals")
+
     from services import rollup_refold
 
     last_refold = 0.0  # 0 => re-fold on first pass (heals gaps right after a restart)
@@ -487,18 +524,14 @@ async def item_totals_loop():
     while not shutdown_event.is_set():
         try:
             await send_watchdog_heartbeat()
-            loop = asyncio.get_event_loop()
-            scanned = await loop.run_in_executor(None, run_once)
-            if scanned:
-                print(f"item_totals: folded {scanned} new drops into hourly rollup")
+            await tail()
 
             if time.time() - last_refold >= item_totals.REFOLD_INTERVAL_SEC:
                 last_refold = time.time()  # set before running so a failure can't retry-storm
                 full = time.time() - last_full_refold >= rollup_refold.FULL_INTERVAL_SEC
                 if full:
                     last_full_refold = last_refold
-                await _run_periodic_refold(item_totals, "item_totals", full=full)
-            deadman.beat("item_totals")
+                await _run_periodic_refold(item_totals, "item_totals", full=full, tail=tail)
         except Exception as e:
             deadman.beat("item_totals", error=e)
             print(f"Error in item totals loop: {e}")

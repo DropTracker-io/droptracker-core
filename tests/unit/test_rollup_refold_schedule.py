@@ -292,3 +292,91 @@ def test_an_aborted_pass_keeps_the_mark_of_the_day_it_was_on(ptu, rr):
         asyncio.run(ptu._run_periodic_refold(rollup, "item_totals", full=False))
 
     assert rr.dirty_days("item_totals") == {old_dirty}
+
+
+# --------------------------------------------------------------------------- #
+# the tailer keeps running during a long pass                                  #
+# --------------------------------------------------------------------------- #
+class _LedgerRollup(_FakeRollup):
+    """A rollup over in-memory drops: the tailer adds, the re-fold overwrites
+    up to its cap, as the two real SQL statements do."""
+
+    def __init__(self, days):
+        super().__init__(days)
+        self.drops = {i + 1: day for i, day in enumerate(days)}  # drop_id -> day
+        self.pointer = len(self.drops)
+        self.totals = {day: 1 for day in days}
+
+    def get_pointer(self):
+        return self.pointer
+
+    def refold_day(self, session, partition, day_start, day_end, cap):
+        self.refolded.append(day_start)
+        self.totals[day_start] = sum(
+            1 for i, day in self.drops.items() if day == day_start and i <= cap)
+        # A drop for today arrives while every day is being recomputed.
+        self.drops[max(self.drops) + 1] = self.days[-1]
+        return 1
+
+    async def tail(self):
+        top = max(self.drops)
+        for i in range(self.pointer + 1, top + 1):
+            self.totals[self.drops[i]] += 1
+        self.pointer = top
+
+
+def test_new_drops_are_folded_during_the_pass_and_never_lost(ptu, monkeypatch):
+    monkeypatch.setattr(ptu, "ROLLUP_TAIL_EVERY_SEC", 0)
+    days = _month_to_today()
+    rollup = _LedgerRollup(days)
+    seen = []
+
+    async def tail():
+        await rollup.tail()
+        seen.append(rollup.pointer)
+
+    asyncio.run(ptu._run_periodic_refold(rollup, "item_totals", full=True, tail=tail))
+    assert rollup.refolded == days
+    assert len(seen) == len(days)
+    assert seen[-1] > seen[0]
+
+    asyncio.run(rollup.tail())  # the loop's next ordinary pass
+    expected = {day: list(rollup.drops.values()).count(day) for day in days}
+    assert rollup.totals == expected
+
+
+def test_a_short_pass_does_not_tail_again(ptu):
+    async def tail():
+        raise AssertionError("tailed inside a pass shorter than the interval")
+
+    rollup = _FakeRollup(_month_to_today())
+    asyncio.run(ptu._run_periodic_refold(rollup, "item_totals", full=True, tail=tail))
+    assert rollup.refolded == rollup.days
+
+
+def test_a_failing_tail_is_reported_and_the_pass_goes_on(ptu, monkeypatch):
+    monkeypatch.setattr(ptu, "ROLLUP_TAIL_EVERY_SEC", 0)
+    beats = []
+    monkeypatch.setattr(ptu.deadman, "beat", lambda name, error=None: beats.append((name, str(error))))
+
+    async def tail():
+        raise RuntimeError("db gone")
+
+    rollup = _FakeRollup(_month_to_today())
+    asyncio.run(ptu._run_periodic_refold(rollup, "item_totals", full=True, tail=tail))
+    assert rollup.refolded == rollup.days
+    assert set(beats) == {("item_totals", "db gone")}
+
+
+def test_a_lost_pointer_stops_the_pass(ptu, monkeypatch):
+    """Without a cap a day can't be recomputed safely."""
+    monkeypatch.setattr(ptu, "ROLLUP_TAIL_EVERY_SEC", 0)
+    rollup = _FakeRollup(_month_to_today())
+    pointers = iter([1000, 1000, None])
+    rollup.get_pointer = lambda: next(pointers)
+
+    async def tail():
+        pass
+
+    asyncio.run(ptu._run_periodic_refold(rollup, "item_totals", full=True, tail=tail))
+    assert rollup.refolded == rollup.days[:1]
