@@ -400,6 +400,13 @@ async def test_a_remade_video_shows_itself_on_a_card_showing_the_screenshot(post
     live = on_discord(card.swapped(live)[0], names)
     assert card.video_url(live) is None
     monkeypatch.setattr(posts, "_size", lambda url: len(MP4))
-    http = Http(live)
+    class Edited(Http):
+        async def edit_message(self, payload, channel, message_id, files=None):
+            done = await super().edit_message(payload, channel, message_id, files=files)
+            self.message = on_discord(payload, names)  # Read again, it shows what was sent.
+            return done
+
+    http = Edited(live)
     await posts.add_video(http, {**post, "replace": True})
+    assert [c[0] for c in http.calls] == ["edit"]
     assert shown(http.calls[0][1]["components"]) == ["clip.mp4"]
