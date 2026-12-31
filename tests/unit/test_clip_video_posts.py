@@ -362,3 +362,40 @@ async def test_a_video_that_was_made_again_replaces_the_old_one(post, png):
     http = Http({"id": "20", "embeds": [EMBED], "attachments": [{**old, "size": len(MP4)}]})
     await posts.add_video(http, post)
     assert http.calls == []
+
+
+async def test_a_remade_video_replaces_one_of_the_same_size(post, png):
+    old = {"id": "8", "filename": "clip.mp4", "size": len(MP4)}
+    http = Http({"id": "20", "embeds": [EMBED], "attachments": [old]})
+    await posts.add_video(http, {**post, "replace": True})
+    (kind, payload, names, video), = http.calls
+    assert kind == "edit" and names[-1] == "clip.mp4" and video == MP4
+    assert [a["id"] for a in payload["attachments"]] == [0, 1]
+
+
+@pytest.mark.parametrize("layout, seen, outcome", [
+    ("video_inside", len(MP4), ["edit"]), ("switch_button", len(MP4), ["edit"]),
+    ("switch_button", 5, ["edit", "reply"]),  # Discord kept showing the old file.
+])
+async def test_a_remade_video_goes_inside_a_card(post, png, monkeypatch, layout, seen, outcome):
+    payload, names = await _edit(post, {"id": "20", "embeds": [EMBED]}, layout)
+    live = on_discord(payload, names)
+    monkeypatch.setattr(posts, "_size", lambda url: seen)
+    http = Http(live)
+    await posts.add_video(http, {**post, "replace": True})
+    assert [c[0] for c in http.calls] == outcome
+    _, again, files, video = http.calls[0]
+    assert files == ["clip.mp4"] and video == MP4 and "attachments" not in again
+    assert shown(again["components"]) == shown(payload["components"])
+
+
+async def test_a_remade_video_shows_itself_on_a_card_showing_the_screenshot(post, png, monkeypatch):
+    card = posts.clip_card
+    payload, names = await _edit(post, {"id": "20", "embeds": [EMBED]}, "switch_button")
+    live = on_discord(payload, names)
+    live = on_discord(card.swapped(live)[0], names)
+    assert card.video_url(live) is None
+    monkeypatch.setattr(posts, "_size", lambda url: len(MP4))
+    http = Http(live)
+    await posts.add_video(http, {**post, "replace": True})
+    assert shown(http.calls[0][1]["components"]) == ["clip.mp4"]

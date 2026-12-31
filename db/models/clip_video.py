@@ -55,7 +55,8 @@ class ClipPost(Base):
     #: JSON list of the submission guids the message announces.
     guids = Column(Text, nullable=False)
     clip_id = Column(String(23), nullable=True)
-    #: waiting (for the clip) -> matched (video on its way) -> sent | expired | failed
+    #: waiting (for the clip) -> matched (video on its way) -> sent | expired | failed;
+    #: remake = sent before, and a video made again is on its way to replace it
     status = Column(String(10), nullable=False, default="waiting")
     tries = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, nullable=False)

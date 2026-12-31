@@ -235,6 +235,20 @@ def has_video(message: dict) -> bool:
             or _button(message) is not None)
 
 
+def video_url(message: dict) -> str | None:
+    """Discord's link to the video a card shows; None while it shows the screenshot."""
+    return next((m["url"] for m in _media(message.get("components"))
+                 if _file_name(m.get("url") or "") == VIDEO), None)
+
+
+def showing_video(message: dict) -> dict | None:
+    """The edit that leaves a card as it is, with its video the one shown.
+    None if this is not a card or it cannot be told how."""
+    if video_url(message):
+        return _payload(_clean(message.get("components") or []))
+    return next(iter(swapped(message)), None)
+
+
 def is_card(message: dict) -> bool:
     """Whether ``message`` is a post this file made."""
     return bool(int(message.get("flags") or 0) & V2) and has_video(message)

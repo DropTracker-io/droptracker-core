@@ -132,11 +132,12 @@ async def _arranged(message, layout: str, locale: str) -> tuple[dict, dict] | No
         return None
 
 
-async def _upload(call, payload: dict, path: str, pictures: dict | None = None, keep=()):
+async def _upload(call, payload: dict, path: str, pictures: dict | None = None, keep=(), listed=True):
     """``call(payload, files=[...])`` with the video under a plain name.
 
     The files go as paths: given an ``interactions.File`` the library writes
     its own ``attachments`` over ours, which would drop what we ``keep``.
+    A card must not list its files (``utils.clip_card``): ``listed=False``.
     """
     with tempfile.TemporaryDirectory() as folder:
         files = []
@@ -146,8 +147,9 @@ async def _upload(call, payload: dict, path: str, pictures: dict | None = None, 
                 f.write(data)
         files.append(os.path.join(folder, FILE_NAME))
         os.symlink(path, files[-1])
-        payload["attachments"] = [*keep, *({"id": i, "filename": os.path.basename(f)}
-                                           for i, f in enumerate(files))]
+        if listed:
+            payload["attachments"] = [*keep, *({"id": i, "filename": os.path.basename(f)}
+                                               for i, f in enumerate(files))]
         return await call(payload, files=files)
 
 
@@ -170,6 +172,41 @@ def _outdated(message, path: str) -> bool:
             and any(size and size != os.path.getsize(path) for size in there))
 
 
+def _size(url: str) -> int:
+    request = urllib.request.Request(
+        url, method="HEAD", headers={"User-Agent": "DiscordBot (https://www.droptracker.io, 1.0)"})
+    with urllib.request.urlopen(request, timeout=20) as r:
+        return int(r.headers.get("Content-Length") or 0)
+
+
+async def _replaced(http, post: dict, message: dict) -> bool:
+    """Put a video that was made again inside a card, where the old one is.
+
+    The new file is uploaded under the same name. Whether Discord then shows
+    the new one is checked by its size, since a card does not list its files.
+    False if the card still has the old video: the caller sends a reply.
+    """
+    channel, message_id = post["channel_id"], post["message_id"]
+    payload = clip_card.showing_video(message)
+    if payload is None:
+        return False
+    edited, status = await _status_of(_upload(
+        lambda payload, files: http.edit_message(payload, channel, message_id, files=files),
+        payload, post["path"], listed=False))
+    if not edited:
+        if status is None or status >= 500 or status == 429:
+            raise RuntimeError(f"Discord did not take the video (HTTP {status})")
+        print(f"clip videos: card {message_id} refused a new video: HTTP {status}")
+        return False
+    after, status = await _status_of(http.get_message(channel, message_id))
+    url = clip_card.video_url(after or {})
+    try:
+        return bool(url) and await asyncio.to_thread(_size, url) == os.path.getsize(post["path"])
+    except (OSError, ValueError) as exc:
+        print(f"clip videos: new video of card {message_id} not checked: {exc}")
+        return False
+
+
 async def add_video(http, post: dict) -> None:
     """Put the video on one message. Raises ``LookupError`` if it is gone."""
     channel, message_id = post["channel_id"], post["message_id"]
@@ -178,8 +215,11 @@ async def add_video(http, post: dict) -> None:
         raise LookupError(f"the message cannot be read (HTTP {status})")
     if not message:
         raise RuntimeError(f"the message could not be read (HTTP {status})")
-    if _outdated(message, post["path"]):  # Made again since: this one takes its place.
-        message = {**message, "attachments": [a for a in message["attachments"]
+    if post.get("replace") and clip_card.is_card(message):
+        if await _replaced(http, post, message):
+            return
+    elif post.get("replace") or _outdated(message, post["path"]):  # Made again: this one takes its place.
+        message = {**message, "attachments": [a for a in message.get("attachments") or []
                                               if a.get("filename") != FILE_NAME]}
     elif clip_card.has_video(message):
         return  # An earlier try got through after all.

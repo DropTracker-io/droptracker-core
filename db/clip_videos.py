@@ -59,6 +59,8 @@ POST_TYPES = frozenset({"drop", "pb", "ca", "clog", "pet", "level_up", "quest",
 
 #: Discord takes 10 MB in a server without boosts; our nginx takes 16.
 MAX_POST_BYTES = 9_500_000
+#: A message that is waiting for its video: its first, or one made again (``remake_post``).
+OPEN = ("matched", "remake")
 MAX_VIDEO_BYTES = 15_000_000
 #: How long a message waits for its clip, and a video may take altogether.
 CLIP_WAIT = timedelta(minutes=30)
@@ -388,7 +390,7 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
     from utils.i18n import group_locale
 
     out = []
-    for post in (s.query(ClipPost).filter(ClipPost.status == "matched")
+    for post in (s.query(ClipPost).filter(ClipPost.status.in_(OPEN))
                  .order_by(ClipPost.id).limit(200).all()):
         render = find_render(s, post.clip_id, True)
         if s.get(PlayerClip, post.clip_id) is None:
@@ -404,12 +406,34 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
             elif len(out) < limit:
                 out.append({"id": post.id, "channel_id": post.channel_id,
                             "message_id": post.message_id, "path": video_path(render),
+                            "replace": post.status == "remake",
                             "layout": group_config.get(s, post.group_id, LAYOUT_SETTING),
                             "locale": group_locale(s, post.group_id)})
         elif now - post.created_at > VIDEO_WAIT + CLIP_WAIT:
             post.status, post.error = "failed", "it took too long"
     s.commit()
     return out
+
+
+def remake_post(s, post_id: int, now: datetime | None = None) -> None:
+    """Have the video of a message made again, to take the place of the one it
+    has. For a video that was made before something about videos got better.
+    Commits. Raises ``ClipError`` if no video can be made now.
+    """
+    from db.models import ClipPost, PlayerClip
+
+    now = now or utcnow()
+    post = s.get(ClipPost, post_id)
+    clip = s.get(PlayerClip, post.clip_id) if post is not None and post.clip_id else None
+    if clip is None:
+        raise clips.ClipError(404, "no_clip", "That message has no clip to make a video from.")
+    render = find_render(s, clip.id, True)
+    if render is not None and render.status == "done":
+        _unlink(video_path(render))  # Or the old one would be handed out again.
+    request_render(s, clip, names=True, reason="post", now=now)
+    # ``created_at`` is what "it took too long" counts from.
+    post.status, post.tries, post.error, post.created_at = "remake", 0, None, now
+    s.commit()
 
 
 def settle_post(s, post_id: int, error: str | None = None, *, final: bool = False) -> None:
@@ -436,7 +460,7 @@ def clean_up(s) -> None:
                       ClipRender.finished_at >= utcnow() - timedelta(days=2)).all())
     if not recent:
         return
-    needed = {c for (c,) in s.query(ClipPost.clip_id).filter(ClipPost.status == "matched")}
+    needed = {c for (c,) in s.query(ClipPost.clip_id).filter(ClipPost.status.in_(OPEN))}
     for r in recent:
         if r.clip_id not in needed:
             for kind in (".mp4", ".bundle.gz", ".json"):
