@@ -5,6 +5,7 @@ A clan admin's announcement can also land in every member's plugin inbox as a
 ``display`` block (a chat line plus a pop-up). These tests pin the envelope the
 plugin reads, who receives it, and the route's validation of the new fields.
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -26,6 +27,7 @@ def _load(module_name, *path_parts):
 pn = _load("_plugin_notifications_clan_ann_ut", "services", "plugin_notifications.py")
 display = _load("_plugin_display_clan_ann_ut", "services", "plugin_display.py")
 audience = _load("_announcement_audience_ut", "services", "announcement_audience.py")
+style = _load("_announcement_style_ut", "services", "announcement_style.py")
 
 import web_api.routes.announcements as ann_routes  # noqa: E402
 
@@ -66,6 +68,7 @@ def _real_display(monkeypatch):
     # imports plugin_display for its sanitizer.
     monkeypatch.setitem(sys.modules, "services.plugin_display", display)
     monkeypatch.setitem(sys.modules, "services.announcement_audience", audience)
+    monkeypatch.setitem(sys.modules, "services.announcement_style", style)
 
 
 class TestEnvelope:
@@ -138,6 +141,53 @@ class TestEnvelope:
         assert env["display"]["text"] == "Clan: m"
 
 
+class TestCardStyle:
+    """Suggestion #319: a colour and an item icon for the pop-up card."""
+
+    def _display(self, **kw):
+        return pn.clan_announcement_envelope(1, 306, "Clan", "T", "m", now=1000, **kw)["display"]
+
+    def test_nothing_chosen_is_byte_for_byte_what_was_always_sent(self):
+        env = pn.clan_announcement_envelope(1, 306, "Clan", "T", "m", now=1000)
+        assert json.dumps(env["display"]) == (
+            '{"v": 1, "title": "T", "text": "Clan: m", "chat": {"tag": "ANNOUNCEMENT", '
+            '"tone": "info", "emphasis": null, "channel": "game"}, "toast": true, '
+            '"icon_item_id": null, "card": {"kind": "STARTED", "caption": "Clan announcement", '
+            '"headline": "T", "detail": "m"}}')
+        # Picking today's blue by name changes nothing either.
+        assert self._display(color="#3D9BE9") == env["display"]
+
+    def test_a_standard_colour_is_a_kind_every_plugin_knows(self):
+        card = self._display(color="#5fc86a")["card"]
+        assert card["kind"] == "COMPLETE"
+        assert "accent" not in card
+
+    # The same examples as apps/web/test/announcement-style.test.ts.
+    @pytest.mark.parametrize("color, accent, kind", [
+        ("#FF0000", "#ff0000", "BLACKOUT"),
+        ("#ff69b4", "#ff69b4", "BLACKOUT"),
+        ("#ffffff", "#ffffff", "ENDED"),
+        ("#000000", "#808080", "PROGRESS"),
+        ("#00008b", "#8080c5", "LEAD"),
+        ("#006400", "#4d934d", "COMPLETE"),
+    ])
+    def test_a_custom_colour_is_readable_with_a_fallback_kind(self, color, accent, kind):
+        assert style.card_colors(color) == {"kind": kind, "accent": accent}
+        card = self._display(color=color)["card"]
+        assert (card["kind"], card["accent"]) == (kind, accent)
+
+    def test_the_standard_colours_need_no_lightening(self):
+        for color in style.KIND_COLORS.values():
+            assert style.readable(color) == color
+
+    def test_icon_rides_the_display(self):
+        assert self._display(icon_item_id=1050)["icon_item_id"] == 1050
+
+    def test_no_card_no_icon(self):
+        d = self._display(popup=False, color="#ff0000", icon_item_id=1050)
+        assert d == self._display(popup=False)
+
+
 class TestPush:
     @pytest.fixture
     def wired(self, monkeypatch):
@@ -179,6 +229,12 @@ class TestPush:
         assert self._push(group_id=pn.GLOBAL_GROUP_ID, popup=False) == 2
         raw = next(op[2] for op in wired.log if op[0] == "rpush")
         assert json.loads(raw)["display"]["toast"] is False
+
+    def test_card_style_reaches_the_wire(self, wired):
+        self._push(color="#ff0000", icon_item_id=1050)
+        d = json.loads(next(op[2] for op in wired.log if op[0] == "rpush"))["display"]
+        assert d["icon_item_id"] == 1050
+        assert d["card"]["accent"] == "#ff0000"
 
     def test_audience_narrows_the_send(self, wired, monkeypatch):
         monkeypatch.setattr(audience, "_leader_player_ids", lambda s, gid, c: {2, 3, 99})
@@ -266,6 +322,59 @@ class TestInGamePopup:
     def test_not_a_boolean_is_refused(self, aborts):
         with pytest.raises(_Abort):
             ann_routes._validate_in_game_popup({"in_game_popup": "false"}, 306)
+
+
+class TestInGameCardStyle:
+    @pytest.fixture
+    def item(self, monkeypatch):
+        """Answers the item lookup with whatever the test puts in the list."""
+        found = [(1050,)]
+
+        class _Session:
+            def query(self, *a):
+                return self
+
+            def filter(self, *a):
+                return self
+
+            def first(self):
+                return found[0] if found else None
+
+        @contextlib.contextmanager
+        def _db():
+            yield _Session()
+
+        monkeypatch.setattr(ann_routes, "db_session", _db)
+        return found
+
+    def test_unset(self, aborts):
+        assert ann_routes._validate_in_game_color({}) is None
+        assert ann_routes._validate_in_game_color({"in_game_color": ""}) is None
+        assert ann_routes._validate_in_game_icon({}) is None
+
+    def test_accepted(self, aborts, item):
+        assert ann_routes._validate_in_game_color({"in_game_color": "#ff0000"}) == "#ff0000"
+        assert ann_routes._validate_in_game_icon({"in_game_icon_item_id": 1050}) == 1050
+
+    @pytest.mark.parametrize("color", [
+        "red", "#fff", "#ff00000", "#ff0000\n", "ff0000", "#gg0000", 5, ["#ff0000"],
+        "https://example.com/x.png"])
+    def test_colour_must_be_a_strict_hex(self, aborts, color):
+        with pytest.raises(_Abort) as e:
+            ann_routes._validate_in_game_color({"in_game_color": color})
+        assert e.value.args[0] == 422
+
+    @pytest.mark.parametrize("icon", [
+        0, -1, True, "1050", 1.5, 62900, "https://example.com/x.png", "../x.png", {}])
+    def test_icon_must_be_a_game_item_id(self, aborts, item, icon):
+        with pytest.raises(_Abort) as e:
+            ann_routes._validate_in_game_icon({"in_game_icon_item_id": icon})
+        assert e.value.args[0] == 422
+
+    def test_unknown_item_is_refused(self, aborts, item):
+        item.clear()
+        with pytest.raises(_Abort):
+            ann_routes._validate_in_game_icon({"in_game_icon_item_id": 1051})
 
 
 class TestGlobalGroupIsStaffOnly:
