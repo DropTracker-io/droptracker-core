@@ -132,3 +132,14 @@ def test_mirrored_pairs_skip_the_high_value_wiki_check():
     assert not mirror.is_mirrored_pair(24735, "Fishing")
     assert not mirror.is_mirrored_pair(20997, "Hallowed Sepulchre")
     assert not mirror.is_mirrored_pair(None, None)
+
+
+def test_a_find_the_plugin_already_sent_is_not_mirrored():
+    """Newer plugins send the big fish as a drop and name its source on the slot."""
+    clog = dict(CLOG, item="Big shark", item_id=7993)
+    assert mirror.build_mirror_drop(dict(clog, source="Fishing"), 7993, "Big shark", "") is None
+    # Older versions, an unrelated source, and a source typed into a manual form.
+    assert mirror.build_mirror_drop(clog, 7993, "Big shark", "")["source"] == "Fishing"
+    assert mirror.build_mirror_drop(dict(clog, source="Aerial Fishing"), 7993, "Big shark", "")
+    assert mirror.build_mirror_drop(
+        dict(clog, source="Fishing", intake_source="manual"), 7993, "Big shark", "")
