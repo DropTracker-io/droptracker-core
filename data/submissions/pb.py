@@ -486,6 +486,10 @@ async def pb_processor(pb_data, external_session=None, world_type="main"):
                 )
         elif downloaded:
             dl_path = image_url
+    # This kill's own screenshot. The plugin also takes one of a kill that is
+    # no personal best when a group announces its kill count (ticket #622); it
+    # belongs to the milestone post, never to the stored best.
+    kill_image = dl_path or (image_url if downloaded else None)
     # Whether the *stored* PB row changed — i.e. whether the Hall of Fame
     # leaderboard for this boss could now look different (a faster time, or a
     # brand-new team-size bracket). Drives the near-real-time HOF refresh below.
@@ -708,7 +712,7 @@ async def pb_processor(pb_data, external_session=None, world_type="main"):
                 kill_count,
                 world_type=world_type,
                 from_plugin=envelope_from_plugin(pb_data),
-                image_url=pb_entry.image_url or "",
+                image_url=kill_image or "",
                 plugin_version=plugin_version,
                 use_external_session=use_external_session,
             )

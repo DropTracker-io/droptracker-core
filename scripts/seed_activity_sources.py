@@ -120,7 +120,8 @@ CLUE_COMPLETION_SOURCES = [
 ]
 
 
-# Sources only data/submissions/clog_drop_mirror.py writes: a new collection
+# Sources data/submissions/clog_drop_mirror.py writes (and, for the two fishing
+# ones, plugins after 6.1.59 themselves): a new collection
 # log slot for a skilling find is recorded as a drop from here (bug #299).
 # "Hallowed Sepulchre" is the mirror's too and already has its row above.
 # Own id block; APPEND only.

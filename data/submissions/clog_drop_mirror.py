@@ -22,8 +22,13 @@ What does not:
 - guaranteed or milestone rewards (capes, Barracuda Trial rewards, schematics);
 - anything the plugin already submits, even sometimes (Barronite guard from
   golems, Pharaoh's sceptre from Pyramid Plunder, trawling trophy fish): the
-  player would get two drops. When the plugin learns to submit one of the
-  items below, remove it here in the release that makes that version common.
+  player would get two drops.
+
+The exception is a find the plugin sends itself in newer versions (after 6.1.59:
+the big fish and the golden tench, every copy of them). It then names our
+source on the collection log slot, because it looks the item up in the drop it
+just sent, and that slot is not mirrored. Older versions, and players with
+loot tracking off, send "unknown" there and still are.
 """
 
 import uuid
@@ -102,6 +107,9 @@ def build_mirror_drop(clog_data: dict, item_id: int, item_name: str, image_url: 
     clog_guid = clog_data.get("guid")
     if source is None or not clog_guid:
         return None
+    if (clog_data.get("intake_source") != "manual"
+            and is_mirrored_pair(item_id, clog_data.get("source"))):
+        return None  # the plugin sent this drop itself
     # Start from the clog payload so auth, account type, plugin version,
     # intake source and the accept-time stamp carry over unchanged.
     drop_data = {k: v for k, v in clog_data.items() if k not in _CLOG_ONLY_KEYS}

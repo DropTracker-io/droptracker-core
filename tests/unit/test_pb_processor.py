@@ -595,3 +595,26 @@ def test_post_filter_ranks_globally_once_for_every_group():
         )
     assert set(withheld) == {2, 7, 9} and tier == "grandmaster"
     assert board.call_count == 1
+
+
+class TestMilestoneImage:
+    """A kill count milestone shows the kill it announces (ticket #622)."""
+
+    def _image(self, row, **extra):
+        payload = _payload(1_200_000, 900_000, False)
+        payload.update(killcount="100", **extra)
+        handle = AsyncMock()
+        with patch("data.submissions.kc_milestones.handle_kill_count", handle):
+            _run(payload, row=row)
+        return handle.await_args.kwargs["image_url"]
+
+    def test_an_ordinary_kills_own_screenshot_is_used_and_not_stored_on_the_pb(self):
+        row = _existing_row(900_000)
+        row.image_url = "https://cdn/old-pb.png"
+        assert self._image(row, downloaded=True, image_url="https://cdn/kill-100.png") == "https://cdn/kill-100.png"
+        assert row.image_url == "https://cdn/old-pb.png"
+
+    def test_without_one_it_never_borrows_the_old_pb_screenshot(self):
+        row = _existing_row(900_000)
+        row.image_url = "https://cdn/old-pb.png"
+        assert self._image(row) == ""
