@@ -6857,6 +6857,19 @@ def parse_library_bulk_body(body: dict) -> tuple[list[int], list[tuple], str | N
     return item_ids, picks, type_filter
 
 
+def library_pick_pool(rows, seen_ids, existing_labels, types=None) -> list:
+    """The presets a random pick may draw from: not chosen already, not in the
+    event yet (by label, as the copy step compares them) and, when ``types`` is
+    given, only of those types. Filtering BEFORE the draw is what makes "10
+    more easy tasks" add ten on an event that already has some."""
+    return [
+        r for r in rows
+        if r.id not in seen_ids
+        and (r.name or "").strip()[:255].lower() not in existing_labels
+        and (types is None or r.type in types)
+    ]
+
+
 @events_bp.post("/events/<int:event_id>/tasks/from-library")
 async def add_tasks_from_library(event_id: int):
     """Copy many library presets into the event in one request.
@@ -6909,26 +6922,6 @@ async def add_tasks_from_library(event_id: int):
             if type_filter:
                 visible = visible.filter(EventTaskLibraryItem.type == type_filter)
 
-            chosen: list = []
-            seen_ids: set[int] = set()
-            if item_ids:
-                for row in visible.filter(EventTaskLibraryItem.id.in_(item_ids)).all():
-                    if row.id not in seen_ids:
-                        seen_ids.add(row.id)
-                        chosen.append(row)
-
-            for difficulty, count in picks:
-                tier = visible.filter(
-                    EventTaskLibraryItem.difficulty == difficulty
-                    if difficulty is not None
-                    else EventTaskLibraryItem.difficulty.is_(None)
-                ).all()
-                pool = [r for r in tier if r.id not in seen_ids]
-                random.shuffle(pool)
-                for row in pool[:count]:
-                    seen_ids.add(row.id)
-                    chosen.append(row)
-
             # Presets already in this event: skip rather than duplicate, so the
             # button tops the pool up on a second press.
             existing = {
@@ -6937,6 +6930,35 @@ async def add_tasks_from_library(event_id: int):
                 .filter(EventTask.event_id == event_id).all()
                 if label
             }
+
+            chosen: list = []
+            seen_ids: set[int] = set()
+            if item_ids:
+                for row in visible.filter(EventTaskLibraryItem.id.in_(item_ids)).all():
+                    if row.id not in seen_ids:
+                        seen_ids.add(row.id)
+                        chosen.append(row)
+
+            # A dice-board tile only ever draws auto-tracked types, so a random
+            # pick for one must not hand back a custom or pet task. Asking for
+            # a type by name still gets it.
+            drawable = None
+            if ev.kind == "board_game" and not type_filter:
+                from services.boardgame_engine import _ROLLABLE_TYPES
+
+                drawable = _ROLLABLE_TYPES
+
+            for difficulty, count in picks:
+                tier = visible.filter(
+                    EventTaskLibraryItem.difficulty == difficulty
+                    if difficulty is not None
+                    else EventTaskLibraryItem.difficulty.is_(None)
+                ).all()
+                pool = library_pick_pool(tier, seen_ids, existing, drawable)
+                random.shuffle(pool)
+                for row in pool[:count]:
+                    seen_ids.add(row.id)
+                    chosen.append(row)
 
             created: list[dict] = []
             skipped: list[str] = []

@@ -111,3 +111,26 @@ class TestTypeFilter:
         with pytest.raises(ProblemException):
             parse_library_bulk_body(
                 {"library_item_ids": [1], "type": "not_a_task_type"})
+
+
+class TestLibraryPickPool:
+    @staticmethod
+    def _row(id, name, type="item_collection"):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id=id, name=name, type=type)
+
+    def _ids(self, *args):
+        from web_api.routes.events import library_pick_pool
+
+        return [r.id for r in library_pick_pool(*args)]
+
+    def test_drops_chosen_and_already_added_presets(self):
+        rows = [self._row(1, "A"), self._row(2, " Vorkath KC "), self._row(3, "C")]
+        assert self._ids(rows, {1}, {"vorkath kc"}) == [3]
+
+    def test_limits_to_drawable_types_only_when_given(self):
+        rows = [self._row(1, "A"), self._row(2, "B", "custom"),
+                self._row(3, "C", "kc_target")]
+        assert self._ids(rows, set(), set()) == [1, 2, 3]
+        assert self._ids(rows, set(), set(), ("item_collection", "kc_target")) == [1, 3]
