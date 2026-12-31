@@ -309,6 +309,22 @@ def ehb_rates(kind: str = MAIN) -> Dict[str, float]:
             if meta and meta["rate"] > 0}
 
 
+def skill_hours(skill: str, from_xp: float, to_xp: float, kind: str = MAIN) -> float:
+    """Efficient hours to train one skill from ``from_xp`` to ``to_xp``, each
+    bracket at its own rate. Only the skill's own training time: EHP also hands
+    a skill the time its bonus XP saves elsewhere, which nobody played.
+
+    Skills the table trains for free (Magic and Hitpoints on a main) come out
+    as next to nothing, brackets with no rate as nothing.
+    """
+    algo = algorithm(kind)
+    if skill not in algo.real_skills:
+        return 0.0
+    start = min(max(from_xp, 0), MAX_SKILL_EXP)
+    end = min(max(to_xp, 0), MAX_SKILL_EXP)
+    return algo._skill_time(skill, start, end) if end > start else 0.0
+
+
 # --------------------------------------------------------------------------- #
 # Which algorithm a player gets
 # --------------------------------------------------------------------------- #
