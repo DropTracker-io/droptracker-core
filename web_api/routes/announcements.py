@@ -24,6 +24,10 @@ Publishing also emits a realtime ``announcement`` event.
 Group posts can also go out in game (``send_in_game``): a short message lands
 in every member's plugin inbox (``services/plugin_notifications.
 push_clan_announcement``), at most :data:`IN_GAME_DAILY_LIMIT` per group a day.
+It can be a chat line alone (``in_game_popup: false``) and go to only some of
+the members (``in_game_audience``, ``services/announcement_audience``);
+``POST /groups/{id}/announcements/audience-preview`` counts them first. The
+global group reaches every player, so only site staff may send it in game.
 The Discord embed takes the same options the embed builder offers (colour,
 link, thumbnail, image, footer, timestamp). A group post needs the group's
 announcements channel to go to Discord: asking for it without one is refused.
@@ -295,6 +299,39 @@ def _validate_in_game_channel(body: dict) -> str:
     return channel
 
 
+def _validate_in_game_popup(body: dict, group_id) -> bool:
+    """Whether the message also draws a pop-up card. Unset: yes for a clan, no
+    for the global group, where it would interrupt every player."""
+    from services.plugin_notifications import GLOBAL_GROUP_ID
+
+    value = body.get("in_game_popup")
+    if value is None:
+        return int(group_id) != GLOBAL_GROUP_ID
+    if not isinstance(value, bool):
+        abort_problem(422, "Invalid pop-up setting", "in_game_popup must be true or false.")
+    return value
+
+
+def _validate_in_game_audience(body: dict, group_id) -> dict:
+    """The normalized member filters (``in_game_audience``); {} = everyone."""
+    from services.announcement_audience import AudienceError, normalize_audience
+    from services.plugin_notifications import GLOBAL_GROUP_ID
+
+    try:
+        return normalize_audience(body.get("in_game_audience"),
+                                  global_group=int(group_id) == GLOBAL_GROUP_ID)
+    except AudienceError as e:
+        abort_problem(422, "Invalid audience", str(e))
+
+
+def _assert_may_message_in_game(user, group_id) -> None:
+    """The global group's members are every player: site staff only."""
+    from services.plugin_notifications import GLOBAL_GROUP_ID
+
+    if int(group_id) == GLOBAL_GROUP_ID:
+        assert_superadmin(user)
+
+
 def _validate_in_game(body: dict, title: str):
     """``(send, message)``: the one-line in-game text, defaulting to the title."""
     from services.plugin_notifications import CLAN_ANNOUNCEMENT_MAX_CHARS
@@ -362,10 +399,9 @@ def _create_announcement(user_id, scope_type, group_id, body):
         _validate_in_game(body, title) if scope_type == "group" else (False, None))
     in_game_until = _validate_in_game_until(body) if send_in_game else None
     in_game_channel = _validate_in_game_channel(body) if send_in_game else "game"
+    in_game_popup = _validate_in_game_popup(body, group_id) if send_in_game else True
+    in_game_audience = _validate_in_game_audience(body, group_id) if send_in_game else {}
     if send_in_game:
-        if int(group_id) == 2:
-            abort_problem(422, "Not for the global group",
-                          "In-game messages go to a clan's members; the global group has every player.")
         sent = _in_game_sends_today(group_id)
         if len(sent) >= IN_GAME_DAILY_LIMIT:
             hours = max(1, int((min(sent) + _IN_GAME_WINDOW_SECONDS - time.time()) // 3600) + 1)
@@ -468,7 +504,8 @@ def _create_announcement(user_id, scope_type, group_id, body):
                     s, announcement_id=ann_id, group_id=group_id,
                     group_name=group.group_name if group else None,
                     title=title, message=in_game_message, until=in_game_until,
-                    channel=in_game_channel,
+                    channel=in_game_channel, popup=in_game_popup,
+                    audience=in_game_audience,
                 )
             if in_game_recipients:
                 _record_in_game_send(group_id, ann_id)
@@ -548,6 +585,8 @@ async def create_group_announcement(group_id: int):
         with db_session() as s:
             user = load_user(s, user_id)
             assert_group_permission(s, user_id, group_id, "announcements.post", manageable_guild_ids(user_id), user=user)
+            if body.get("send_in_game"):
+                _assert_may_message_in_game(user, group_id)
 
     await asyncio.to_thread(_authorize)
     ann_id, status, in_game = await asyncio.to_thread(
@@ -556,6 +595,28 @@ async def create_group_announcement(group_id: int):
     if in_game is not None:
         payload["in_game_recipients"] = in_game
     return jsonify(payload)
+
+
+@announcements_bp.post("/groups/<int:group_id>/announcements/audience-preview")
+async def preview_in_game_audience(group_id: int):
+    """``{in_game_audience}`` -> how many players the in-game message would be
+    queued for, before it is sent (it can't be recalled afterwards)."""
+    user_id = current_user_id()
+    body = await json_body()
+
+    def _load():
+        from services.plugin_notifications import clan_announcement_recipients
+
+        with db_session() as s:
+            user = load_user(s, user_id)
+            assert_group_permission(s, user_id, group_id, "announcements.post", manageable_guild_ids(user_id), user=user)
+            _assert_may_message_in_game(user, group_id)
+            audience = _validate_in_game_audience(body, group_id)
+            found = clan_announcement_recipients(s, group_id, audience)
+            return {"recipients": len(found["player_ids"]), "members": found["members"],
+                    "unknown_version": found["unknown_version"]}
+
+    return private_no_store(jsonify(await asyncio.to_thread(_load)))
 
 
 @announcements_bp.post("/announcements")

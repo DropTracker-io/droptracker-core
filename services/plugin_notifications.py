@@ -320,7 +320,8 @@ CLAN_ANNOUNCEMENT_TYPE = "clan_announcement"
 #: In-game text cap. The plugin caps a display's text at 240 characters; the
 #: clan-name prefix ("AstralStar: ") comes out of that budget.
 CLAN_ANNOUNCEMENT_MAX_CHARS = 200
-#: The global group (every player): never a clan announcement audience.
+#: The global group: every player. Only site staff may message it in game
+#: (web_api/routes/announcements.py), and its messages default to chat only.
 GLOBAL_GROUP_ID = 2
 
 
@@ -330,7 +331,8 @@ CLAN_ANNOUNCEMENT_CHANNELS = ("game", "clan")
 
 
 def clan_announcement_envelope(announcement_id, group_id, group_name, title, message,
-                               now: int = None, until=None, channel: str = "game") -> dict:
+                               now: int = None, until=None, channel: str = "game",
+                               popup: bool = True) -> dict:
     """The ``clan_announcement`` envelope: rendered by plugins that read the
     server's ``display`` block (6.1.12+); older builds drop the unknown type.
 
@@ -341,6 +343,8 @@ def clan_announcement_envelope(announcement_id, group_id, group_name, title, mes
     as its caption and cut the message off mid-word (seen rendering it with
     the plugin's own code); ``STARTED`` is the kind with the flag emblem and
     no "time left" note. The chat line is where the full message reads.
+    ``popup=False`` sends the chat line alone: every plugin that renders these
+    at all (6.1.12+) reads ``display.toast``, so it needs no newer build.
     Typographic punctuation is folded to ASCII for the game font.
     ``data.task_label`` is only there to give
     each announcement its own pop-up dedupe key (the plugin keys pop-ups on
@@ -370,14 +374,14 @@ def clan_announcement_envelope(announcement_id, group_id, group_name, title, mes
         "text": f"{group_name}: {message}",
         "chat": {"tag": "ANNOUNCEMENT", "tone": "info", "emphasis": None,
                  "channel": "clan" if channel == "clan" else "game"},
-        "toast": True,
+        "toast": bool(popup),
         "icon_item_id": None,
         "card": {
             "kind": "STARTED",
             "caption": clean(f"{group_name} announcement", 40),
             "headline": title,
             "detail": message,
-        },
+        } if popup else None,
     }
     return envelope
 
@@ -428,24 +432,42 @@ def expired(envelope: dict, now: float = None) -> bool:
         return False
 
 
+def clan_announcement_recipients(session, group_id, audience: dict = None) -> dict:
+    """Who an in-game announcement would go to: ``{"player_ids": set,
+    "members": int, "unknown_version": int}``. The composer's count and the
+    send both use this, so the number shown is the number sent.
+
+    Members who switched ``clan_announcement`` off are skipped. ``audience``
+    is a normalized filter set (``services/announcement_audience.py``); a
+    filter that can't be applied raises rather than messaging everyone."""
+    members = group_member_player_ids(session, group_id)
+    total, unknown = len(members), 0
+    if audience:
+        from services.announcement_audience import filter_members
+
+        members, unknown = filter_members(session, group_id, members, audience)
+    members = members - _players_with_type_disabled(session, CLAN_ANNOUNCEMENT_TYPE, members)
+    return {"player_ids": members, "members": total, "unknown_version": unknown}
+
+
 def push_clan_announcement(session, *, announcement_id, group_id, group_name, title,
-                           message, until=None, channel: str = "game") -> int:
-    """Queue an announcement in every member's plugin inbox. Returns how many
+                           message, until=None, channel: str = "game",
+                           popup: bool = True, audience: dict = None) -> int:
+    """Queue an announcement in the plugin inbox of every member the audience
+    filters leave in (:func:`clan_announcement_recipients`). Returns how many
     inboxes it went to.
 
-    Members who switched ``clan_announcement`` off on the website are skipped.
     An inbox lives 24h, so a member who logs in within a day still sees it;
     after that it is gone (the post itself stays on the site and Discord).
     One pipeline for the whole clan: a ~500-member clan is one round trip,
     not 500. Best-effort like every inbox write."""
-    if not group_id or int(group_id) == GLOBAL_GROUP_ID:
+    if not group_id:
         return 0
-    members = group_member_player_ids(session, group_id)
-    members -= _players_with_type_disabled(session, CLAN_ANNOUNCEMENT_TYPE, members)
+    members = clan_announcement_recipients(session, group_id, audience)["player_ids"]
     if not members:
         return 0
     envelope = clan_announcement_envelope(announcement_id, group_id, group_name, title, message,
-                                          until=until, channel=channel)
+                                          until=until, channel=channel, popup=popup)
     serialized = json.dumps(envelope, default=str)
     try:
         pipe = _redis().pipeline(transaction=False)

@@ -25,6 +25,7 @@ def _load(module_name, *path_parts):
 
 pn = _load("_plugin_notifications_clan_ann_ut", "services", "plugin_notifications.py")
 display = _load("_plugin_display_clan_ann_ut", "services", "plugin_display.py")
+audience = _load("_announcement_audience_ut", "services", "announcement_audience.py")
 
 import web_api.routes.announcements as ann_routes  # noqa: E402
 
@@ -64,6 +65,7 @@ def _real_display(monkeypatch):
     # The conftest stubs the services package; the envelope builder lazy-
     # imports plugin_display for its sanitizer.
     monkeypatch.setitem(sys.modules, "services.plugin_display", display)
+    monkeypatch.setitem(sys.modules, "services.announcement_audience", audience)
 
 
 class TestEnvelope:
@@ -128,6 +130,14 @@ class TestEnvelope:
         assert pn.expired(env, now=1794599999) is False
 
 
+    def test_chat_only_has_no_popup(self):
+        env = pn.clan_announcement_envelope(1, 306, "Clan", "T", "m", popup=False)
+        # Exactly false: the plugin pops up on anything else, missing included.
+        assert env["display"]["toast"] is False
+        assert env["display"]["card"] is None
+        assert env["display"]["text"] == "Clan: m"
+
+
 class TestPush:
     @pytest.fixture
     def wired(self, monkeypatch):
@@ -137,10 +147,10 @@ class TestPush:
         monkeypatch.setattr(pn, "_players_with_type_disabled", lambda s, t, ids: {2})
         return fake
 
-    def _push(self, group_id=306):
+    def _push(self, group_id=306, **kw):
         return pn.push_clan_announcement(
             object(), announcement_id=9, group_id=group_id, group_name="AstralStar",
-            title="T", message="m")
+            title="T", message="m", **kw)
 
     def test_every_member_but_the_opted_out(self, wired):
         assert self._push() == 2
@@ -165,8 +175,24 @@ class TestPush:
         assert env["type"] == "clan_announcement"
         assert env["data"]["announcement_id"] == 9
 
-    def test_global_group_never_fans_out(self, wired):
-        assert self._push(group_id=pn.GLOBAL_GROUP_ID) == 0
+    def test_global_group_goes_to_every_player(self, wired):
+        assert self._push(group_id=pn.GLOBAL_GROUP_ID, popup=False) == 2
+        raw = next(op[2] for op in wired.log if op[0] == "rpush")
+        assert json.loads(raw)["display"]["toast"] is False
+
+    def test_audience_narrows_the_send(self, wired, monkeypatch):
+        monkeypatch.setattr(audience, "_leader_player_ids", lambda s, gid, c: {2, 3, 99})
+        # 2 opted out, 99 is not a member.
+        assert self._push(audience={"leaders": "leaders"}) == 1
+        assert {op[1] for op in wired.log if op[0] == "rpush"} == {"plugin:notify:3"}
+
+    def test_a_broken_filter_sends_to_no_one(self, wired, monkeypatch):
+        def boom(*a):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(audience, "_leader_player_ids", boom)
+        with pytest.raises(RuntimeError):
+            self._push(audience={"leaders": "owner"})
         assert wired.log == []
 
     def test_redis_failure_is_swallowed(self, monkeypatch):
@@ -226,6 +252,79 @@ class TestInGameChannel:
     def test_anything_else_is_refused(self, aborts):
         with pytest.raises(_Abort):
             ann_routes._validate_in_game_channel({"in_game_channel": "yell"})
+
+
+class TestInGamePopup:
+    def test_clans_pop_up_and_the_global_group_does_not(self, aborts):
+        assert ann_routes._validate_in_game_popup({}, 306) is True
+        assert ann_routes._validate_in_game_popup({}, 2) is False
+
+    def test_either_can_choose(self, aborts):
+        assert ann_routes._validate_in_game_popup({"in_game_popup": False}, 306) is False
+        assert ann_routes._validate_in_game_popup({"in_game_popup": True}, 2) is True
+
+    def test_not_a_boolean_is_refused(self, aborts):
+        with pytest.raises(_Abort):
+            ann_routes._validate_in_game_popup({"in_game_popup": "false"}, 306)
+
+
+class TestGlobalGroupIsStaffOnly:
+    def test_refused_for_a_group_admin(self, monkeypatch, aborts):
+        def deny(user):
+            raise _Abort(403, "Forbidden")
+
+        monkeypatch.setattr(ann_routes, "assert_superadmin", deny)
+        with pytest.raises(_Abort):
+            ann_routes._assert_may_message_in_game(object(), 2)
+        ann_routes._assert_may_message_in_game(object(), 306)
+
+
+class TestAudience:
+    def test_nothing_set_is_everyone(self, aborts):
+        assert ann_routes._validate_in_game_audience({}, 306) == {}
+        assert audience.normalize_audience(
+            {"leaders": None, "version_below": " ", "discord": ""}) == {}
+
+    def test_versions_are_canonical(self):
+        assert audience.normalize_audience({"version_below": "v6.1"}) == {"version_below": "6.1.0"}
+
+    @pytest.mark.parametrize("raw", [
+        [], "x", {"leaders": "admins"}, {"version_below": "latest"},
+        {"tier": "gold"}, {"clan": "in_clan"},
+        {"version_at_least": "6.1.56", "version_below": "6.1.56"},
+    ])
+    def test_refused(self, raw):
+        with pytest.raises(audience.AudienceError):
+            audience.normalize_audience(raw)
+
+    def test_route_turns_it_into_a_422(self, aborts):
+        with pytest.raises(_Abort) as e:
+            ann_routes._validate_in_game_audience({"in_game_audience": {"leaders": "x"}}, 306)
+        assert e.value.args[0] == 422
+
+    def test_latest_version_is_the_last_one_seen(self):
+        rows = [(1, "6.1.9", 10), (1, "6.1.56", 20), (2, "6.1.56", 10), (2, "6.1.30", 20),
+                (3, "junk", 20), (4, "6.1.9", 5), (4, "6.1.10", 5)]
+        assert audience.latest_versions(rows) == {1: (6, 1, 56), 2: (6, 1, 30), 4: (6, 1, 10)}
+
+    def test_filters_combine(self, monkeypatch):
+        monkeypatch.setattr(audience, "_leader_player_ids", lambda s, g, c: {1, 2, 3, 4})
+        monkeypatch.setattr(audience, "_linked_player_ids", lambda s, g: {4})
+        monkeypatch.setattr(audience, "_clan_player_ids", lambda s: {1, 2, 3, 4})
+        monkeypatch.setattr(audience, "_version_rows", lambda s, g: [
+            (1, "6.1.9", 1), (2, "6.1.56", 1), (4, "6.1.9", 1), (5, "6.1.9", 1)])
+        members = {1, 2, 3, 4, 5}
+        got = audience.filter_members(None, 2, members, {
+            "leaders": "leaders", "discord": "not_linked", "clan": "in_clan",
+            "version_below": "6.1.56"})
+        # 2 is up to date, 3 has no known version, 4 is linked, 5 leads nothing.
+        assert got == ({1}, 1)
+        assert members == {1, 2, 3, 4, 5}
+
+    def test_at_least_includes_the_version(self):
+        assert audience.version_matches((6, 1, 56), {"version_at_least": "6.1.56"})
+        assert not audience.version_matches((6, 1, 56), {"version_below": "6.1.56"})
+        assert not audience.version_matches(None, {"version_below": "6.1.56"})
 
 
 class TestInGameUntil:
