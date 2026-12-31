@@ -14,7 +14,9 @@ What still holds from the original safety contract
 * **Plain text in fixed slots.** No markup, colours, format strings or links.
   Every string is tag-stripped and length-capped here, and again in the
   plugin. Colour is a ``tone`` from a closed set the plugin maps to its own
-  palette; layout is a card ``kind`` from a closed set the plugin draws.
+  palette; layout is a card ``kind`` from a closed set the plugin draws. The
+  one exception is a clan announcement card's ``accent``, a strict hex
+  (``services/announcement_style.py``).
 * **Images** are an item id (the client draws the sprite) or an
   ``/img``-relative path the plugin anchors to its own hardcoded host.
 * **Nothing executes.** A display the plugin cannot read is dropped.

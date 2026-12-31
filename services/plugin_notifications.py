@@ -334,7 +334,8 @@ CLAN_ANNOUNCEMENT_CHANNELS = ("game", "clan")
 
 def clan_announcement_envelope(announcement_id, group_id, group_name, title, message,
                                now: int = None, until=None, channel: str = "game",
-                               popup: bool = True) -> dict:
+                               popup: bool = True, color: str = None,
+                               icon_item_id: int = None) -> dict:
     """The ``clan_announcement`` envelope: rendered by plugins that read the
     server's ``display`` block (6.1.12+); older builds drop the unknown type.
 
@@ -347,11 +348,15 @@ def clan_announcement_envelope(announcement_id, group_id, group_name, title, mes
     no "time left" note. The chat line is where the full message reads.
     ``popup=False`` sends the chat line alone: every plugin that renders these
     at all (6.1.12+) reads ``display.toast``, so it needs no newer build.
+    ``color`` and ``icon_item_id`` restyle the card (suggestion #319,
+    ``services/announcement_style``): the icon is an item sprite the client
+    draws itself, in place of the kind's emblem.
     Typographic punctuation is folded to ASCII for the game font.
     ``data.task_label`` is only there to give
     each announcement its own pop-up dedupe key (the plugin keys pop-ups on
     event|task|type, and two announcements inside its 10s window would
     otherwise swallow the second)."""
+    from services.announcement_style import card_colors
     from services.plugin_display import clean
 
     group_name = clean(_game_text(group_name), 40) or "Your clan"
@@ -377,9 +382,9 @@ def clan_announcement_envelope(announcement_id, group_id, group_name, title, mes
         "chat": {"tag": "ANNOUNCEMENT", "tone": "info", "emphasis": None,
                  "channel": "clan" if channel == "clan" else "game"},
         "toast": bool(popup),
-        "icon_item_id": None,
+        "icon_item_id": int(icon_item_id) if popup and icon_item_id else None,
         "card": {
-            "kind": "STARTED",
+            **card_colors(color),
             "caption": clean(f"{group_name} announcement", 40),
             "headline": title,
             "detail": message,
@@ -454,7 +459,8 @@ def clan_announcement_recipients(session, group_id, audience: dict = None) -> di
 
 def push_clan_announcement(session, *, announcement_id, group_id, group_name, title,
                            message, until=None, channel: str = "game",
-                           popup: bool = True, audience: dict = None) -> int:
+                           popup: bool = True, audience: dict = None,
+                           color: str = None, icon_item_id: int = None) -> int:
     """Queue an announcement in the plugin inbox of every member the audience
     filters leave in (:func:`clan_announcement_recipients`). Returns how many
     inboxes it went to.
@@ -469,7 +475,8 @@ def push_clan_announcement(session, *, announcement_id, group_id, group_name, ti
     if not members:
         return 0
     envelope = clan_announcement_envelope(announcement_id, group_id, group_name, title, message,
-                                          until=until, channel=channel, popup=popup)
+                                          until=until, channel=channel, popup=popup,
+                                          color=color, icon_item_id=icon_item_id)
     serialized = json.dumps(envelope, default=str)
     try:
         pipe = _redis().pipeline(transaction=False)

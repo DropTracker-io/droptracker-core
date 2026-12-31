@@ -25,7 +25,9 @@ Group posts can also go out in game (``send_in_game``): a short message lands
 in every member's plugin inbox (``services/plugin_notifications.
 push_clan_announcement``), at most :data:`IN_GAME_DAILY_LIMIT` per group a day.
 It can be a chat line alone (``in_game_popup: false``) and go to only some of
-the members (``in_game_audience``, ``services/announcement_audience``);
+the members (``in_game_audience``, ``services/announcement_audience``). The
+pop-up card takes a colour (``in_game_color``, ``services/announcement_style``)
+and an item icon (``in_game_icon_item_id``);
 ``POST /groups/{id}/announcements/audience-preview`` counts them first. The
 global group reaches every player, so only site staff may send it in game.
 The Discord embed takes the same options the embed builder offers (colour,
@@ -44,7 +46,7 @@ from datetime import datetime, timedelta, timezone
 
 from quart import Blueprint, jsonify, request
 
-from db import Announcement, Group, User
+from db import Announcement, Group, ItemList, User
 from web_api.common import abort_problem, db_session, private_no_store, with_cache_headers
 from web_api.deps import (
     assert_group_permission,
@@ -324,6 +326,40 @@ def _validate_in_game_audience(body: dict, group_id) -> dict:
         abort_problem(422, "Invalid audience", str(e))
 
 
+def _validate_in_game_color(body: dict):
+    """The pop-up card's colour (``in_game_color``, #rrggbb), or None."""
+    from services.announcement_style import StyleError, card_colors
+
+    color = body.get("in_game_color") or None
+    try:
+        card_colors(color)
+    except StyleError as e:
+        abort_problem(422, "Invalid card colour", str(e))
+    return color
+
+
+#: Item ids past the regular game's items (Leagues copies sit at 60000+). The
+#: client draws the icon from its own cache, which may not have those.
+_MAX_ICON_ITEM_ID = 40_000
+
+
+def _validate_in_game_icon(body: dict):
+    """The item whose sprite the pop-up card shows (``in_game_icon_item_id``),
+    or None. It must be an item we know: the client keeps asking its cache for
+    a sprite that doesn't exist."""
+    value = body.get("in_game_icon_item_id")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < _MAX_ICON_ITEM_ID:
+        abort_problem(422, "Invalid card icon", "That item can't be used as an icon. Pick another one.")
+    with db_session() as s:
+        known = s.query(ItemList.item_id).filter(
+            ItemList.item_id == value, ItemList.noted.is_(False)).first()
+    if not known:
+        abort_problem(422, "Invalid card icon", "That item can't be used as an icon. Pick another one.")
+    return value
+
+
 def _assert_may_message_in_game(user, group_id) -> None:
     """The global group's members are every player: site staff only."""
     from services.plugin_notifications import GLOBAL_GROUP_ID
@@ -401,6 +437,8 @@ def _create_announcement(user_id, scope_type, group_id, body):
     in_game_channel = _validate_in_game_channel(body) if send_in_game else "game"
     in_game_popup = _validate_in_game_popup(body, group_id) if send_in_game else True
     in_game_audience = _validate_in_game_audience(body, group_id) if send_in_game else {}
+    in_game_color = _validate_in_game_color(body) if send_in_game else None
+    in_game_icon = _validate_in_game_icon(body) if send_in_game else None
     if send_in_game:
         sent = _in_game_sends_today(group_id)
         if len(sent) >= IN_GAME_DAILY_LIMIT:
@@ -506,6 +544,7 @@ def _create_announcement(user_id, scope_type, group_id, body):
                     title=title, message=in_game_message, until=in_game_until,
                     channel=in_game_channel, popup=in_game_popup,
                     audience=in_game_audience,
+                    color=in_game_color, icon_item_id=in_game_icon,
                 )
             if in_game_recipients:
                 _record_in_game_send(group_id, ann_id)
