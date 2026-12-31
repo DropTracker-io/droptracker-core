@@ -1,5 +1,7 @@
 """``POST /player/model`` — accept the plugin's character model upload, and
 ``POST /player/model/check`` — answer whether we already hold one.
+``GET/DELETE /player/model/pin`` says whether the player chose the outfit on
+their profile, and lets the profile follow what they wear again.
 
 Stores one binary glTF per outfit fingerprint (written here from the plugin's
 mesh by services/player_model_mesh.py since plugin 6.1.15). Repeat uploads of an outfit we
@@ -21,8 +23,10 @@ render, so they are validated structurally before anything is written — see
 ``services/player_model.py``.
 """
 import asyncio
+from datetime import timedelta
 
 from quart import Blueprint, jsonify, request
+from quart_rate_limiter import rate_limit
 
 from api.core import get_db_session
 from db.models import PersonalBestEntry, PersonalBestLoadout, Player, PlayerState
@@ -152,6 +156,55 @@ async def check_player_model():
     if result is None:
         return jsonify({"accepted": False, "reason": "unknown_player"}), 202
     return jsonify({"accepted": True, **result}), 200
+
+
+@player_model_bp.route("/player/model/pin", methods=["GET", "DELETE"])
+@rate_limit(limit=30, period=timedelta(seconds=60))
+async def pinned_model():
+    """Is the profile held on an outfit the player sent? DELETE lets it go.
+
+    Both answer ``{"pinned": bool}`` as it now stands. An account we do not
+    know has nothing pinned, and releasing nothing is fine.
+    """
+    acc_hash = (request.args.get("acc_hash") or "").strip()
+    if not acc_hash:
+        return jsonify({"error": "acc_hash is required"}), 422
+    try:
+        pinned = await asyncio.to_thread(_pinned, acc_hash, request.method == "DELETE")
+    except Exception as exc:
+        print(f"/player/model/pin failed: {exc}")
+        return jsonify({"error": "Internal error"}), 500
+    return jsonify({"pinned": pinned}), 200
+
+
+def _pinned(acc_hash, release=False):
+    from services.player_model import model_exists
+
+    db_session = get_db_session()
+    try:
+        player = (
+            db_session.query(Player).filter(Player.account_hash == acc_hash).first()
+        )
+        state = player and (
+            db_session.query(PlayerState)
+            .filter(PlayerState.player_id == player.player_id)
+            .first()
+        )
+        if not state or not state.pinned_model_fingerprint:
+            return False
+        if release:
+            # As on the website (web_api/routes/me.py): only the pin goes, the
+            # ordinary prune decides about the file.
+            state.pinned_model_fingerprint = None
+            db_session.commit()
+            return False
+        # A profile ignores a pin whose file is gone (web_api/routes/profiles.py).
+        return model_exists(player.player_id, state.pinned_model_fingerprint)
+    except Exception:
+        db_session.rollback()
+        raise
+    finally:
+        db_session.close()
 
 
 def _check(acc_hash, fingerprint, on_missing_render=None):

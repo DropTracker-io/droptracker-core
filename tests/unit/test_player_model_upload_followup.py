@@ -252,6 +252,49 @@ class TestPetOfAnOutfitWeHold:
         assert state.pinned_model_fingerprint == "abcd"
 
 
+class TestPin:
+    """GET/DELETE /player/model/pin, behind the plugin's character card."""
+
+    @pytest.fixture
+    def ask(self, monkeypatch):
+        from quart import Quart
+
+        app = Quart(__name__)
+        app.register_blueprint(route.player_model_bp)
+        monkeypatch.setattr(player_model, "model_exists", lambda pid, fp, **kw: fp != "gone")
+
+        async def ask(method, pinned=None, *, player=True, query="?acc_hash=1"):
+            state = _State(model_fingerprint="now", pinned_model_fingerprint=pinned)
+            session = _Session({route.Player: _Obj(player_id=3) if player else None,
+                                route.PlayerState: state})
+            monkeypatch.setattr(route, "get_db_session", lambda: session)
+            r = await app.test_client().open(f"/player/model/pin{query}", method=method)
+            return r.status_code, await r.get_json(), state, session
+        return ask
+
+    @pytest.mark.parametrize("fingerprint, pinned", [("beef", True), (None, False), ("gone", False)])
+    async def test_says_what_the_profile_does_and_changes_nothing(self, ask, fingerprint, pinned):
+        status, body, state, session = await ask("GET", fingerprint)
+        assert (status, body) == (200, {"pinned": pinned})
+        assert state.pinned_model_fingerprint == fingerprint
+        assert session.commits == 0 and session.closed
+
+    async def test_delete_releases_the_pin_and_nothing_else(self, ask):
+        status, body, state, session = await ask("DELETE", "beef")
+        assert (status, body) == (200, {"pinned": False})
+        assert state.pinned_model_fingerprint is None
+        assert state.model_fingerprint == "now"
+        assert session.commits == 1
+
+    async def test_nothing_to_release_is_fine(self, ask):
+        for player in (True, False):
+            status, body, _state, session = await ask("DELETE", player=player)
+            assert (status, body, session.commits) == (200, {"pinned": False}, 0)
+
+    async def test_the_account_is_required(self, ask):
+        assert (await ask("DELETE", "beef", query=""))[0] == 422
+
+
 def _stub_queue(monkeypatch, enqueue):
     """The follow-up queues the render (services.gear_render_queue) rather
     than drawing it inline; stand in for the queue."""
