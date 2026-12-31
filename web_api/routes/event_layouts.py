@@ -6,6 +6,7 @@ routes/embeds.py, over ``web_event_message_layouts``.
   PUT    /api/v1/groups/{id}/event-layouts/{type}       (group admin + custom_embeds)
   DELETE /api/v1/groups/{id}/event-layouts/{type}       (session + group admin)
   GET    /api/v1/events/{id}/layouts                    (event admin)
+  GET    /api/v1/events/{id}/layouts/preview            (event admin)
   PUT    /api/v1/events/{id}/layouts/{type}             (event admin + custom_embeds)
   DELETE /api/v1/events/{id}/layouts/{type}             (event admin)
 
@@ -358,6 +359,24 @@ async def list_event_layouts(event_id: int):
 
     payload = await asyncio.to_thread(_load)
     return private_no_store(jsonify(payload))
+
+
+@event_layouts_bp.get("/events/<int:event_id>/layouts/preview")
+async def preview_event_messages(event_id: int):
+    """What this event's messages would say right now, for the editor's
+    preview (suggestion #312)."""
+    user_id = current_user_id()
+
+    def _load():
+        from services.event_message_preview import message_preview
+        from web_api.routes.events import _assert_event_admin, _load_event_or_404
+
+        with db_session() as s:
+            ev = _load_event_or_404(s, event_id)
+            _assert_event_admin(s, user_id, ev)
+            return message_preview(s, ev)
+
+    return private_no_store(jsonify(await asyncio.to_thread(_load)))
 
 
 @event_layouts_bp.put("/events/<int:event_id>/layouts/<message_type>")

@@ -1039,6 +1039,51 @@ def _competition_start_extra(session, event) -> dict:
         return {}
 
 
+def started_extra(session, event, team_count) -> dict:
+    """The "event started" payload. The message editor's preview is built from
+    it too (services/event_message_preview.py), so the two can't disagree."""
+    extra = {
+        "description": event.description or None,
+        "starts_at": _ts(event.starts_at),
+        "ends_at": _ts(event.ends_at),
+        "team_count": team_count,
+    }
+    # Recurring schedules (web82a): the start announcement carries the
+    # schedule in one line ("📅 Weekly: Sat 00:00 → Mon 00:00 UTC") so
+    # participants know scoring is windowed, not continuous.
+    if getattr(event, "schedule_config", None):
+        try:
+            from services.event_schedule import describe
+
+            extra["schedule_summary"] = describe(event.schedule_config)
+        except ImportError:  # unit-test stubs
+            pass
+    # Prize pot (web52a): advertise the opening pot on the start announcement.
+    _pot_line = _pot_advertise_line(session, event, team_count)
+    if _pot_line:
+        extra["pot_started_line"] = _pot_line
+    # SOTW/BOTW: the race in one line (token-drops for other kinds).
+    _metric_line = _competition_metric_line(session, event)
+    if _metric_line:
+        extra["competition_metric_line"] = _metric_line
+    extra.update(_competition_start_extra(session, event))
+    return extra
+
+
+def starting_soon_extra(session, event, minutes_left: int) -> dict:
+    """The "starting soon" payload, shared with the editor's preview."""
+    payload = {
+        "starts_at": _ts(event.starts_at),
+        "ends_at": _ts(event.ends_at),
+        "minutes_left": minutes_left,
+        "description": event.description or None,
+    }
+    metric = _competition_metric_line(session, event)
+    if metric:
+        payload["competition_metric_line"] = metric
+    return payload
+
+
 def _pot_advertise_line(session, event, team_count, *, ended=False, winner=None):
     """The one-line prize-pot advertisement for a lifecycle announcement, or
     None when the pot is off / not advertised (so the token-drop rule drops the
@@ -1429,35 +1474,10 @@ def activate_event(session, event, *, actor_user_id=None, user=None,
         session.query(EventTeam).filter(EventTeam.event_id == event.id).count()
     )
     ev_dict = event_engine._event_to_dict(event)
-    started_extra = {
-        "description": event.description or None,
-        "starts_at": _ts(event.starts_at),
-        "ends_at": _ts(event.ends_at),
-        "team_count": team_count,
-    }
-    # Recurring schedules (web82a): the start announcement carries the
-    # schedule in one line ("📅 Weekly: Sat 00:00 → Mon 00:00 UTC") so
-    # participants know scoring is windowed, not continuous.
-    if getattr(event, "schedule_config", None):
-        try:
-            from services.event_schedule import describe
-
-            started_extra["schedule_summary"] = describe(event.schedule_config)
-        except ImportError:  # unit-test stubs
-            pass
-    # Prize pot (web52a): advertise the opening pot on the start announcement.
-    _pot_line = _pot_advertise_line(session, event, team_count)
-    if _pot_line:
-        started_extra["pot_started_line"] = _pot_line
-    # SOTW/BOTW: the race in one line (token-drops for other kinds).
-    _metric_line = _competition_metric_line(session, event)
-    if _metric_line:
-        started_extra["competition_metric_line"] = _metric_line
-    started_extra.update(_competition_start_extra(session, event))
     event_engine._enqueue_notification(
         session, "event_started", ev_dict,
         _representative_player_id(session, event.id),
-        started_extra,
+        started_extra(session, event, team_count),
     )
     _audit(session, actor_user_id, event, "event.activate", before, {
         "status": "active",
@@ -2019,15 +2039,7 @@ def run_reminder_sweep(session, redis_conn, rows, due, now: datetime) -> None:
                 try:
                     minutes_left = max(
                         1, int((event.starts_at - now).total_seconds() // 60))
-                    payload = {
-                        "starts_at": _ts(event.starts_at),
-                        "ends_at": _ts(event.ends_at),
-                        "minutes_left": minutes_left,
-                        "description": event.description or None,
-                    }
-                    _metric = _competition_metric_line(session, event)
-                    if _metric:
-                        payload["competition_metric_line"] = _metric
+                    payload = starting_soon_extra(session, event, minutes_left)
                     event_engine._enqueue_notification(
                         session, "event_starting_soon",
                         event_engine._event_to_dict(event),
