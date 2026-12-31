@@ -88,6 +88,39 @@ class TestTileLinkRules:
         assert eb._normalize_tile_kind(None) == "normal"
 
 
+class TestLinkUseLimit:
+    def test_tile_override_must_be_a_boolean_or_null(self):
+        for ok in (True, False, None):
+            eb._validate_tiles_payload(_track({6: {"jump_to": 1, "jump_once": ok}}))
+        _rejects(_track({6: {"jump_to": 1, "jump_once": "yes"}}), "jump_once")
+
+    def test_row_carries_the_override_and_null_means_the_board_rule(self):
+        def row(config, **kw):
+            return eb._tile_row(SimpleNamespace(
+                idx=6, x=0.3, y=0.5, label=None, difficulty=None, task_id=None,
+                tile_kind="normal", config=config), {}, **kw)["jump_once"]
+
+        assert row('{"jump_to": 1, "jump_once": false}') is False
+        assert row('{"jump_to": 1, "jump_once": true}', conceal=True) is True
+        assert row('{"jump_to": 1}') is None and row(None) is None
+
+    def test_board_settings_patch(self):
+        assert eb._validate_settings_patch({"links": {"ladders_once": True, "x": 1}}) == {
+            "links": {"ladders_once": True}}
+        with pytest.raises(Exception):
+            eb._validate_settings_patch({"links": {"chutes_once": 1}})
+
+
+class TestUsedLinks:
+    def test_groups_the_tiles_by_team(self):
+        from unittest.mock import MagicMock
+
+        s = MagicMock()
+        s.query.return_value.filter.return_value.distinct.return_value.all.return_value = [
+            (1, 40), (2, 12), (1, 12), (None, 3)]
+        assert eb._used_links_by_team(s, 10) == {1: [12, 40], 2: [12]}
+
+
 class TestTileRowLinks:
     def test_row_exposes_the_link(self):
         t = SimpleNamespace(idx=3, x=0.3, y=0.5, label=None, difficulty="air", task_id=None,

@@ -781,7 +781,7 @@ TOKEN_DOCS = {
     "turn_headline": {"help": "The turn's headline — a dice roll, an earned ladder "
                               "climb, or a finish",
                       "sample": "\U0001F3B2 Reds rolled `3 + 4`"},
-    "jump_line": {"help": "The chute or ladder the landing triggered (empty otherwise)",
+    "jump_line": {"help": "The chute or ladder the landing triggered, or that the team had already used (empty otherwise)",
                   "sample": "\U0001FA9C Climbed a ladder from tile `28` to tile `84`!"},
     "required_line": {"help": "Set when a required tile stopped the move short",
                       "sample": "\u26d4 Stopped at required tile `50` — it must be "

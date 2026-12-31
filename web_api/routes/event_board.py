@@ -324,6 +324,19 @@ def _validate_settings_patch(body: dict) -> dict:
                           f"style must be one of {list(BOARD_STYLES)}.")
         out["style"] = style
 
+    links = body.get("links")
+    if links is not None:
+        if not isinstance(links, dict):
+            abort_problem(422, "Invalid settings", "'links' must be an object.")
+        li: dict = {}
+        for key in ("chutes_once", "ladders_once"):
+            if key in links:
+                if not isinstance(links[key], bool):
+                    abort_problem(422, "Invalid settings", f"links.{key} must be a boolean.")
+                li[key] = links[key]
+        if li:
+            out["links"] = li
+
     win = body.get("win")
     if win is not None:
         if not isinstance(win, dict):
@@ -366,22 +379,25 @@ def _normalize_tile_kind(raw) -> str:
 
 
 def _tile_link(t: EventBoardTile) -> tuple:
-    """``(jump_to, jump_when)`` from the tile's config JSON, or ``(None, None)``."""
+    """``(jump_to, jump_when, jump_once)`` from the tile's config JSON, all
+    None without a link. ``jump_once`` None = follow the board's rule."""
+    none = (None, None, None)
     raw = getattr(t, "config", None)
     if not raw:
-        return None, None
+        return none
     try:
         cfg = json.loads(raw)
     except (TypeError, ValueError):
-        return None, None
+        return none
     if not isinstance(cfg, dict) or cfg.get("jump_to") is None:
-        return None, None
+        return none
     try:
         target = int(cfg["jump_to"])
     except (TypeError, ValueError):
-        return None, None
+        return none
     when = cfg.get("jump_when") if cfg.get("jump_when") in BOARD_JUMP_TRIGGERS else "land"
-    return target, when
+    once = cfg.get("jump_once")
+    return target, when, once if isinstance(once, bool) else None
 
 
 def _tile_row(t: EventBoardTile, task_labels: dict, *, conceal: bool = False) -> dict:
@@ -389,7 +405,7 @@ def _tile_row(t: EventBoardTile, task_labels: dict, *, conceal: bool = False) ->
     kind and the links — the track still draws and the pieces still move —
     but says nothing about what the tile asks for: a team learns a tile by
     landing on it (its task then arrives as the position's ``current_task``)."""
-    jump_to, jump_when = _tile_link(t)
+    jump_to, jump_when, jump_once = _tile_link(t)
     if conceal:
         return {
             "idx": int(t.idx),
@@ -402,6 +418,7 @@ def _tile_row(t: EventBoardTile, task_labels: dict, *, conceal: bool = False) ->
             "tile_kind": _normalize_tile_kind(t.tile_kind),
             "jump_to": jump_to,
             "jump_when": jump_when,
+            "jump_once": jump_once,
         }
     return {
         "idx": int(t.idx),
@@ -414,6 +431,7 @@ def _tile_row(t: EventBoardTile, task_labels: dict, *, conceal: bool = False) ->
         "tile_kind": _normalize_tile_kind(t.tile_kind),
         "jump_to": jump_to,
         "jump_when": jump_when,
+        "jump_once": jump_once,
     }
 
 
@@ -449,6 +467,23 @@ def _team_effects_by_team(s, event_id: int) -> dict:
     return grouped
 
 
+def _used_links_by_team(s, event_id: int) -> dict:
+    """``{team_id: [tile idx, …]}`` of the chutes and ladders each team has
+    taken at least once, so the board can show who a used-up link still moves."""
+    from db.models import EventBoardEffect
+    from services.boardgame_engine import LINK_USED_EFFECT
+
+    rows = (s.query(EventBoardEffect.target_team_id, EventBoardEffect.target_tile_idx)
+            .filter(EventBoardEffect.event_id == event_id,
+                    EventBoardEffect.effect_type == LINK_USED_EFFECT)
+            .distinct().all())
+    grouped: dict = {}
+    for team_id, tile_idx in rows:
+        if team_id is not None and tile_idx is not None:
+            grouped.setdefault(int(team_id), []).append(int(tile_idx))
+    return {team: sorted(idxs) for team, idxs in grouped.items()}
+
+
 def _active_effects_for(effect_rows: list) -> list:
     """Render team-bound effect rows into the compact ``active_effects`` list
     the board view badges (frozen ❄️ / shield 🛡 / boost ✨ …)."""
@@ -472,7 +507,7 @@ def _active_effects_for(effect_rows: list) -> list:
 
 
 def _position_row(s, pos: EventBoardPosition, team: EventTeam,
-                  effects_by_team: dict = None) -> dict:
+                  effects_by_team: dict = None, used_links: dict = None) -> dict:
     task = None
     if pos.current_task_id:
         t = s.query(EventTask).filter(EventTask.id == pos.current_task_id).first()
@@ -521,6 +556,7 @@ def _position_row(s, pos: EventBoardPosition, team: EventTeam,
         "current_task": task,
         "last_roll": last_roll,
         "pending_choice": pending_choice,
+        "used_links": (used_links or {}).get(pos.team_id, []),
         "active_effects": _active_effects_for(
             (effects_by_team or {}).get(pos.team_id, [])),
         "mercy_deadline": (int(pos.mercy_deadline.timestamp())
@@ -599,6 +635,7 @@ def _board_payload(s, ev, *, conceal: bool = False) -> dict:
     positions = (s.query(EventBoardPosition)
                  .filter(EventBoardPosition.event_id == ev.id).all())
     effects_by_team = _team_effects_by_team(s, ev.id)
+    used_links = _used_links_by_team(s, ev.id)
 
     return {
         "event_id": ev.id,
@@ -610,7 +647,7 @@ def _board_payload(s, ev, *, conceal: bool = False) -> dict:
         "tiles_hidden": conceal,
         "finish_idx": finish_idx(tiles),
         "positions": [
-            _position_row(s, p, teams.get(p.team_id), effects_by_team)
+            _position_row(s, p, teams.get(p.team_id), effects_by_team, used_links)
             for p in positions
         ],
         "effects": _active_tile_effects(s, ev.id),
@@ -678,6 +715,10 @@ def _validate_tiles_payload(tiles_in) -> None:
                 abort_problem(422, "Invalid tile",
                               f"Tile {idx} is the {kind} tile — start and finish tiles "
                               "cannot carry a chute or ladder.")
+        once = cell.get("jump_once")
+        if once is not None and not isinstance(once, bool):
+            abort_problem(422, "Invalid tile",
+                          f"'jump_once' must be a boolean or null (tile {idx}).")
         when = cell.get("jump_when")
         if when is not None and when not in BOARD_JUMP_TRIGGERS:
             abort_problem(422, "Invalid tile",
@@ -813,6 +854,8 @@ def _write_board(s, ev, user_id: int, tiles_in: list, body: dict,
             link = {"jump_to": int(cell["jump_to"])}
             if cell.get("jump_when") == "complete":
                 link["jump_when"] = "complete"
+            if cell.get("jump_once") is not None:
+                link["jump_once"] = cell["jump_once"]
             config = json.dumps(link)
         s.add(EventBoardTile(
             event_id=ev.id,
@@ -901,7 +944,7 @@ async def put_board(event_id: int):
     """Replace the whole tile layout (the designer's autosave). Body:
     { background_url?, bg_width?, bg_height?,
       tiles: [{idx, x, y, label?, difficulty?, task_id?, library_item_id?,
-               tile_kind?, jump_to?, jump_when?}] }
+               tile_kind?, jump_to?, jump_when?, jump_once?}] }
     Exactly one of difficulty / task_id / library_item_id per tile (or none =
     rest tile). idx must cover 0..N-1 uniquely. ``jump_to`` makes the tile a
     chute (lower target) or ladder (higher target); ``jump_when`` "complete"

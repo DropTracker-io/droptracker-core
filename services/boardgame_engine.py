@@ -100,6 +100,10 @@ DEFAULT_BOARD_SETTINGS = {
     # "stay" loses the move (the team rolls again from where it stood),
     # "bounce" walks the excess back from the finish.
     "win": {"rule": "finish_tile", "tiebreak": ["score"], "exact_finish": "off"},
+    # Chutes & ladders: whether a link moves each team only the first time. A
+    # team landing on a link it has used up stays there and gets that tile's
+    # own task. A tile can override either one (config.jump_once).
+    "links": {"chutes_once": True, "ladders_once": False},
 }
 
 # Tiles a rolled task may come from must be auto-evaluable — a rolled custom
@@ -292,6 +296,69 @@ def tile_jump(tile) -> Optional[tuple[int, str]]:
     if when not in _JUMP_TRIGGERS or (when == "complete" and target < int(tile.idx)):
         when = "land"
     return target, when
+
+
+# A team's trips over chutes and ladders are kept as already-consumed
+# EventBoardEffect rows (one per trip, target_tile_idx = the tile the link
+# starts on). Every item-effect query filters on its own effect types and on
+# status "active", so these rows never act on the board, and they are cleared
+# with the event's other effects.
+LINK_USED_EFFECT = "link_used"
+
+
+def link_works_once(tile, target: int, settings: dict) -> bool:
+    """Whether the link on ``tile`` moves each team only the first time: the
+    tile's own ``jump_once`` when set, else the board's rule for its kind."""
+    own = tile_config(tile).get("jump_once")
+    if isinstance(own, bool):
+        return own
+    key = "ladders_once" if target > int(tile.idx) else "chutes_once"
+    links = settings.get("links") or {}
+    return bool(links.get(key, DEFAULT_BOARD_SETTINGS["links"][key]))
+
+
+def _link_uses(session, event_id: int, team_id: int, tile_idx: int):
+    from db.models import EventBoardEffect
+
+    return (session.query(EventBoardEffect)
+            .filter(EventBoardEffect.event_id == event_id,
+                    EventBoardEffect.target_team_id == team_id,
+                    EventBoardEffect.effect_type == LINK_USED_EFFECT,
+                    EventBoardEffect.target_tile_idx == tile_idx))
+
+
+def link_spent(session, event_id: int, team_id: int, tile, target: int,
+               settings: dict) -> bool:
+    """Whether this team has used up the link on ``tile``."""
+    return (link_works_once(tile, target, settings)
+            and _link_uses(session, event_id, team_id, int(tile.idx)).first() is not None)
+
+
+def _record_link_use(session, event_id: int, team_id: int, tile_idx: int) -> None:
+    """Remember a trip. Recorded whatever the rule says, so switching the rule
+    on mid-event counts the trips already made."""
+    from db.models import EventBoardEffect
+
+    session.add(EventBoardEffect(
+        event_id=event_id, source_team_id=team_id, target_team_id=team_id,
+        target_tile_idx=tile_idx, effect_type=LINK_USED_EFFECT, status="consumed"))
+    session.flush()
+
+
+def forget_link_use(session, event_id: int, team_id: int, tile_idx: int) -> None:
+    """Take back the latest trip over a link: the move that made it was undone."""
+    from db.models import EventBoardEffect
+
+    row = (_link_uses(session, event_id, team_id, tile_idx)
+           .order_by(EventBoardEffect.id.desc()).first())
+    if row is not None:
+        session.delete(row)
+        session.flush()
+
+
+def _link_info(tile_idx: int, target: int) -> dict:
+    return {"kind": "ladder" if target > tile_idx else "chute",
+            "from": tile_idx, "to": target}
 
 
 def tile_has_task(tile) -> bool:
@@ -599,14 +666,17 @@ def handle_board_completion(session, redis_conn, event: dict, task: dict,
     here = int(pos.tile_idx or 0)
     jump = tile_jump(by_idx.get(here))
     if (jump is not None and jump[1] == "complete" and jump[0] > here
-            and jump[0] in by_idx):
+            and jump[0] in by_idx
+            and not link_spent(session, event["id"], team_id, by_idx[here],
+                               jump[0], settings)):
         # A "climb when completed" ladder: the climb is the reward, so the
         # team lands at the top awaiting its roll rather than drawing a second
         # task — unless the top is the finish, which resolves like any finish
         # landing (a plain finish wins outright, a finish with a task assigns
         # it).
         target = jump[0]
-        board["jump"] = {"kind": "ladder", "from": here, "to": target}
+        board["jump"] = _link_info(here, target)
+        _record_link_use(session, event["id"], team_id, here)
         top = by_idx.get(target)
         pos.tile_idx = target
         pos.current_task_id = None
@@ -659,6 +729,16 @@ def _line_for_jump(jump: Optional[dict]) -> Optional[str]:
                 f"to tile `{jump.get('to')}`!")
     return (f"\U0001FA9C Climbed a ladder from tile `{jump.get('from')}` "
             f"to tile `{jump.get('to')}`!")
+
+
+def _line_for_spent_link(link: Optional[dict]) -> Optional[str]:
+    if not link:
+        return None
+    if link.get("kind") == "chute":
+        return (f"\U0001F573\ufe0f The chute on tile `{link.get('from')}` only works once "
+                "per team, so the piece stays put.")
+    return (f"\U0001FA9C The ladder on tile `{link.get('from')}` only works once "
+            "per team, so the piece stays put.")
 
 
 def _plural(n: int, word: str) -> str:
@@ -745,7 +825,7 @@ def turn_notification_data(*, team_id: int, team_name=None, player_name=None,
     }
     lines = {
         **effect_lines(roll),
-        "jump_line": _line_for_jump(jump),
+        "jump_line": _line_for_jump(jump) or _line_for_spent_link(roll.get("spent_link")),
         "required_line": (
             f"\u26d4 Stopped at required tile `{required.get('tile_idx')}` — "
             "it must be completed before moving on."
@@ -846,6 +926,8 @@ def perform_roll(session, redis_conn, event_id: int, team_id: int,
         "dice": faces, "from": start, "to": summary["to"],
         "at": int(datetime.now().timestamp()),
         **({"frozen": True} if frozen else {}),
+        # So "reroll move" can give the chute or ladder back.
+        **({"jump": summary["jump"]} if summary.get("jump") else {}),
     })
     summary["turn"] = pos.turns_completed
     session.flush()
@@ -860,6 +942,7 @@ def perform_roll(session, redis_conn, event_id: int, team_id: int,
             "won": summary["won"], "task_label": summary.get("task_label"),
             "blocked": bool(summary.get("blocked")),
             "jump": summary.get("jump"),
+            "spent_link": summary.get("spent_link"),
             "required_stop": summary.get("required_stop"),
         })
     except Exception:
@@ -1188,7 +1271,8 @@ def _required_stop(session, event_id: int, team_id: int, by_idx: dict,
 def _resolve_landing(session, event_id: int, team_id: int, pos, by_idx: dict,
                      fin: Optional[int], dest: int, settings: dict, summary: dict,
                      rng: Optional[random.Random] = None,
-                     follow_links: bool = True) -> dict:
+                     follow_links: bool = True,
+                     reuse_links: bool = False) -> dict:
     """Shared landing resolution — every way a piece comes to rest (a roll, a
     teleport, a knockback, a bounce) ends here so tile rules hold for all of
     them: follow a landing-triggered link ONCE (a chute or a ladder; the
@@ -1196,17 +1280,25 @@ def _resolve_landing(session, event_id: int, team_id: int, pos, by_idx: dict,
     task. A finish tile that carries a task is not a win on arrival — the
     team must complete it (``finish_task``); a plain finish wins outright.
 
-    ``follow_links=False`` (an admin placement) lands exactly on ``dest``.
+    A link the team has used up does not move it: the piece stays and gets the
+    tile's own task (``spent_link`` says so).
 
-    Mutates ``pos`` and ``summary`` (``to``, ``jump``, ``won``, task keys)."""
+    ``follow_links=False`` (an admin placement) lands exactly on ``dest``;
+    ``reuse_links=True`` (an admin who asked for the link) ignores used-up.
+
+    Mutates ``pos`` and ``summary`` (``to``, ``jump``, ``spent_link``, ``won``,
+    task keys)."""
     tile = by_idx.get(dest)
     jump = tile_jump(tile) if follow_links else None
     if jump is not None and jump[1] == "land" and jump[0] in by_idx:
         target = jump[0]
-        summary["jump"] = {"kind": "ladder" if target > dest else "chute",
-                           "from": dest, "to": target}
-        dest = target
-        tile = by_idx.get(dest)
+        if not reuse_links and link_spent(session, event_id, team_id, tile, target, settings):
+            summary["spent_link"] = _link_info(dest, target)
+        else:
+            summary["jump"] = _link_info(dest, target)
+            _record_link_use(session, event_id, team_id, dest)
+            dest = target
+            tile = by_idx.get(dest)
     pos.tile_idx = dest
     pos.blocked_until_turn = None
     summary["to"] = dest
@@ -1247,7 +1339,8 @@ def admin_move_team(session, event_id: int, team_id: int, dest: int, *,
     The piece lands through ``_resolve_landing`` like any other move, so the
     new tile's task is drawn and a plain finish wins. Not applied: required
     checkpoints, path effects (roadblocks, tolls) and turn counters.
-    ``follow_links`` also takes a chute or ladder on ``dest``.
+    ``follow_links`` also takes a chute or ladder on ``dest``, even one the
+    team has used up.
 
     Landing on the finish (directly or via a link) needs ``confirm_finish``:
     without it a 409 carries ``finish_confirmation_required`` and whether the
@@ -1295,7 +1388,7 @@ def admin_move_team(session, event_id: int, team_id: int, dest: int, *,
     summary = _resolve_landing(
         session, event_id, team_id, pos, by_idx, fin, dest, settings,
         {"from": start, "to": dest, "won": False}, rng=rng,
-        follow_links=follow_links)
+        follow_links=follow_links, reuse_links=True)
     session.flush()
     summary["previous_task_id"] = previous_task_id
     return summary

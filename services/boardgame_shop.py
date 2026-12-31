@@ -1190,7 +1190,12 @@ def _use_reroll_move(session, redis_conn, event_id, team_id, pos, item,
     fresh from the origin. Already-awarded coins from prior COMPLETED tasks
     are untouched. Limitation: any roadblock the reverted move consumed is
     NOT re-armed (a move never re-arms a tile effect)."""
-    from services.boardgame_engine import _move_piece, load_tiles, roll_dice
+    from services.boardgame_engine import (
+        _move_piece,
+        forget_link_use,
+        load_tiles,
+        roll_dice,
+    )
 
     if pos.status != "active" or not pos.current_task_id:
         raise ShopError(409, "Cannot reroll move",
@@ -1223,6 +1228,12 @@ def _use_reroll_move(session, redis_conn, event_id, team_id, pos, item,
     session.flush()
     _discard_task_instance(session, event_id, old_task_id)
 
+    # The undone move no longer counts as this team's trip over its chute or
+    # ladder.
+    undone = last.get("jump")
+    if isinstance(undone, dict) and undone.get("from") is not None:
+        forget_link_use(session, event_id, team_id, int(undone["from"]))
+
     faces = roll_dice(settings, rng)
     steps = sum(faces)
     summary = _move_piece(session, event_id, team_id, pos, tiles, origin, steps,
@@ -1232,6 +1243,7 @@ def _use_reroll_move(session, redis_conn, event_id, team_id, pos, item,
     pos.last_roll = json.dumps({
         "dice": faces, "from": origin, "to": summary["to"],
         "at": int(datetime.now().timestamp()), "rerolled": True,
+        **({"jump": summary["jump"]} if summary.get("jump") else {}),
     })
     session.flush()
 
@@ -1569,7 +1581,7 @@ def _use_knockback(session, redis_conn, event_id, team_id, pos, item,
     return {"target_team_id": target_team, "from": old, "to": new,
             "tiles": old - new, "task_label": landing.get("task_label"),
             "previous_task_label": old_label,
-            **({"jump": landing["jump"]} if landing.get("jump") else {})}
+            **{k: landing[k] for k in ("jump", "spent_link") if landing.get(k)}}
 
 
 def _use_coin_toll(session, redis_conn, event_id, team_id, pos, item,

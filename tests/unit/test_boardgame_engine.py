@@ -365,6 +365,9 @@ class FakeEffectModel:
     target_team_id = _F("target_team_id")
     source_team_id = _F("source_team_id")
 
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
 
 class FakeConfigModel:
     event_id = _F("event_id")
@@ -427,7 +430,8 @@ class FakeSession:
         return FakeQuery(self._map.get(model, []))
 
     def add(self, obj):
-        pass
+        if isinstance(obj, FakeEffectModel):
+            self._map[FakeEffectModel].append(obj)
 
     def flush(self):
         pass
@@ -1048,6 +1052,115 @@ class TestEarnedLadder:
         assert board["jump"]["to"] == 5
         assert board["roll"]["won"] is True     # 5 + 6 clamps onto the finish
         assert pos.status == "finished"
+
+
+class TestLinksOncePerTeam:
+    """A team slides down a chute once by default; ladders keep working. Both
+    are board settings, and a tile can override them."""
+
+    def _land(self, s, tiles, at, settings=None, team=TEAM, **links):
+        settings = settings or bg.board_settings(
+            {"movement": {"mode": "fixed_step", "fixed_step": at},
+             **({"links": links} if links else {})})
+        pos = _pos()
+        pos.team_id = team
+        return bg._move_piece(s, EVENT_ID, team, pos, tiles, 0, at, settings), pos
+
+    def _once(self, tiles, idx, value):
+        cfg = json.loads(tiles[idx].config)
+        tiles[idx].config = json.dumps({**cfg, "jump_once": value})
+        return tiles
+
+    def test_defaults(self):
+        assert bg.board_settings(None)["links"] == {"chutes_once": True, "ladders_once": False}
+
+    def test_second_landing_on_a_chute_stays_put(self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        tiles, s = _linked(_tiles(), 5, 1), FakeSession()
+        first, pos = self._land(s, tiles, 5)
+        assert first["to"] == 1 and pos.tile_idx == 1
+        second, pos = self._land(s, tiles, 5)
+        assert second["to"] == 5 and pos.tile_idx == 5 and "jump" not in second
+        assert second["spent_link"] == {"kind": "chute", "from": 5, "to": 1}
+
+    def test_a_spent_chute_gives_the_tiles_own_task(self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        drawn = []
+
+        def _assign(_s, _e, _t, tile, *_a, **_k):
+            drawn.append(tile.idx)
+
+        monkeypatch.setattr(bg, "assign_tile_task", _assign)
+        tiles, s = _linked(_tiles(), 5, 1), FakeSession()
+        self._land(s, tiles, 5)
+        self._land(s, tiles, 5)
+        assert drawn == [1, 5]
+
+    def test_one_teams_trip_does_not_spend_it_for_another(self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        tiles, s = _linked(_tiles(), 5, 1), FakeSession()
+        self._land(s, tiles, 5)
+        rival, _ = self._land(s, tiles, 5, team=RIVAL)
+        assert rival["to"] == 1
+
+    def test_each_chute_is_counted_on_its_own(self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        tiles, s = _linked(_linked(_tiles(), 5, 1), 6, 2), FakeSession()
+        self._land(s, tiles, 5)
+        assert self._land(s, tiles, 6)[0]["to"] == 2
+
+    def test_ladders_repeat_unless_switched_on(self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        tiles, s = _linked(_tiles(), 3, 7), FakeSession()
+        assert [self._land(s, tiles, 3)[0]["to"] for _ in range(3)] == [7, 7, 7]
+        # Trips made before the rule was switched on count.
+        assert self._land(s, tiles, 3, ladders_once=True)[0]["to"] == 3
+
+    def test_chute_rule_switched_off(self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        tiles, s = _linked(_tiles(), 5, 1), FakeSession()
+        assert [self._land(s, tiles, 5, chutes_once=False)[0]["to"] for _ in range(2)] == [1, 1]
+
+    def test_a_tile_overrides_the_board(self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        chute = self._once(_linked(_tiles(), 5, 1), 5, False)
+        s = FakeSession()
+        assert [self._land(s, chute, 5)[0]["to"] for _ in range(2)] == [1, 1]
+        ladder = self._once(_linked(_tiles(), 3, 7), 3, True)
+        s = FakeSession()
+        assert [self._land(s, ladder, 3)[0]["to"] for _ in range(2)] == [7, 3]
+
+    def test_admin_move_that_follows_links_always_takes_it(self, board_models):
+        tiles = _linked(_tiles(), 5, 1)
+        pos = _pos(tile=0)
+        s = FakeSession(positions=[pos], tiles=tiles)
+        for _ in range(2):
+            pos.tile_idx = 0
+            bg.admin_move_team(s, EVENT_ID, TEAM, 5, follow_links=True, settings=_fixed(1))
+            assert pos.tile_idx == 1
+
+    def test_an_earned_ladder_can_be_once_only(self, board_models):
+        tiles = self._once(_linked(_tiles(), 3, 7, when="complete"), 3, True)
+        pos = _pos(tile=3, status="active")
+        s = FakeSession(positions=[pos], tiles=tiles)
+        for expected in (7, 3):
+            pos.tile_idx, pos.status, pos.current_task_id = 3, "active", 900
+            board = bg.handle_board_completion(s, None, {"id": EVENT_ID}, {"id": 900}, TEAM)
+            assert pos.tile_idx == expected and pos.status == "awaiting_roll"
+        assert "jump" not in board
+
+    def test_the_roll_records_its_link_and_the_post_explains_a_spent_one(
+            self, board_models, monkeypatch):
+        _no_clears(monkeypatch)
+        tiles, pos = _linked(_tiles(), 5, 1), _pos()
+        s = FakeSession(positions=[pos], tiles=tiles)
+        bg.perform_roll(s, None, EVENT_ID, TEAM, settings=_fixed(5))
+        assert json.loads(pos.last_roll)["jump"]["from"] == 5
+        pos.tile_idx = 0
+        again = bg.perform_roll(s, None, EVENT_ID, TEAM, settings=_fixed(5))
+        assert "jump" not in json.loads(pos.last_roll)
+        line = bg.turn_notification_data(team_id=1, roll=again)["jump_line"]
+        assert "chute on tile `5` only works once" in line
 
 
 class TestTurnNotificationData:

@@ -1094,3 +1094,24 @@ class TestLandingDraws:
         # Team 1 has drawn nothing, so both tasks stay open to it.
         assert bg._team_draw_history(s, E, 1) == []
         assert bg._team_draw_history(s, E, 2) == [rival_src]
+
+
+class TestRerollMoveGivesTheLinkBack:
+    def test_a_chute_taken_on_the_undone_move_works_again(self, monkeypatch):
+        """The undone slide never happened, so it must not use the chute up."""
+        monkeypatch.setattr(bg, "_cleared_tiles", lambda *a, **k: set())
+        monkeypatch.setattr(shop, "_discard_task_instance", lambda *a, **k: None)
+        monkeypatch.setattr(shop, "_task_label", lambda *a, **k: None)
+        monkeypatch.setattr(_F, "desc", lambda self: None, raising=False)
+        tiles = _tiles(10)
+        tiles[5].config = '{"jump_to": 1}'
+        pos = _pos(tile=0)
+        s = FakeSession(EventBoardPosition=[pos], EventBoardEffect=[], EventBoardTile=tiles)
+        s.delete = lambda row: s.data[EventBoardEffect].remove(row)
+        bg.perform_roll(s, None, E, 1, settings=_fixed(5))
+        assert pos.tile_idx == 1 and len(s.data[EventBoardEffect]) == 1
+        pos.status, pos.current_task_id = "active", 70
+        item = SimpleNamespace(effect="reroll_move", effect_config=None)
+        res = shop._use_reroll_move(s, None, E, 1, pos, item, _fixed(5))
+        assert res["to"] == 1 and res["jump"]["from"] == 5     # slid again
+        assert len(s.data[EventBoardEffect]) == 1

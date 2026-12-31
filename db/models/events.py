@@ -1666,7 +1666,8 @@ class EventTeamCooldown(Base):
 class EventBoardEffect(Base):
     """A live board effect (web45a): coin boosts on self, and — P3 — road-
     blocks bound to tiles, freezes/shields bound to teams. Consumed or
-    expired by the engine as turns advance."""
+    expired by the engine as turns advance. Also holds one spent row per trip a
+    team makes over a chute or ladder (boardgame_engine.LINK_USED_EFFECT)."""
 
     __tablename__ = "web_event_effects"
     __table_args__ = (
