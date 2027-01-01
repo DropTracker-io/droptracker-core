@@ -952,7 +952,8 @@ async def remove_event_manager(group_id: int):
 # plugin. Plugin sightings (player_plugin_versions) start on 2026-10-04; an
 # account that only submitted before then reads "inactive" with no last-seen.
 _MEMBER_PLUGIN_ACTIVE_DAYS = 30
-MEMBER_STATUS_FILTERS = ("linked", "not_linked", "plugin", "plugin_active", "no_plugin")
+MEMBER_STATUS_FILTERS = ("linked", "not_linked", "not_in_discord",
+                         "plugin", "plugin_active", "no_plugin")
 
 
 def _member_plugin_state(s, roster_ids) -> tuple[dict, set]:
@@ -996,11 +997,21 @@ def member_plugin_status(last_seen, tracked: bool, now: datetime) -> str:
     return "never"
 
 
+def _absent_discord_ids(s, group_id: int):
+    """Linked Discord ids the rank role sync found outside the clan's server,
+    or None when it isn't running here: the web API can't ask Discord itself."""
+    from services import rank_roles as rr
+
+    return rr.absent_ids(group_id, rr.load_config_row(s, group_id))
+
+
 def member_matches_status(member: dict, status: str) -> bool:
     if status == "linked":
         return member["discord_linked"]
     if status == "not_linked":
         return not member["discord_linked"]
+    if status == "not_in_discord":
+        return bool(member.get("not_in_discord"))
     if status == "plugin":
         return member["plugin"] != "never"
     if status == "plugin_active":
@@ -1037,23 +1048,25 @@ async def group_members(group_id: int):
             # user signs in with Discord. user_id 0 is a real user: test the
             # joined row, never the id's truthiness.
             rows = (
-                s.query(Player.player_id, Player.player_name, User.user_id)
+                s.query(Player.player_id, Player.player_name, User.user_id, User.discord_id)
                 .join(Player.groups)
                 .outerjoin(User, User.user_id == Player.user_id)
                 .filter(Group.group_id == group_id)
                 .all()
             )
-            seen, tracked = _member_plugin_state(s, [pid for pid, _, _ in rows])
+            seen, tracked = _member_plugin_state(s, [row[0] for row in rows])
+            absent = _absent_discord_ids(s, group_id)
             now = datetime.now()
 
             members = []
-            for pid, name, linked_user in rows:
+            for pid, name, linked_user, discord_id in rows:
                 last_seen, version = seen.get(pid, (None, None))
                 members.append({
                     "id": pid,
                     "name": name,
                     "hidden": pid in hidden_ids,
                     "discord_linked": linked_user is not None,
+                    "not_in_discord": bool(absent) and str(discord_id or "") in absent,
                     "plugin": member_plugin_status(last_seen, pid in tracked, now),
                     "plugin_last_seen_ts": int(last_seen.timestamp()) if last_seen else None,
                     "plugin_version": version,
@@ -1061,6 +1074,9 @@ async def group_members(group_id: int):
             summary = {
                 "total": len(members),
                 "discord_linked": sum(m["discord_linked"] for m in members),
+                # None = unknown (no rank role sync), so the site hides the filter.
+                "not_in_discord": (None if absent is None
+                                   else sum(m["not_in_discord"] for m in members)),
                 "plugin": sum(m["plugin"] != "never" for m in members),
                 "plugin_active": sum(m["plugin"] == "active" for m in members),
                 "linked_and_plugin": sum(

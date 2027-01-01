@@ -414,6 +414,31 @@ def test_member_outside_the_server_is_marked_not_retried(harness):
     assert rr.members_to_visit({U1: {R_GENERAL}}, harness["redis"].h[rr.applied_key(7)], full=False) == []
 
 
+def test_absent_members_stay_known_after_a_routine_pass(harness):
+    """Ticket #626: the panel named nobody, and its count vanished half an
+    hour later although the member was still missing."""
+    harness["ctx"] = _ctx(_cfg(), [(U1, "Bravo")])
+    http = FakeHttp(_guild_roles(), {})
+    _run(rr.sync_group(_bot(http), 7, "full"))
+    routine = _run(rr.sync_group(_bot(http), 7, "changed"))
+    assert routine["not_in_server"] == 0
+    assert rr.absent_ids(7, _cfg()) == {U1}
+
+
+def test_absent_members_unknown_when_the_sync_cannot_look(harness):
+    assert rr.absent_ids(7, _cfg()) is None  # never ran
+    harness["status"] = {"state": "ok"}
+    assert rr.absent_ids(7, _cfg()) == set()
+    assert rr.absent_ids(7, _cfg(enabled=False)) is None
+    harness["status"] = {"state": "missing_permission"}
+    assert rr.absent_ids(7, _cfg()) is None
+
+
+def test_absent_names_cover_every_account_and_skip_leavers():
+    roster = [(U1, "zulu"), (U1, "Alpha"), (None, "Unlinked"), (U2, "Here")]
+    assert rr.absent_names(roster, {U1, "999"}) == ["Alpha", "zulu"]
+
+
 def test_mass_removal_is_held_back_until_forced(harness):
     roster = [(f"2000000000000001{i:02d}", f"P{i}") for i in range(20)]
     members = {did: [R_GENERAL] for did, _ in roster}

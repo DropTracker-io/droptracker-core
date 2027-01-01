@@ -49,7 +49,7 @@ class TestStatusFilter:
     MEMBERS = [
         {"id": 1, "discord_linked": True, "plugin": "active"},
         {"id": 2, "discord_linked": False, "plugin": "inactive"},
-        {"id": 0, "discord_linked": True, "plugin": "never"},
+        {"id": 0, "discord_linked": True, "plugin": "never", "not_in_discord": True},
     ]
 
     def _ids(self, status):
@@ -58,6 +58,7 @@ class TestStatusFilter:
     def test_each_filter(self):
         assert self._ids("linked") == [1, 0]
         assert self._ids("not_linked") == [2]
+        assert self._ids("not_in_discord") == [0]
         assert self._ids("plugin") == [1, 2]
         assert self._ids("plugin_active") == [1]
         assert self._ids("no_plugin") == [0]

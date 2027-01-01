@@ -649,6 +649,35 @@ def read_status(group_id: int) -> Optional[dict]:
         return None
 
 
+#: States whose pass got as far as looking members up in the server.
+_LOOKED_STATES = ("ok", "problems", "held_back")
+
+
+def absent_ids(group_id: int, config: Mapping) -> Optional[Set[str]]:
+    """Discord ids the sync last found outside the server, or None when we
+    can't tell (sync off, never ran, or its last pass couldn't look).
+
+    Read from the ``~`` marks, not the status's ``not_in_server``: a routine
+    pass skips settled members, so that count falls to 0 while they are still
+    missing. Someone who joins is noticed by the next full pass (daily, or
+    Sync now)."""
+    if not config.get("enabled"):
+        return None
+    status = read_status(group_id)
+    if not status or status.get("state") not in _LOOKED_STATES:
+        return None
+    try:
+        applied = _hash(_redis().hgetall(applied_key(group_id)))
+    except Exception:
+        return None
+    return {did for did, sig in applied.items() if sig.startswith(NOT_IN_SERVER)}
+
+
+def absent_names(roster: Iterable[Tuple[Optional[str], str]], absent: Set[str]) -> List[str]:
+    """RSNs on the roster whose linked Discord account is in ``absent``."""
+    return sorted((name for did, name in roster if _snowflake(did) in absent), key=str.lower)
+
+
 def _write_status(group_id: int, status: dict) -> None:
     try:
         from utils.redis import redis_client

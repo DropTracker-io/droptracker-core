@@ -121,6 +121,13 @@ def _payload(s, group_id: int, config=None) -> dict:
         "linked_members": linked_counts.get(rank, 0),
     } for rank in order]
     roles = _cached_roles(guild_id)
+    status = rr.read_status(group_id)
+    absent = rr.absent_ids(group_id, stored)
+    if absent is not None:
+        # Roster members only, and the lasting count: a routine pass doesn't
+        # look at absent members again, so its own count drops to 0.
+        absent &= {rr._snowflake(d) for d, _ in roster}
+        status = {**status, "not_in_server": len(absent)} if status else status
     return {
         "group_id": group_id,
         "guild_linked": bool(guild_id),
@@ -137,7 +144,9 @@ def _payload(s, group_id: int, config=None) -> dict:
         "roster": {"members": len(names),
                    "linked": len({rr._snowflake(d) for d, _ in roster if rr._snowflake(d)})},
         "preview": _preview(config, roster, rank_map),
-        "status": rr.read_status(group_id),
+        "status": status,
+        # RSNs whose linked Discord account isn't in the server (ticket #626).
+        "not_in_server": rr.absent_names(roster, absent or set()),
         "limits": {"max_ranks": rr.MAX_RANKS, "max_role_name": rr.MAX_ROLE_NAME,
                    "delete_grace_days": rr.DELETE_GRACE_SECONDS // 86400},
     }
