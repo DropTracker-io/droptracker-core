@@ -1228,7 +1228,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "label": "Clan broadcast tracking",
         "category": "clan_chat",
         "type": "boolean",
-        "help": "Track drops, pets and collection log slots for members who don't run the plugin, parsed from in-game clan broadcast messages relayed by clanmates who do. Requires the clan chat name to be set. Chat-tracked entries are unverified, carry no screenshots, and never count toward events, points or splits.",
+        "help": "Track drops, pets and collection log slots for members who don't run the plugin, parsed from in-game clan broadcast messages relayed by clanmates who do. Requires the clan chat name to be set. Members who show up in a broadcast are added to your group right away; the next WiseOldMan sync removes anyone who isn't in your WiseOldMan group. Chat-tracked entries are unverified, carry no screenshots, and never count toward events, points or splits.",
         "default": False,
     },
     {

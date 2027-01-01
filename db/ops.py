@@ -891,10 +891,17 @@ async def notify_group(bot: interactions.Client, type: str, group: Group, member
         channel_id = configured_channel.config_value
     else:
         return
+    group_db_id, member_id = group.group_id, member.player_id
     try:
         channel = await bot.fetch_channel(channel_id=channel_id)
     except Exception as e:
         print(f"Channel not found for ID: {channel_id}")
+        return
+    # The await above lets other coroutines run, and one of them may have torn
+    # the shared session down: read the rows again rather than off dead handles.
+    group = session.query(Group).filter(Group.group_id == group_db_id).first()
+    member = session.query(Player).filter(Player.player_id == member_id).first()
+    if group is None or member is None:
         return
     if type == "player_removed":
         if channel:
@@ -1069,9 +1076,12 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
             .all()
         }
 
-    def _member_players() -> list:
-        """The group's Player rows, in one query (see `_member_player_ids`)."""
-        return (session.query(Player)
+    def _player(player_id):
+        return session.query(Player).filter(Player.player_id == player_id).first()
+
+    def _member_wom_ids() -> list:
+        """``(player_id, wom_id)`` of the group's players, in one query."""
+        return (session.query(Player.player_id, Player.wom_id)
                 .join(user_group_association,
                       user_group_association.c.player_id == Player.player_id)
                 .filter(user_group_association.c.group_id == group_db_id)
@@ -1090,7 +1100,6 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
         print(f"Failed to fetch member list for group {group_name} (WOM ID: {wom_id})")
         _stamp_member_sync(wom_id, ok=False)
         return {"added": 0, "removed": 0, "skipped_removals": False, "fetched": False}
-    _stamp_member_sync(wom_id, ok=True)
 
     # Safety check: if WOM's own reported member_count differs from the number of
     # memberships returned in the same response, the list is incomplete (e.g. due to
@@ -1126,7 +1135,14 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
             print(f"Couldn't add GroupWomAssociation for {player_wom_id} to {group_name}")
 
     group_wom_id_set = set(group_wom_ids)
-    group_members = session.query(Player).filter(Player.wom_id.in_(group_wom_ids)).all()
+    # Ids, not Player rows: every announcement below awaits Discord, and another
+    # coroutine's teardown during one detaches any row held across it. Reading
+    # the next row then raised, and the sync stopped after its removals with
+    # nobody added (AstralStar, 2027-01-01). Each player is loaded when used.
+    roster_player_ids = [
+        row[0] for row in session.query(Player.player_id)
+        .filter(Player.wom_id.in_(group_wom_ids)).all()
+    ]
 
     removed_count = 0
     added_count = 0
@@ -1134,9 +1150,10 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
     # Remove members no longer in the WOM group (skipped when the API returned a
     # partial/incomplete member list — see skip_removals flag above).
     if not skip_removals:
-        for member in _member_players():
-            if member.wom_id and member.wom_id not in group_wom_id_set:
-                if not member.remove_group(_live_group()):
+        for member_id, member_wom_id in _member_wom_ids():
+            if member_wom_id and member_wom_id not in group_wom_id_set:
+                member = _player(member_id)
+                if member is None or not member.remove_group(_live_group()):
                     continue
                 app_logger.log(
                     log_type="access",
@@ -1155,8 +1172,11 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
 
     # Add new members to the group
     current_player_ids = _member_player_ids()
-    for member in group_members:
-        if member.player_id not in current_player_ids:
+    for member_id in roster_player_ids:
+        if member_id not in current_player_ids:
+            member = _player(member_id)
+            if member is None:
+                continue
             live_group = _live_group()
             # add_group links the member's user too, unless the player opted
             # out of this group (ticket #571), in which case it writes nothing
@@ -1168,10 +1188,10 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
             # no write behind it — the spam the clans saw. Belt and braces
             # with the detachment fix above.
             joined = member.add_group(live_group)
-            member = session.query(Player).filter(Player.player_id == member.player_id).first()
             if not joined:
                 continue
-            current_player_ids.add(member.player_id)
+            member = _player(member_id)
+            current_player_ids.add(member_id)
             added_count += 1
             if on_add:
                 await on_add(member)
@@ -1223,6 +1243,9 @@ async def _sync_group_from_wom(group: Group, wom_id: int, on_add=None, on_remove
         )
         session.rollback()
 
+    # Stamped last: a sync that dies half way is not a sync, and stamping it on
+    # arrival made the clan wait a full interval for the members it never added.
+    _stamp_member_sync(wom_id, ok=True)
     _request_rank_role_pass(group_db_id)
     return {"added": added_count, "removed": removed_count, "skipped_removals": skip_removals, "fetched": True}
 
@@ -1302,18 +1325,24 @@ async def update_group_members(bot: interactions.Client, forced_id: int = None):
         # attribute off it inside an `except` would then raise over the top of
         # the error we were trying to report.
         group_name = group.group_name
+        group_db_id = int(group.group_id)
+
+        def _bound_group(gid=group_db_id):
+            # Loaded per announcement, for the same reason the name is read above.
+            return session.query(Group).filter(Group.group_id == gid).first()
 
         async def _on_remove(member):
+            member_name = member.player_name  # the handler below may find it detached
             try:
-                await notify_group(bot, "player_removed", group, member)
+                await notify_group(bot, "player_removed", _bound_group(), member)
             except Exception as e:
                 app_logger.log(log_type="error",
-                               data=f"Couldn't notify {group_name} that {member.player_name} has been removed: {e}",
+                               data=f"Couldn't notify {group_name} that {member_name} has been removed: {e}",
                                app_name="core", description="update_group_members")
 
         async def _on_add(member):
             try:
-                await notify_group(bot, "player_added", group, member)
+                await notify_group(bot, "player_added", _bound_group(), member)
             except Exception:
                 pass
 
@@ -1321,6 +1350,7 @@ async def update_group_members(bot: interactions.Client, forced_id: int = None):
             await _sync_group_from_wom(group, wom_id, on_add=_on_add, on_remove=_on_remove)
         except Exception as e:
             session.rollback()
+            _stamp_member_sync(wom_id, ok=False)  # retried in hours, not a full interval
             app_logger.log(
                 log_type="error",
                 data=(

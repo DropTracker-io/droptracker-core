@@ -7,6 +7,8 @@ session-bound processor flow (that's integration territory).
 """
 from datetime import datetime
 
+from types import SimpleNamespace
+
 import pytest
 
 from data.submissions.clan_broadcast import (
@@ -1485,3 +1487,177 @@ def test_processor_prefers_the_raw_line(monkeypatch):
         "clan_name": "Clan", "player_name": "R", "acc_hash": "1",
     }))
     assert seen["message"] == "P received a drop: Whip (5 coins)."
+
+
+# ── members the roster does not know yet (suggestion #308) ──────────────────
+
+CLOG_LINE = "Sepul received a new collection log item: Lederhosen shorts (239/1738)"
+
+
+class _Joiner:
+    player_id = 77
+    account_hash = "wom_temp_3123185"
+
+    def __init__(self, name="Sepul", refuses=()):
+        self.player_name = name
+        self.joined = []
+        self._refuses = refuses
+
+    def add_group(self, group):
+        if group.group_id in self._refuses:
+            return False
+        self.joined.append(group.group_id)
+        return True
+
+
+class _GroupSession:
+    """Answers the Group-by-id query with consecutive bound groups."""
+
+    def __init__(self, group_ids):
+        self._ids = iter(group_ids)
+        self.rolled_back = 0
+
+    def query(self, *_a):
+        return self
+
+    def filter(self, *_a):
+        return self
+
+    def first(self):
+        return SimpleNamespace(group_id=next(self._ids))
+
+    def rollback(self):
+        self.rolled_back += 1
+
+
+@pytest.fixture
+def join_flow(monkeypatch, fake_redis):
+    """_join_from_broadcast with the WOM lookup and the announcement stubbed."""
+    state = {"player": _Joiner(), "announced": [], "lookups": []}
+
+    async def behind(_s, name):
+        state["lookups"].append(name)
+        return state["player"]
+
+    monkeypatch.setattr(cb, "_player_behind_name", behind)
+    monkeypatch.setattr(cb, "_announce_join",
+                        lambda _s, gid, p: state["announced"].append((gid, p.player_name)))
+    monkeypatch.setattr(cb, "_find_subject_in_groups", lambda *_a: (None, []))
+    fake_redis.hincrby = lambda *_a: state.get("used", 1)
+    return state
+
+
+def _join(name="Sepul", gids=(10, 11)):
+    return asyncio.run(cb._join_from_broadcast(_GroupSession(gids), name, list(gids), "astralstar"))
+
+
+def test_an_unknown_clanmate_joins_every_bound_group(join_flow):
+    player, member_of = _join()
+    assert player is join_flow["player"] and member_of == [10, 11]
+    assert player.joined == [10, 11]
+    assert join_flow["announced"] == [(10, "Sepul"), (11, "Sepul")]
+
+
+def test_someone_who_opted_out_stays_out(join_flow):
+    join_flow["player"] = _Joiner(refuses=(10, 11))
+    assert _join() == (None, [])
+    assert join_flow["announced"] == []
+
+
+def test_a_member_under_their_old_name_is_credited_not_announced(join_flow, monkeypatch):
+    join_flow["player"] = old = _Joiner(name="Old Name", refuses=(10, 11))
+    monkeypatch.setattr(cb, "_find_subject_in_groups",
+                        lambda _s, name, _g: (old, [10]) if name == "Old Name" else (None, []))
+    assert _join() == (old, [10])
+    assert join_flow["announced"] == []
+
+
+def test_a_name_with_no_account_behind_it_adds_nobody(join_flow):
+    join_flow["player"] = None
+    assert _join() == (None, [])
+
+
+def test_lookups_are_capped_per_clan_per_day(join_flow):
+    join_flow["used"] = cb.JOIN_LOOKUPS_PER_DAY + 1
+    assert _join() == (None, [])
+    assert join_flow["lookups"] == []
+
+
+def test_the_line_that_reveals_a_member_is_recorded(team_flow, monkeypatch):
+    subject = _Subject(77, "Sepul")
+    recorded = []
+
+    async def join(_s, name, gids, slug):
+        assert (name, gids) == ("Sepul", [10]) and slug
+        return subject, [10]
+
+    async def clog(_s, _ext, _parsed, who, gids, *_rest):
+        recorded.append((who.player_name, gids))
+        return cb.SubmissionResponse(True, "ok")
+
+    monkeypatch.setattr(cb, "_join_from_broadcast", join)
+    monkeypatch.setattr(cb, "_process_chat_clog", clog)
+    response = asyncio.run(cb.clan_broadcast_processor(_payload(CLOG_LINE)))
+    assert response.success
+    assert recorded == [("Sepul", [10])]
+
+
+def test_raiders_named_in_a_team_line_are_never_added(team_flow, monkeypatch):
+    # Not everyone in a raid party is in the clan whose chat printed the line.
+    async def join(*_a):
+        raise AssertionError("a team line proves no membership")
+
+    monkeypatch.setattr(cb, "_join_from_broadcast", join)
+    line = TOA_TEAM_LINE.replace("30 th", "Stranger A").replace("Spoon Feed", "Stranger B")
+    response = asyncio.run(cb.clan_broadcast_processor(_payload(line)))
+    assert not response.success
+
+
+def _identity(monkeypatch, wom_answer, rows, created=None):
+    """_player_behind_name over a WOM answer and the rows the id query finds."""
+    import sys
+
+    async def check(_name):
+        return wom_answer
+
+    made = []
+
+    def create(_s, wom_id, name):
+        made.append((wom_id, name))
+        return created
+
+    monkeypatch.setattr(sys.modules["utils.wiseoldman"], "check_user_by_username", check)
+    monkeypatch.setattr(sys.modules["utils.wiseoldman"], "_create_player_from_wom_member", create)
+    answers = iter(rows)
+
+    class _S:
+        def query(self, *_a):
+            return self
+
+        filter = query
+
+        def first(self):
+            return next(answers)
+
+    return asyncio.run(cb._player_behind_name(_S(), "Sepul")), made
+
+
+def test_the_account_comes_from_wom_not_from_a_stored_name(monkeypatch):
+    row = object()
+    assert _identity(monkeypatch, ({}, "Sepul", "3123185", 239), [row]) == (row, [])
+
+
+def test_a_player_we_never_saw_is_created_once(monkeypatch):
+    new, raced = object(), object()
+    answer = ({}, "Sepul", 3123185, 239)
+    assert _identity(monkeypatch, answer, [None], created=new) == (new, [(3123185, "Sepul")])
+    # Another line about them created the row between our read and our write.
+    assert _identity(monkeypatch, answer, [None, raced])[0] is raced
+
+
+def test_a_local_match_will_do_when_wom_does_not_answer(monkeypatch):
+    import utils.rsn
+
+    row = object()
+    monkeypatch.setattr(utils.rsn, "find_player_by_rsn", lambda *_a: row)
+    assert _identity(monkeypatch, (None, None, None, -1), []) == (row, [])

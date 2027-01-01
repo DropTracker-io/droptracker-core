@@ -221,6 +221,157 @@ class TestDetachedGroupRoster:
         assert [p.player_id for p in candidates if p.player_id not in fresh] == []
 
 
+class TestSyncSurvivesATeardownMidway:
+    """AstralStar, 2027-01-01: one member left and eleven joined. Announcing
+    the leaver awaited Discord, another coroutine tore the shared session down
+    meanwhile, and the next Player row the sync touched raised "not bound to a
+    Session": the eleven were never added. Runs the real function."""
+
+    def _sync(self, roster, member_wom_ids, *, on_add=None, on_remove=None):
+        import asyncio
+        from datetime import datetime
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        sess, group, assoc, Player = roster
+        Group = type(group)
+
+        def remove_group(self, grp):
+            sess.execute(assoc.delete().where(assoc.c.player_id == self.player_id,
+                                              assoc.c.group_id == grp.group_id))
+            sess.commit()
+            return True
+
+        def add_group(self, grp):
+            sess.execute(assoc.insert().values(player_id=self.player_id, group_id=grp.group_id))
+            sess.commit()
+            return True
+
+        Player.remove_group, Player.add_group = remove_group, add_group
+        real_query = sess.query
+
+        def query(*entities):
+            # The config and WOM-association tables aren't part of this model set.
+            if isinstance(entities[0], MagicMock):
+                q = MagicMock()
+                q.filter.return_value.first.return_value = None
+                q.filter.return_value.order_by.return_value.first.return_value = None
+                return q
+            return real_query(*entities)
+
+        session = SimpleNamespace(query=query, add=lambda _o: None,
+                                  commit=sess.commit, rollback=sess.rollback)
+
+        async def fetch_group_members(*_a, **_k):
+            return list(member_wom_ids)
+
+        stamps = []
+        scope = {
+            "session": session, "Group": Group, "Player": Player,
+            "user_group_association": assoc, "GroupConfiguration": MagicMock(),
+            "GroupWomAssociation": MagicMock(), "group_config": MagicMock(),
+            "fetch_group_members": fetch_group_members, "_wom_group_member_count": {},
+            "app_logger": MagicMock(), "func": func, "datetime": datetime,
+            "WOM_MEMBER_SYNC_STAMP_KEY": "k",
+            "_stamp_member_sync": lambda _w, ok: stamps.append(ok),
+            "_request_rank_role_pass": lambda _g: None,
+        }
+        tree = ast.Module(body=[_function(_source("db/ops.py"), "_sync_group_from_wom")],
+                          type_ignores=[])
+        exec(compile(tree, "db/ops.py", "exec"), scope)
+        run = scope["_sync_group_from_wom"](group, 5206, on_add=on_add, on_remove=on_remove)
+        try:
+            return asyncio.run(run), stamps
+        except Exception as exc:
+            return exc, stamps
+
+    @pytest.fixture
+    def newcomers(self, roster):
+        sess, _group, _assoc, Player = roster
+        for pid in (5, 6):
+            sess.add(Player(player_id=pid, player_name=f"p{pid}", wom_id=50000 + pid))
+        sess.commit()
+        return roster
+
+    def test_joins_are_written_after_a_leave_notice_detaches_everything(self, newcomers):
+        sess, _group, assoc, _Player = newcomers
+        seen = []
+
+        async def announce(member):
+            seen.append(member.player_name)
+            sess.remove()  # what a concurrent coroutine's cleanup does
+
+        # p1 and p2 left; p5 and p6 joined.
+        result, stamps = self._sync(newcomers, [22970, 30318, 50005, 50006],
+                                    on_add=announce, on_remove=announce)
+
+        assert not isinstance(result, Exception), result
+        assert (result["removed"], result["added"]) == (2, 2)
+        assert _member_player_ids(sess, assoc, 190) == {3, 4, 5, 6}
+        assert seen == ["p1", "p2", "p5", "p6"]
+        assert stamps == [True]
+
+    def test_a_sync_that_dies_is_not_stamped_as_done(self, newcomers):
+        async def boom(_member):
+            raise RuntimeError("boom")
+
+        result, stamps = self._sync(newcomers, [22970, 30318], on_remove=boom)
+        assert isinstance(result, RuntimeError)
+        assert stamps == []
+
+    @pytest.mark.parametrize("kind", ["player_removed", "player_added"])
+    def test_the_notice_survives_a_teardown_while_discord_answers(self, newcomers, kind):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        sess, group, _assoc, Player = newcomers
+        Group = type(group)
+        Player.user = None
+        Group.get_player_count = lambda self, _s: 4
+        real_query, sent = sess.query, []
+
+        def query(entity):
+            if isinstance(entity, MagicMock):
+                q = MagicMock()
+                q.filter.return_value.first.return_value = SimpleNamespace(config_value="123")
+                return q
+            return real_query(entity)
+
+        async def send(embed):
+            sent.append(embed)
+
+        async def fetch_channel(channel_id):
+            sess.commit()  # expires every row...
+            sess.remove()  # ...and detaches it
+            return SimpleNamespace(send=send)
+
+        scope = {
+            "interactions": MagicMock(), "Group": Group, "Player": Player,
+            "GroupConfiguration": MagicMock(), "app_emoji": lambda _k: "",
+            "session": SimpleNamespace(query=query), "global_footer": "",
+            "Embed": lambda **kw: MagicMock(**kw),
+        }
+        tree = ast.Module(body=[_function(_source("db/ops.py"), "notify_group")], type_ignores=[])
+        exec(compile(tree, "db/ops.py", "exec"), scope)
+        member = sess.query(Player).filter(Player.player_id == 5).first()
+        asyncio.run(scope["notify_group"](SimpleNamespace(fetch_channel=fetch_channel),
+                                          kind, group, member))
+        assert len(sent) == 1 and "p5" in sent[0].description
+
+    def test_a_failed_leave_notice_reports_without_reading_the_row(self):
+        on_remove = next(n for n in ast.walk(
+            _function(_source("db/ops.py"), "update_group_members"))
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "_on_remove")
+        handler = next(n for n in ast.walk(on_remove) if isinstance(n, ast.ExceptHandler))
+        assert not {r for r in _attribute_reads(handler) if r.startswith("member.")}
+
+    def test_the_scheduled_round_marks_a_dead_sync_as_failed(self):
+        calls = [ast.unparse(n) for n in ast.walk(
+            _function(_source("db/ops.py"), "update_group_members")) if isinstance(n, ast.Call)]
+        assert "_stamp_member_sync(wom_id, ok=False)" in calls
+
+
 class TestProductionSourceGuards:
     """The mini-model above proves the mechanism; these pin the real modules.
 

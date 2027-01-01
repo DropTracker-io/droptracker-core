@@ -10,10 +10,12 @@ row is deliberately second-class next to a plugin submission:
 
 - The RELAYER authenticates like any submitter (``ensure_player_and_auth``,
   hash-checked + rate-limited); the SUBJECT — the player the broadcast is
-  about — binds only to an EXISTING roster row of a bound group. Names never
-  mint players here; that stays with the WOM roster sync
-  (``auto_provision_members``), whose stub-healing path then makes chat rows
-  follow the player when they later install the plugin.
+  about — binds to a roster row of a bound group. A name on no roster is added
+  to it on the spot (:func:`_join_from_broadcast`): the game prints these lines
+  only for the clan's own members, so the line is better evidence than a
+  WiseOldMan group nobody has synced yet (suggestion #308). The account behind
+  the name still comes from WOM, and the next roster sync removes anyone who
+  is not in the clan's WOM group.
 - A subject whose row carries a real (non ``wom_temp_``) account hash runs the
   plugin, and their own structured submission is strictly richer — but the
   plugin can miss a drop (client closed, plugin disabled, mobile). So instead
@@ -593,6 +595,116 @@ def _find_subject_in_groups(session, subject_name: str, group_ids):
             if player:
                 return player, _membership(player_id)
     return None, []
+
+
+#: New names one clan's broadcasts may have looked up per day. Real clans see a
+#: handful; the cap bounds what a forged relay can add, and our WOM budget.
+JOIN_LOOKUPS_PER_DAY = 60
+#: A clan whose WOM group lags gets members removed and re-added by turns; the
+#: join is announced once in this window.
+JOIN_ANNOUNCE_TTL_SECONDS = 7 * 86400
+
+
+def _join_lookup_allowed(clan_slug) -> bool:
+    """Spend one of the clan's daily lookups. Fails closed: with Redis down
+    there is no cap, and the roster sync still adds the member later."""
+    try:
+        key = f"clanchat:joins:{datetime.now().strftime('%Y%m%d')}"
+        used = redis_client.client.hincrby(key, clan_slug, 1)
+        redis_client.client.expire(key, 2 * 86400)
+        return int(used) <= JOIN_LOOKUPS_PER_DAY
+    except Exception:
+        return False
+
+
+async def _player_behind_name(session, name):
+    """The Player row for a live in-game name, created if we have none.
+
+    WOM decides whose name it is, because a stored name can be one its account
+    has since left. When WOM does not answer, a single local match will do."""
+    from db.models import Player
+    from utils.rsn import find_player_by_rsn
+    from utils.wiseoldman import _create_player_from_wom_member, check_user_by_username
+
+    _identity, wom_name, wom_id, _slots = await check_user_by_username(name)
+    if not wom_id:
+        return find_player_by_rsn(session, Player, name)
+    wom_id = int(wom_id)
+    player = session.query(Player).filter(Player.wom_id == wom_id).first()
+    if player is None:
+        player = _create_player_from_wom_member(session, wom_id, wom_name or name)
+    if player is None:
+        # A concurrent line about the same player created the row first.
+        player = session.query(Player).filter(Player.wom_id == wom_id).first()
+    return player
+
+
+def _announce_join(session, group_id, player) -> None:
+    """Post the join to the clan's log channel, as the roster sync does for its
+    own. Best effort."""
+    from db.models import GroupConfiguration
+
+    try:
+        if not redis_client.client.set(
+            f"clanchat:joined:{group_id}:{player.player_id}", "1",
+            nx=True, ex=JOIN_ANNOUNCE_TTL_SECONDS,
+        ):
+            return
+        cfg = session.query(GroupConfiguration).filter(
+            GroupConfiguration.group_id == group_id,
+            GroupConfiguration.config_key == "channel_id_to_send_logs").first()
+        channel_id = (cfg.config_value or "").strip() if cfg else ""
+        if not channel_id or channel_id == "0":
+            return
+        from services.discord_outbox import enqueue
+
+        enqueue(session, channel_id=channel_id, embed={
+            "title": "Member Added",
+            "description": f"{player.player_name} has been added to your group after showing "
+                           f"up in your clan chat. Add them to your WiseOldMan group too, or "
+                           f"the next member sync will remove them.",
+            "color": 0x00FF00,
+        }, ref_type="clan_chat_join", ref_id=player.player_id)
+    except Exception as e:
+        session.rollback()
+        print(f"[ClanBroadcast] couldn't announce a join in group {group_id}: {e}")
+
+
+async def _join_from_broadcast(session, name, group_ids, clan_slug):
+    """Add the clanmate a broadcast names to the bound groups.
+
+    Returns ``(player, member_group_ids)`` like :func:`_find_subject_in_groups`,
+    ``(None, [])`` when nobody was added. ``Player.add_group`` still refuses a
+    player who opted out of a group."""
+    from db.models import Group
+
+    if not _join_lookup_allowed(clan_slug):
+        _stat("join_lookup_capped")
+        return None, []
+    try:
+        player = await _player_behind_name(session, name)
+        if player is None:
+            _stat("join_unknown_name")
+            return None, []
+        member_of = []
+        for group_id in group_ids:
+            group = session.query(Group).filter(Group.group_id == group_id).first()
+            if group is not None and player.add_group(group):  # commits
+                member_of.append(group_id)
+        for group_id in member_of:
+            _announce_join(session, group_id, player)
+        if member_of:
+            _stat("joined_from_broadcast")
+        # Groups they were already in under an old name count too. Someone who
+        # opted out ends up in neither list.
+        _row, already = _find_subject_in_groups(session, player.player_name, group_ids)
+        member_of = sorted(set(member_of) | set(already))
+        return (player, member_of) if member_of else (None, [])
+    except Exception as e:
+        reraise_if_session_broken(e)
+        session.rollback()
+        print(f"[ClanBroadcast] couldn't add {name!r} to groups {group_ids}: {e}")
+        return None, []
 
 
 async def _ensure_sentinel_npc_id(session):
@@ -1248,12 +1360,17 @@ async def clan_broadcast_processor(
             return SubmissionResponse(True, "Broadcast already relayed by another clanmate")
 
     subjects = _find_subjects(session, parsed, list(bound_groups))
+    if not subjects and not _names_a_team(parsed):
+        subject, subject_group_ids = await _join_from_broadcast(
+            session, str(parsed.player).strip(), list(bound_groups), clan_slug)
+        if subject is not None:
+            subjects = [(subject, subject_group_ids)]
     if not subjects:
         _stat("subject_not_in_roster")
         return SubmissionResponse(
             False,
-            f"'{parsed.player}' is not on the roster of a bound group — "
-            "chat tracking never creates players; run a WOM member sync",
+            f"'{parsed.player}' is not on the roster of a bound group and "
+            "could not be added to it",
         )
     stamp = received_at(broadcast_data)
     team_line = len(subjects) > 1
@@ -1298,6 +1415,14 @@ async def clan_broadcast_processor(
 
 #: Sentinel :func:`_record_for_subject` returns when it parked the line.
 _DEFERRED = object()
+
+
+def _names_a_team(parsed) -> bool:
+    """A team PB line lists the whole raid party, and not all of them need be
+    in the clan, so it proves no one's membership."""
+    from utils.clan_broadcasts import team_names
+
+    return parsed.kind == "personal_best" and len(team_names(str(parsed.player).strip())) > 1
 
 
 def _find_subjects(session, parsed, group_ids):
