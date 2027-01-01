@@ -62,9 +62,9 @@ def test_in_game_it_says_which_version(state):
 def test_the_discord_panel_leaves_it_out_until_then(state, monkeypatch):
     panel = pytest.importorskip("services.group_onboarding_panel")
     monkeypatch.setattr(plugin_release, "is_released", lambda v, s=None: False)
-    assert KEY not in {f["key"] for f in panel.category_fields("style")}
+    assert KEY not in {f["key"] for f in panel.category_fields("clips")}
     monkeypatch.setattr(plugin_release, "is_released", lambda v, s=None: True)
-    assert KEY in {f["key"] for f in panel.category_fields("style")}
+    assert KEY in {f["key"] for f in panel.category_fields("clips")}
 
 
 @pytest.mark.skipif(ts_registry("group-config.ts") is None, reason="web repo not checked out beside this one")

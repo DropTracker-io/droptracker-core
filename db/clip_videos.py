@@ -53,6 +53,8 @@ SHARED_GROUPS = (1, 2)
 SETTING = "post_clip_videos"
 #: Where the video and the screenshot go in the post (``utils.clip_card.LAYOUTS``).
 LAYOUT_SETTING = "clip_video_layout"
+#: Whether the post gets the button that opens the website's viewer.
+VIEWER_SETTING = "clip_viewer_button"
 #: Notification rows about one player's own submission.
 POST_TYPES = frozenset({"drop", "pb", "ca", "clog", "pet", "level_up", "quest",
                         "diary", "death", "slayer"})
@@ -420,7 +422,8 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
                 out.append({"id": post.id, "channel_id": post.channel_id,
                             "message_id": post.message_id, "path": video_path(render),
                             "replace": post.status == "remake",
-                            "viewer": _viewer_link(post.clip_id),
+                            "viewer": (_viewer_link(post.clip_id) if group_config.is_truthy(
+                                group_config.get_effective(s, post.group_id, VIEWER_SETTING)) else None),
                             "layout": group_config.get(s, post.group_id, LAYOUT_SETTING),
                             "locale": group_locale(s, post.group_id)})
         elif now - post.created_at > VIDEO_WAIT + CLIP_WAIT:

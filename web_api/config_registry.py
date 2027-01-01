@@ -38,6 +38,7 @@ CONFIG_CATEGORIES: List[Dict[str, str]] = [
     {"key": "profile", "label": "Group profile"},
     {"key": "channels", "label": "Discord channels"},
     {"key": "style", "label": "Notification style"},
+    {"key": "clips", "label": "Video clips"},
     {"key": "drops", "label": "Drop notifications"},
     {"key": "achievements", "label": "Achievement notifications"},
     {"key": "deaths", "label": "Deaths"},
@@ -285,29 +286,6 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
             {"value": "pvp", "label": "PvP"},
         ],
     },
-    # db/clip_videos.py. ``min_plugin``: can't be turned on until that plugin
-    # version is out (utils/plugin_release.waiting_for). A clan that has it on
-    # already keeps it and can turn it off. On by default: a clan with no row
-    # has it on (utils/group_config.ABSENT_DEFAULTS).
-    {
-        "key": "post_clip_videos",
-        "label": "Add video clips to notifications",
-        "category": "style",
-        "type": "boolean",
-        "help": "When a member records a clip with the DropTracker plugin, a short video of the moment is added to the post about a minute later. The video shows nearby players and their names, but no chat. Members choose in the plugin whether they record.",
-        "default": True,
-        "min_plugin": "6.1.50",
-    },
-    # utils/clip_card.LAYOUTS
-    {
-        "key": "clip_video_layout",
-        "label": "Where the video and screenshot go",
-        "category": "style",
-        "type": "select",
-        "help": "For posts that get a video clip. Video above: the screenshot stays where your design has it. Video inside: they trade places. Both above: neither is in the post. Switch button: the post shows one at a time, and a button under it swaps them for everyone. With the video inside or a switch button, the post is redrawn when the video arrives, so its fields are listed under each other. A post without a screenshot always gets its video above.",
-        "default": "video_above",
-        "options": ["video_above", "video_inside", "both_above", "switch_button"],
-    },
     # services/combined_notifications.py
     {
         "key": "combine_notification_types",
@@ -330,6 +308,40 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "help": "All the kill's items drawn together, or only the most valuable one. The picture goes where the item's icon goes, so a design with its own thumbnail keeps it.",
         "default": "items",
         "options": ["items", "top"],
+    },
+
+    # --- Video clips ---
+    # db/clip_videos.py. ``min_plugin``: can't be turned on until that plugin
+    # version is out (utils/plugin_release.waiting_for). A clan that has it on
+    # already keeps it and can turn it off. On by default: a clan with no row
+    # has it on (utils/group_config.ABSENT_DEFAULTS).
+    {
+        "key": "post_clip_videos",
+        "label": "Add video clips to notifications",
+        "category": "clips",
+        "type": "boolean",
+        "help": "When a member records a clip with the DropTracker plugin, a short video of the moment is added to the post about a minute later. The video shows nearby players and their names, but no chat. Members choose in the plugin whether they record.",
+        "default": True,
+        "min_plugin": "6.1.50",
+    },
+    # utils/clip_card.LAYOUTS
+    {
+        "key": "clip_video_layout",
+        "label": "Where the video and screenshot go",
+        "category": "clips",
+        "type": "select",
+        "help": "For posts that get a video clip. Video above: the screenshot stays where your design has it. Video inside: they trade places. Both above: neither is in the post. Switch button: the post shows one at a time, and a button under it swaps them for everyone. With the video inside or a switch button, the post is redrawn when the video arrives, so its fields are listed under each other. A post without a screenshot always gets its video above.",
+        "default": "video_above",
+        "options": ["video_above", "video_inside", "both_above", "switch_button"],
+    },
+    # The link on that button: db/clip_access.share_key.
+    {
+        "key": "clip_viewer_button",
+        "label": "Add a 3D viewer button",
+        "category": "clips",
+        "type": "boolean",
+        "help": "A button under the post that opens the clip in 3D on droptracker.io, where you can turn the camera. Anyone with the link can watch, without signing in. Other players' names and chat are hidden there. Turning this off leaves the button on posts that already have it.",
+        "default": True,
     },
 
     # --- Drop notifications ---

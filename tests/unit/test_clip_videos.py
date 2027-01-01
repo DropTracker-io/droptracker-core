@@ -327,3 +327,24 @@ def test_an_opened_clip_starts_a_machine(root, s, monkeypatch):  # noqa: F811
     pc.queue_conversion(1, clip_id)
     cv.tick(s)
     assert "/m1/start" in calls, "opened clips work while videos are paused"
+
+
+# -- the button to the website's viewer -------------------------------------- #
+@pytest.mark.parametrize("stored, there", [(None, True), ("1", True), ("0", False), ("false", False)])
+def test_a_clan_can_turn_the_viewer_button_off(s, monkeypatch, tmp_path, stored, there):  # noqa: F811
+    from utils import group_config
+
+    clip = upload(s)
+    note(s, clip_id=clip, status="matched")
+    s.add(ClipRender(clip_id=clip, player_id=1, names=True, reason="post", status="done", created_at=NOW))
+    s.commit()
+    video = tmp_path / "v.mp4"
+    video.write_bytes(MP4)
+    monkeypatch.setattr(cv, "video_path", lambda render: str(video))
+    monkeypatch.setattr(group_config, "get", lambda s, group_id, key, default=None:
+                        stored if key == cv.VIEWER_SETTING else None)
+    (post,) = cv.deliverable(s, NOW)
+    assert post["path"] == str(video)
+    assert (post["viewer"] is not None) is there
+    if there:
+        assert f"/clips/shared/{clip}/" in post["viewer"]
