@@ -535,13 +535,15 @@ class TestMessages:
         # The card carries the story; a channel that sees every drop already
         # doesn't need it narrated.
         content = delivery.build_channel_message(self._group(), {}, None)["content"]
-        assert content == "# Pegasus PvM — June in review"
+        # month_phrase adds the year once June 2026 is last year's.
+        assert content == f"# Pegasus PvM — {delivery.month_phrase('2026-06')} in review"
 
     def test_group_post_stays_a_heading_however_full_the_payload(self):
         content = delivery.build_channel_message(
             self._group(), {"totals": {"members_active": 28, "members_total": 269}}, None
         )["content"]
-        assert content == "# Pegasus PvM — June in review"
+        # month_phrase adds the year once June 2026 is last year's.
+        assert content == f"# Pegasus PvM — {delivery.month_phrase('2026-06')} in review"
 
     def test_configure_hint_lives_in_the_footer(self):
         # Worded as an invitation, not as management of an existing

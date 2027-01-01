@@ -289,6 +289,20 @@ for _name in ("discord_relay_core", "discord_relay"):
 sys.modules["services.discord_relay"].routes = lambda force=False: {}
 sys.modules["services.discord_relay"].relay_owned_guild_ids = lambda session, feature="events": set()
 
+# combined_notifications, event_server_roles and boardgame_engine — pure at
+# import. The notification sender, team-channel pass and board route import them lazily;
+# without this they resolved only if an earlier test file had registered them,
+# so those tests passed or failed by run order.
+for _name in ("combined_notifications", "event_server_roles", "boardgame_engine"):
+    _full = f"services.{_name}"
+    if _full not in sys.modules:
+        _spec = _importlib_util.spec_from_file_location(
+            _full, _Path(__file__).resolve().parent.parent / "services" / f"{_name}.py")
+        _mod = _importlib_util.module_from_spec(_spec)
+        sys.modules[_full] = _mod
+        _spec.loader.exec_module(_mod)
+        setattr(sys.modules["services"], _name, _mod)
+
 # services/channel_name_render.py — the pure half of the vc_to_display_* voice
 # channel counters (same shape as activity_launch_core: no `interactions`
 # import, no DB access). The counter tests assert on its channel-id parsing and

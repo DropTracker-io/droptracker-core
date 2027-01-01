@@ -5,6 +5,7 @@ and complete it again; an event task asking for it must see that completion.
 """
 
 import asyncio
+import sys
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -48,8 +49,10 @@ def _run(stored, world_type="main", **payload):
         p("award_points_to_player", points)
         p("create_notification", notify)
         p("_record_game_total", MagicMock())
-        stack.enter_context(patch("services.event_engine.queue_submission",
-                                  new=queue, create=True))
+        # `services` is a stub package: the processor's lazy import only finds
+        # the engine if it is in sys.modules.
+        stack.enter_context(patch.dict(
+            sys.modules, {"services.event_engine": MagicMock(queue_submission=queue)}))
         stack.enter_context(patch("data.submissions.common.download_player_image",
                                   new=download, create=True))
         asyncio.run(ca.ca_processor(body, external_session=session,

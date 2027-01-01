@@ -119,7 +119,7 @@ def desired_guild_ids(event, participant_guild_ids=(), now: Optional[datetime] =
     """
     from utils.event_window import hidden_before_start
 
-    if hidden_before_start(event) or getattr(event, "status", None) == "past":
+    if hidden_before_start(event, now) or getattr(event, "status", None) == "past":
         return set()
     if getattr(event, "discord_event_policy", None) == "none":
         return set()  # the organiser doesn't want one (suggestion #312)
