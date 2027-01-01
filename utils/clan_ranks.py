@@ -74,6 +74,69 @@ def store_group_ranks(wom_group_id, ranks: dict) -> int:
         return 0
 
 
+def _meta_key(wom_group_id) -> str:
+    return f"clanrankmeta:{int(wom_group_id)}"
+
+
+def read_rank_meta(wom_group_id) -> dict:
+    """When the cached ranks were read: ``{"fetched_at", "changed_at",
+    "wom_updated_at"}`` in epoch seconds, any of them None. ``{}`` = unknown."""
+    import json
+
+    if not wom_group_id:
+        return {}
+    try:
+        raw = _redis().get(_meta_key(wom_group_id))
+        data = json.loads(raw) if raw else {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def store_fetched_ranks(wom_group_id, ranks: dict, wom_updated_at=None) -> int:
+    """Store ranks that just came from WOM, with the time they were read.
+
+    Returns how many members' ranks differ from what was cached. Every fetch
+    goes through here, so "how old are these ranks" has one answer. Never
+    raises (see the module docstring)."""
+    import json
+    import time
+
+    try:
+        client = _redis()
+        before = {_text(k): _text(v) for k, v in (client.hgetall(_key(wom_group_id)) or {}).items()}
+        if not store_group_ranks(wom_group_id, ranks):
+            return 0
+        after = {_text(k): _text(v) for k, v in (client.hgetall(_key(wom_group_id)) or {}).items()}
+        changed = sum(1 for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+        now = int(time.time())
+        # A cold cache filling up is not a re-rank.
+        changed_at = now if changed and before else read_rank_meta(wom_group_id).get("changed_at")
+        client.setex(_meta_key(wom_group_id), RANK_TTL_SECONDS, json.dumps({
+            "fetched_at": now, "changed_at": changed_at, "wom_updated_at": _epoch(wom_updated_at)}))
+        return changed
+    except Exception as e:
+        print(f"[ClanRanks] failed to store fetched ranks for WOM group {wom_group_id}: {e}")
+        return 0
+
+
+def _text(value) -> str:
+    return value.decode("utf-8", "replace") if isinstance(value, (bytes, bytearray)) else str(value)
+
+
+def _epoch(value):
+    """A WOM timestamp as epoch seconds. WOM's times are UTC, and the client
+    may hand them over without a timezone."""
+    from datetime import timezone
+
+    try:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return int(value.timestamp())
+    except Exception:
+        return None
+
+
 #: group_id → wom_id, memoized so a busy channel doesn't query per chat line.
 _wom_id_cache = {}
 _WOM_ID_TTL_SECONDS = 300

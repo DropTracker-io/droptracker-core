@@ -4,11 +4,12 @@ A group maps the in-game clan ranks its members hold to roles in its Discord
 server, and the core bot keeps those roles matched to the ranks. v1 reads the
 ranks from **WiseOldMan**: the membership sync already caches every
 member's WOM group role (``utils/clan_ranks.py``, ``clanrank:{wom_id}``), and
-WOM's roles are the OSRS clan rank list. That sync runs every 2 hours for a
-group with this on (``services/group_sync_gate.RANK_ROLE_SYNC_SECONDS``;
-12h/6h for other groups) and asks for a pass as soon as it lands, so a
-promotion or new member reaches Discord within about 2 hours, or straight
-away after ``/sync-wom``. Only members who have claimed an RSN
+WOM's roles are the OSRS clan rank list. Between those syncs (every 2 hours
+for a group with this on, for new members) the bot re-reads just the ranks,
+one WOM call per group: every :data:`RANK_REFRESH_SECONDS`, and every
+:data:`RANK_REFRESH_ACTIVE_SECONDS` while a clan is being re-ranked. "Sync
+now" re-reads them on the spot. Our side can only be as fresh as WOM, which
+learns ranks when someone syncs the group from its plugin in game. Only members who have claimed an RSN
 (``players.user_id`` → ``users.discord_id``) can be given a role; there is no
 other way to know which Discord account is which clanmate.
 
@@ -51,8 +52,9 @@ Rules the owner settled on (dev tracker #38, t383):
 
 Safety: a missing rank cache (WOM down, the 36-hour TTL lapsed) skips the
 group instead of reading as "nobody has a rank", and a pass that would take
-roles off an unusual number of members without the map having changed holds
-those removals back until a leader presses "Sync now".
+roles off an unusual number of members without the map having changed leaves
+those members exactly as they are (no adds either, or they would show two
+ranks) until a leader presses "Sync now".
 
 Runtime: the core bot, from ``bots/main.py``'s ``rank_role_sync`` task. The
 core app has no GUILD_MEMBERS intent, so it never lists a server; it starts
@@ -65,6 +67,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -90,6 +93,18 @@ DELETE_GRACE_SECONDS = 3 * 24 * 60 * 60
 #: member fetched, which is what catches hand-granted roles) once a day.
 ROUTINE_INTERVAL_SECONDS = 30 * 60
 FULL_INTERVAL_SECONDS = 24 * 60 * 60
+
+#: How often the bot re-reads a group's ranks from WOM (one call each).
+RANK_REFRESH_SECONDS = int(float(os.getenv("RANK_ROLE_REFRESH_MINUTES", "30")) * 60)
+#: ...and while ranks are moving: a re-rank is several in-game syncs in a row,
+#: and the state in between is often wrong (bug #330).
+RANK_REFRESH_ACTIVE_SECONDS = 5 * 60
+RANK_ACTIVE_WINDOW_SECONDS = 45 * 60
+RANK_REFRESH_TIMEOUT_SECONDS = 20
+#: "Sync now" pressed again within this reuses the ranks just read.
+MANUAL_REFRESH_GAP_SECONDS = 30
+#: Last pass couldn't change any role, so fresher ranks would be wasted calls.
+_BLOCKED_STATES = ("no_guild", "conflict", "missing_permission", "error")
 
 #: Removal guard: hold back a pass's removals when more members than this
 #: would lose a role and the map has not changed since the last pass.
@@ -461,6 +476,16 @@ def rank_counts(roster_names: Iterable[str], rank_map: Mapping[str, str]) -> Dic
     for name in roster_names:
         if _norm_name(name) not in ranked:
             counts[MEMBER_RANK] = counts.get(MEMBER_RANK, 0) + 1
+    return counts
+
+
+def linked_rank_counts(linked_names: Iterable[str], rank_map: Mapping[str, str]) -> Dict[str, int]:
+    """Members per rank among the given names only. :func:`rank_counts` counts
+    the whole clan, so it can't answer this."""
+    counts: Dict[str, int] = {}
+    for name in linked_names:
+        rank = rank_of(name, rank_map)
+        counts[rank] = counts.get(rank, 0) + 1
     return counts
 
 
@@ -1028,7 +1053,7 @@ async def _sync_group(bot, group_id: int, mode: str, status: dict, previous: dic
     if rank_map is None:
         status["state"] = "waiting_for_ranks"
         status["message"] = ("No clan ranks from WiseOldMan yet. They arrive with the next "
-                             "member sync (every 2 hours) once your WiseOldMan group has been "
+                             "check (within the hour) once your WiseOldMan group has been "
                              "synced in game.")
         return
 
@@ -1103,11 +1128,14 @@ async def _sync_group(bot, group_id: int, mode: str, status: dict, previous: dic
                               forced=mode == "force")
     ops = 0
     for change in changes:
-        removes = [] if hold else change.removes
         if hold and change.removes:
+            # Both halves wait: adding the new role while the old one stays
+            # showed members with two ranks (ticket #626).
             status["held_back"] += 1
+            continue
         failed = False
-        for action, role_id in [("add", r) for r in change.adds] + [("remove", r) for r in removes]:
+        for action, role_id in ([("add", r) for r in change.adds]
+                                + [("remove", r) for r in change.removes]):
             if ops >= OP_LIMIT:
                 status["deferred"] += 1
                 failed = True
@@ -1142,7 +1170,7 @@ async def _sync_group(bot, group_id: int, mode: str, status: dict, previous: dic
                 await asyncio.sleep(OP_PAUSE_SECONDS)
         if change.discord_id in gone:
             continue  # left the server mid-pass
-        if not failed and not (hold and change.removes):
+        if not failed:
             confirmed[change.discord_id] = applied_signature(desired.get(change.discord_id, ()))
 
     pipe = client.pipeline()
@@ -1163,9 +1191,9 @@ async def _sync_group(bot, group_id: int, mode: str, status: dict, previous: dic
 
     if hold:
         status["state"] = "held_back"
-        status["message"] = (f"{losing} members would lose a rank role although your rank map "
-                             "didn't change, so removals were held back. If that's right, press "
-                             "Sync now.")
+        status["message"] = (f"{losing} members' ranks changed at once, so their roles were left as "
+                             "they are. Check that the ranks below match your clan in game, then "
+                             "press Sync now to apply them.")
     elif status["problems"]:
         status["state"] = "problems"
     # The fingerprint only advances on a pass that let removals through, so a
@@ -1190,12 +1218,79 @@ def _due(group_id: int, now: float) -> Optional[str]:
     return "changed"
 
 
+def refresh_due(meta: Mapping, now: float) -> bool:
+    """Whether a group's cached ranks are old enough to read again. PURE."""
+    fetched = meta.get("fetched_at")
+    if not fetched:
+        return True
+    changed = meta.get("changed_at")
+    active = bool(changed) and now - changed < RANK_ACTIVE_WINDOW_SECONDS
+    return now - fetched >= (RANK_REFRESH_ACTIVE_SECONDS if active else RANK_REFRESH_SECONDS)
+
+
+async def refresh_ranks(wom_id: int) -> Optional[int]:
+    """Re-read one group's ranks from WOM. Members whose rank changed, or None
+    when WOM didn't answer. Never raises."""
+    try:
+        from utils.wiseoldman import refresh_group_ranks
+
+        return await asyncio.wait_for(refresh_group_ranks(int(wom_id)), RANK_REFRESH_TIMEOUT_SECONDS)
+    except Exception as e:
+        print(f"[rank_roles] rank refresh failed for WOM group {wom_id}: {e or type(e).__name__}")
+        return None
+
+
+def _group_wom_ids(group_ids: Sequence[int]) -> Dict[int, int]:
+    from db.models import Group
+    from db.models.base import Session
+
+    if not group_ids:
+        return {}
+    session = Session()
+    try:
+        rows = session.query(Group.group_id, Group.wom_id).filter(Group.group_id.in_(list(group_ids))).all()
+    finally:
+        session.rollback()
+        session.close()
+    return {int(gid): int(wom) for gid, wom in rows if wom}
+
+
+def _claim_refresh(group_id: int) -> bool:
+    """At most one scheduled read per group per active interval, so a WOM
+    outage isn't retried every minute."""
+    return bool(_redis().set(f"rankroles:refresh:{int(group_id)}", "1", nx=True,
+                             ex=RANK_REFRESH_ACTIVE_SECONDS - 30))
+
+
+async def refresh_due_groups(group_ids: Sequence[int], now: float) -> List[int]:
+    """Re-read the ranks that are due. Returns the groups where any changed."""
+    from utils.clan_ranks import read_rank_meta
+
+    changed: List[int] = []
+    wom_ids = await asyncio.to_thread(_group_wom_ids, group_ids)
+    for gid, wom_id in wom_ids.items():
+        if (read_status(gid) or {}).get("state") in _BLOCKED_STATES:
+            continue
+        if not refresh_due(read_rank_meta(wom_id), now) or not _claim_refresh(gid):
+            continue
+        n = await refresh_ranks(wom_id)
+        if n:
+            print(f"[rank_roles] group {gid}: {n} ranks changed on WiseOldMan")
+            changed.append(gid)
+    return changed
+
+
 async def run_tick(bot) -> None:
     async with _lock:
         requests = await asyncio.to_thread(_pop_requests)
         now = time.time()
         enabled = await asyncio.to_thread(enabled_group_ids)
         todo: Dict[int, str] = {}
+        try:
+            for gid in await refresh_due_groups(enabled, now):
+                todo[gid] = "changed"
+        except Exception as e:
+            print(f"[rank_roles] scheduled rank refresh failed: {e}")
         for gid in enabled:
             mode = _due(gid, now)
             if mode:

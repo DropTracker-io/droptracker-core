@@ -162,3 +162,38 @@ def test_successful_group_check_clears_backoff(wom_env):
     asyncio.run(wom.check_group_by_id(4242))
 
     assert not wom._group_in_404_backoff(4242)
+
+
+# ── ranks-only refresh (ticket #626, bug #330) ──────────────────────────────
+
+def _details(members, count=None):
+    rows = [types.SimpleNamespace(player_id=pid, role=role,
+                                  player=types.SimpleNamespace(display_name=name))
+            for pid, name, role in members]
+    return Ok(types.SimpleNamespace(name="Clan", memberships=rows, updated_at=None,
+                                    member_count=len(rows) if count is None else count))
+
+
+@pytest.fixture
+def stored(monkeypatch, wom_env):
+    import utils.clan_ranks as clan_ranks
+
+    seen = []
+    monkeypatch.setattr(clan_ranks, "store_fetched_ranks",
+                        lambda gid, ranks, updated=None: seen.append(ranks) or len(ranks))
+    monkeypatch.setattr(wom_env.wom, "_names_by_wom_id", lambda ids: {1: "New Name"})
+    return seen
+
+
+def test_rank_refresh_keys_ranks_by_our_name_for_the_account(wom_env, stored):
+    wom_env.groups.result = _details([(1, "Old Name", "raider"), (2, "Untracked", "quester")])
+    assert asyncio.run(wom_env.wom.refresh_group_ranks(55)) == 2
+    assert stored == [{"New Name": "raider", "Untracked": "quester"}]
+
+
+def test_rank_refresh_ignores_short_or_missing_answers(wom_env, stored):
+    wom_env.groups.result = _details([(1, "A", "raider")], count=2)
+    assert asyncio.run(wom_env.wom.refresh_group_ranks(55)) is None
+    wom_env.groups.result = _not_found()
+    assert asyncio.run(wom_env.wom.refresh_group_ranks(55)) is None
+    assert stored == []

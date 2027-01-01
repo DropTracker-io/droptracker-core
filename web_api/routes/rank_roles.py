@@ -2,8 +2,8 @@
 
   GET  /api/v1/groups/{id}/rank-roles        the editor's whole state
   PUT  /api/v1/groups/{id}/rank-roles        save (``?dry_run=1`` previews only)
-  POST /api/v1/groups/{id}/rank-roles/sync   "Sync now": a full pass that also
-                                             lets held-back removals through
+  POST /api/v1/groups/{id}/rank-roles/sync   "Sync now": re-read the ranks from
+                                             WiseOldMan, then a full pass
 
 The settings are one JSON row (``rank_role_sync``), not registry fields, so
 the generic config PATCH never sees them. This route only stores them and asks
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 from quart import Blueprint, jsonify, request
 
@@ -64,6 +65,17 @@ def _cached_roles(guild_id):
     return None
 
 
+def _rank_meta(wom_id) -> dict:
+    from utils.clan_ranks import read_rank_meta
+
+    return read_rank_meta(wom_id)
+
+
+def _ranks_age(wom_id) -> float:
+    fetched = _rank_meta(wom_id).get("fetched_at")
+    return time.time() - fetched if fetched else float("inf")
+
+
 def _group_facts(s, group_id: int):
     from db.models import Group
 
@@ -108,7 +120,7 @@ def _payload(s, group_id: int, config=None) -> dict:
     rank_map = rr.read_rank_map(group.wom_id)
     names = [name for _, name in roster]
     counts = rr.rank_counts(names, rank_map or {})
-    linked_counts = rr.rank_counts(
+    linked_counts = rr.linked_rank_counts(
         [name for did, name in roster if rr._snowflake(did)], rank_map or {})
     # Ranks with no members are listed only when the leader already placed
     # them, so the list is this clan's ranks, not all ~270.
@@ -128,8 +140,12 @@ def _payload(s, group_id: int, config=None) -> dict:
         # look at absent members again, so its own count drops to 0.
         absent &= {rr._snowflake(d) for d, _ in roster}
         status = {**status, "not_in_server": len(absent)} if status else status
+    meta = _rank_meta(group.wom_id)
     return {
         "group_id": group_id,
+        # When we last read the ranks, and when the group last changed on WOM.
+        "ranks_fetched_at": meta.get("fetched_at"),
+        "wom_updated_at": meta.get("wom_updated_at"),
         "guild_linked": bool(guild_id),
         "wom_linked": bool(group.wom_id),
         "has_rank_data": rank_map is not None,
@@ -169,6 +185,19 @@ async def put_rank_roles(group_id: int):
     user_id = current_user_id()
     body = await json_body()
     dry_run = str(request.args.get("dry_run") or "").lower() in ("1", "true", "yes")
+
+    def _wom_id():
+        with db_session() as s:
+            assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
+            return _group_facts(s, group_id)[0].wom_id
+
+    if dry_run:
+        # A preview is a leader checking who gets what: read the ranks first
+        # if ours are old. A group with the sync off is otherwise up to 12
+        # hours behind when it is set up.
+        wom_id = await asyncio.to_thread(_wom_id)
+        if wom_id and _ranks_age(wom_id) >= _rr().RANK_REFRESH_ACTIVE_SECONDS:
+            await _rr().refresh_ranks(wom_id)
 
     def _run():
         from db.models import AuditLog
@@ -229,6 +258,23 @@ async def sync_rank_roles(group_id: int):
             assert_group_permission(s, user_id, group_id, "settings.edit", manageable_guild_ids(user_id))
             if not rr.load_config_row(s, group_id)["enabled"]:
                 abort_problem(409, "Rank roles are off", "Turn rank roles on and save first.")
-        return {"ok": bool(rr.request_sync(group_id, "force"))}
+            return _group_facts(s, group_id)[0].wom_id
 
-    return private_no_store(jsonify(await asyncio.to_thread(_run)))
+    def _finish(mode):
+        with db_session() as s:
+            return bool(_rr().request_sync(group_id, mode)), _payload(s, group_id)
+
+    wom_id = await asyncio.to_thread(_run)
+    refreshed, changed = False, 0
+    if wom_id:
+        if _ranks_age(wom_id) < _rr().MANUAL_REFRESH_GAP_SECONDS:
+            refreshed = True
+        else:
+            result = await _rr().refresh_ranks(wom_id)
+            refreshed, changed = result is not None, result or 0
+    # "force" lets a mass change through on the leader's word. Ranks that
+    # changed this second are ones they haven't seen, so those go through the
+    # guard; pressing again applies them.
+    ok, panel = await asyncio.to_thread(_finish, "full" if changed else "force")
+    return private_no_store(jsonify({
+        "ok": ok, "refreshed": refreshed, "ranks_changed": changed, "panel": panel}))

@@ -517,3 +517,55 @@ def test_empty_clock_resets_when_the_rank_returns(harness, monkeypatch):
     clock[0] += 60
     _run(rr.sync_group(_bot(http), 7, "full"))
     assert "owner" not in harness["redis"].h.get(rr.empty_key(7), {})
+
+
+# --------------------------------------------------------------------------- #
+# Fresh ranks from WiseOldMan (ticket #626, bug #330)
+# --------------------------------------------------------------------------- #
+def test_held_back_swaps_leave_members_with_one_role(harness):
+    roster = [(f"2000000000000001{i:02d}", f"P{i}") for i in range(20)]
+    members = {did: [R_GENERAL] for did, _ in roster}
+    harness["ranks"] = {f"p{i}": "general" for i in range(20)}
+    harness["ctx"] = _ctx(_cfg(), roster)
+    http = FakeHttp(_guild_roles(), members)
+    _run(rr.sync_group(_bot(http), 7, "full"))
+    harness["ranks"] = {f"p{i}": "recruit" for i in range(20)}
+    status = _run(rr.sync_group(_bot(http), 7, "changed"))
+    assert status["state"] == "held_back" and status["held_back"] == 20
+    assert http.calls == []
+    _run(rr.sync_group(_bot(http), 7, "force"))
+    assert all(held == [R_RECRUIT] for held in members.values())
+
+
+def test_linked_counts_cover_linked_names_only():
+    assert rr.linked_rank_counts(["Bravo", "Foxtrot"], {"bravo": "general", "zed": "general"}) == {
+        "general": 1, "member": 1}
+
+
+def test_ranks_are_read_more_often_while_they_are_moving():
+    now = 1_000_000
+    assert rr.refresh_due({}, now)
+    quiet = {"fetched_at": now - 6 * 60, "changed_at": None}
+    assert not rr.refresh_due(quiet, now)
+    assert rr.refresh_due({**quiet, "fetched_at": now - rr.RANK_REFRESH_SECONDS}, now)
+    assert rr.refresh_due({**quiet, "changed_at": now - 6 * 60}, now)
+    assert not rr.refresh_due({**quiet, "changed_at": now - rr.RANK_ACTIVE_WINDOW_SECONDS}, now)
+
+
+def test_scheduled_reads_skip_blocked_groups_and_report_changes(monkeypatch):
+    import utils.clan_ranks as clan_ranks
+
+    states = {1: {"state": "ok"}, 2: {"state": "missing_permission"}, 3: None, 4: {"state": "ok"}}
+    asked = []
+
+    async def refresh(wom_id):
+        asked.append(wom_id)
+        return {10: 5, 30: 0, 40: None}[wom_id]
+
+    monkeypatch.setattr(rr, "_group_wom_ids", lambda gids: {g: g * 10 for g in gids})
+    monkeypatch.setattr(rr, "read_status", states.get)
+    monkeypatch.setattr(rr, "_claim_refresh", lambda gid: True)
+    monkeypatch.setattr(rr, "refresh_ranks", refresh)
+    monkeypatch.setattr(clan_ranks, "read_rank_meta", lambda wom: {})
+    assert _run(rr.refresh_due_groups([1, 2, 3, 4], 1_000_000)) == [1]
+    assert asked == [10, 30, 40]

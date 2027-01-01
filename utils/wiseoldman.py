@@ -862,6 +862,10 @@ async def fetch_group_members(
                         print(f"Updated player name for {old_name} to {restored}")
                         existing_player.player_name = restored
                         session.commit()
+                    # Ranks are looked up by OUR name for the account, which
+                    # can be ahead of WOM's after a rename.
+                    if player_name in rank_map and existing_player.player_name:
+                        rank_map[existing_player.player_name] = rank_map.pop(player_name)
                 else:
                     # No player found by WOM ID. A stale wom_id (e.g. after an RSN change
                     # that created a new WOM identity) would cause the sync to incorrectly
@@ -933,10 +937,10 @@ async def fetch_group_members(
                     session.rollback()
             if rank_map:
                 # Cosmetic, and never worth costing the caller its member list:
-                # store_group_ranks swallows its own failures.
-                from utils.clan_ranks import store_group_ranks
+                # store_fetched_ranks swallows its own failures.
+                from utils.clan_ranks import store_fetched_ranks
 
-                store_group_ranks(wom_group_id, rank_map)
+                store_fetched_ranks(wom_group_id, rank_map, getattr(details, "updated_at", None))
             if type_map:
                 from utils.clan_ranks import store_group_account_types
 
@@ -954,6 +958,55 @@ async def fetch_group_members(
     except Exception as e:
         print("Couldn't find WOM group members... Error:", e)
         return []
+
+def _names_by_wom_id(wom_ids) -> Dict[int, str]:
+    """Our current name for each tracked WOM player id."""
+    from db.models.base import Session as _Session
+
+    s = _Session()
+    try:
+        rows = s.query(Player.wom_id, Player.player_name).filter(Player.wom_id.in_(list(wom_ids))).all()
+        return {int(wom_id): name for wom_id, name in rows if name}
+    finally:
+        s.rollback()
+        s.close()
+
+
+async def refresh_group_ranks(wom_group_id: int) -> Optional[int]:
+    """Re-read only a group's clan ranks: one WOM call, no membership, player
+    or Discord writes. Cheap enough for the rank role sync to run between full
+    member syncs (services/rank_roles). Returns how many members' ranks
+    changed, or None when nothing usable came back (the cache is untouched)."""
+    if _group_in_404_backoff(wom_group_id) or not await limiter.wait():
+        return None
+    await client.start()
+    _log_wom_call("groups.get_details", id=wom_group_id, ranks_only=True)
+    result = await client.groups.get_details(wom_group_id)
+    if not result.is_ok:
+        if _is_not_found(result):
+            _record_group_404(wom_group_id)
+        return None
+    details = result.unwrap()
+    members = details.memberships or []
+    _, expected = _extract_group_metadata(details)
+    if not members or (expected is not None and len(members) < expected):
+        return None  # a short list would read as people losing their rank
+    try:
+        names = await asyncio.to_thread(_names_by_wom_id, [m.player_id for m in members])
+    except Exception as e:
+        # Without our names a renamed member would look unranked.
+        logger.warning("Rank refresh for WOM group %s: name lookup failed: %s", wom_group_id, e)
+        return None
+    ranks = {}
+    for member in members:
+        name = names.get(member.player_id) or getattr(getattr(member, "player", None), "display_name", None)
+        role = getattr(member, "role", None)
+        if name and role is not None:
+            ranks[name] = getattr(role, "value", role)
+    from utils.clan_ranks import store_fetched_ranks
+
+    return store_fetched_ranks(wom_group_id, ranks, getattr(details, "updated_at", None))
+
 
 def _wom_name_is_stale(player, wom_name, player_obj) -> bool:
     """Whether WOM's name for this row is one the plugin has proven it left

@@ -139,3 +139,33 @@ def test_rank_lookup_never_raises_when_redis_is_down(monkeypatch):
     monkeypatch.setattr(clan_ranks, "_redis", boom)
     assert clan_ranks.rank_for_player(42, "Beast Owned") is None
     assert clan_ranks.store_group_ranks(42, {"Beast Owned": "owner"}) == 0
+
+
+class _FetchRedis(_FakeRedis):
+    def hgetall(self, key):
+        return dict(self.data.get(key, {}))
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def setex(self, key, _ttl, value):
+        self.data[key] = value
+
+
+def test_fetched_ranks_count_changes_and_remember_when(monkeypatch):
+    from datetime import datetime
+
+    fake = _FetchRedis()
+    monkeypatch.setattr(clan_ranks, "_redis", lambda: fake)
+    # First fill of a cold cache: not a re-rank.
+    clan_ranks.store_fetched_ranks(42, {"A": "diamond", "B": "ruby"}, datetime(2027, 1, 1))
+    meta = clan_ranks.read_rank_meta(42)
+    assert meta["fetched_at"] and meta["changed_at"] is None
+    assert meta["wom_updated_at"] == 1798761600  # naive WOM times are UTC
+    assert clan_ranks.store_fetched_ranks(42, {"A": "diamond", "B": "ruby"}) == 0
+    assert clan_ranks.store_fetched_ranks(42, {"A": "achiever", "B": "member"}) == 2
+    assert clan_ranks.read_rank_meta(42)["changed_at"]
+    # Nothing usable: the cache and its age stay as they were.
+    before = dict(fake.data)
+    assert clan_ranks.store_fetched_ranks(42, {}) == 0
+    assert fake.data == before
