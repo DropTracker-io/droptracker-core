@@ -11,13 +11,21 @@ for a few minutes; the website trades it for a session that opens this one
 account's clips and nothing else. The hash itself never goes into an address:
 it never changes, and addresses end up in histories and logs.
 
+**From a Discord post.** A video posted to a clan's Discord comes with a link
+to the viewer (:func:`share_key`). Whoever has the link may watch that one
+clip, the version without other players' names and chat, and nothing else:
+no list, no video file, no deleting. The link lasts as long as the clip.
+
 A clip without an owner stays that way when somebody claims the account later.
 They did not make it, so it is not in their list; the game account's own link
 still opens it.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
+import os
 import re
 import secrets
 
@@ -110,3 +118,55 @@ def guest_player(rc, token) -> int | None:
         return None
     player_id = rc.get(_key(_GUEST, token))
     return None if player_id is None else int(player_id)
+
+
+# --------------------------------------------------------------------------- #
+# The link in a Discord post
+# --------------------------------------------------------------------------- #
+_SHARE = re.compile(r"[A-Za-z0-9_-]{22}")
+
+
+def _share_secret() -> bytes:
+    """What the links are signed with. Made the first time, then kept beside
+    the clips, where both service accounts read it and nobody else does."""
+    path = os.path.join(clips.CLIP_ROOT, "share.key")
+    for _ in range(2):
+        try:
+            with open(path, "rb") as f:
+                secret = f.read()
+            if len(secret) >= 32:
+                return secret
+        except FileNotFoundError:
+            pass
+        clips._open_dir(clips.CLIP_ROOT)
+        part = f"{path}.{os.getpid()}.part"
+        with open(part, "wb") as f:
+            f.write(secrets.token_bytes(32))
+        os.chmod(part, 0o660)
+        try:
+            os.link(part, path)  # Never over one that another process just made.
+        except FileExistsError:
+            pass
+        finally:
+            os.unlink(part)
+    raise OSError("the key for clip links cannot be read")
+
+
+def share_key(clip_id: str) -> str:
+    """The second half of a clip's link. Cannot be guessed from the id."""
+    if not clips.CLIP_ID.fullmatch(clip_id):
+        raise ValueError("not a clip id")
+    signed = hmac.new(_share_secret(), b"clipshare:" + clip_id.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(signed)[:22].decode()
+
+
+def shared_clip(s, clip_id: str, key):
+    """The clip a link is for, or None."""
+    from db.models import PlayerClip
+
+    if (not isinstance(key, str) or not _SHARE.fullmatch(key) or not isinstance(clip_id, str)
+            or not clips.CLIP_ID.fullmatch(clip_id)):
+        return None
+    if not hmac.compare_digest(key, share_key(clip_id)):
+        return None
+    return s.get(PlayerClip, clip_id)

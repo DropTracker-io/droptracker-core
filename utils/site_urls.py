@@ -96,3 +96,9 @@ def group_link(group_name, group_id) -> str:
 def npc_link(npc_name, npc_id) -> str:
     """Discord-markdown link to an NPC page."""
     return f"[{npc_name}]({npc_url(npc_id)})"
+
+
+def shared_clip_url(clip_id, key) -> str:
+    """The 3D viewer for one clip, open to whoever has the link
+    (``db.clip_access.share_key``)."""
+    return f"{WEBSITE_URL}/clips/shared/{_seg(clip_id)}/{_seg(key)}"

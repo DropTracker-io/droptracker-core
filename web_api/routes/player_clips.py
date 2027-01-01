@@ -15,6 +15,10 @@ and whoever comes from the game with a link for that account (``db.clip_access``
 
   POST   /api/v1/clips/link                   -> trade a link's code for a session
 
+  GET    /api/v1/clips/shared/{clipId}/{key}        -> a clip from a Discord post's link
+  POST   /api/v1/clips/shared/{clipId}/{key}/open   -> prepare it for the viewer
+  GET    /api/v1/clips/shared/{clipId}/{key}/bundle -> the playable file, without names
+
   GET    /api/v1/admin/clips                  -> every clip (site staff)
   GET    /api/v1/admin/clips/overview         -> totals, videos, rented machines
 
@@ -286,6 +290,58 @@ async def get_my_clip_video_file(clip_id: str):
         return path
 
     response = await send_file(await _with_clip(clip_id, _find), mimetype="video/mp4")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return private_no_store(response)
+
+
+# --------------------------------------------------------------------------- #
+# From the link in a Discord post: no sign-in, this one clip, never the names
+# --------------------------------------------------------------------------- #
+async def _with_shared(clip_id: str, key: str, work):
+    def _run():
+        with db_session() as s:
+            clip = access.shared_clip(s, clip_id, key)
+            if clip is None:
+                abort_problem(404, "Not found", "No such clip.")
+            try:
+                return work(s, clip)
+            except clips.ClipError as refused:
+                abort_problem(refused.status, "Not available", refused.message,
+                              extra={"code": refused.code})
+
+    return await asyncio.to_thread(_run)
+
+
+def _shared(clip, state: dict) -> dict:
+    """Whose clip it is stays out: the link is for watching."""
+    return {k: v for k, v in _detail(clip, state).items() if k != "player_id"}
+
+
+@player_clips_bp.get("/clips/shared/<clip_id>/<key>")
+async def get_shared_clip(clip_id: str, key: str):
+    payload = await _with_shared(
+        clip_id, key, lambda s, clip: _shared(clip, clips.clip_state(clip.player_id, clip.id)))
+    return private_no_store(jsonify(payload))
+
+
+@player_clips_bp.post("/clips/shared/<clip_id>/<key>/open")
+async def open_shared_clip(clip_id: str, key: str):
+    payload = await _with_shared(
+        clip_id, key, lambda s, clip: _shared(clip, clips.request_conversion(s, clip)))
+    return private_no_store(jsonify(payload))
+
+
+@player_clips_bp.get("/clips/shared/<clip_id>/<key>/bundle")
+async def get_shared_clip_bundle(clip_id: str, key: str):
+    def _find(s, clip):
+        if clips.clip_state(clip.player_id, clip.id)["state"] != "ready":
+            abort_problem(409, "Not ready", "This clip has not been prepared yet.",
+                          extra={"code": "not_ready"})
+        path = clips.clip_path(clip.player_id, clip.id, ".bundle.gz")
+        clips.watched(path)
+        return path
+
+    response = await send_file(await _with_shared(clip_id, key, _find), mimetype="application/gzip")
     response.headers["X-Content-Type-Options"] = "nosniff"
     return private_no_store(response)
 

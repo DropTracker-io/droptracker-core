@@ -161,3 +161,39 @@ async def test_the_plugin_needs_the_name_and_the_hash(root, s, rc, monkeypatch):
     for body in ({"player_name": "Mine"}, {"acc_hash": "111"}, {"player_name": "Mine", "acc_hash": "-1"}):
         assert (await ask(**body)).status_code == 422
     assert (await client.post("/player/clips/link", data=b"junk")).status_code == 422
+
+
+# -- the link in a Discord post ---------------------------------------------- #
+async def test_a_discord_link_opens_one_clip_without_names(root, s, web):  # noqa: F811
+    client, viewer = web
+    viewer.id = None
+    clip_id = pc.store_clip(s, player(s, 2), raw([DROP]), custom=False)
+    other = pc.store_clip(s, player(s, 1), raw([DROP]), custom=True)
+    key = ca.share_key(clip_id)
+    assert len(key) == 22 and key == ca.share_key(clip_id) != ca.share_key(other)
+    assert (root / "share.key").stat().st_size == 32
+    url = f"/api/v1/clips/shared/{clip_id}/{key}"
+
+    body = await (await client.get(url)).get_json()
+    assert body["state"] == "stored" and "player_id" not in body
+    assert body["moments"] == [{"type": "DROP", "name": "Drop: Eternal crystal"}]
+    assert (await client.get(url + "/bundle")).status_code == 409
+    assert (await (await client.post(url + "/open")).get_json())["state"] == "waiting"
+    (root / "2" / f"{clip_id}.bundle.gz").write_bytes(b"\x1f\x8bplay")
+    (root / "2" / f"{clip_id}.group.bundle.gz").write_bytes(b"\x1f\x8bnames")
+    r = await client.get(url + "/bundle")
+    assert await r.get_data() == b"\x1f\x8bplay", "never the version with names"
+    assert r.headers["Cache-Control"] == "private, no-store"
+
+    wrong = key[:-1] + ("A" if key[-1] != "A" else "B")
+    for path in (f"{clip_id}/{wrong}", f"{other}/{key}", f"{clip_id}/{key[:10]}", f"junk/{key}"):
+        for tail, method in (("", "GET"), ("/bundle", "GET"), ("/open", "POST")):
+            assert (await client.open(f"/api/v1/clips/shared/{path}{tail}", method=method)).status_code == 404
+    assert (await client.get(f"/api/v1/me/clips/{clip_id}")).status_code in (401, 404), "the link signs nobody in"
+
+    from db.models import PlayerClip
+
+    s.delete(s.get(PlayerClip, clip_id))
+    s.commit()
+    assert (await client.get(url)).status_code == 404, "the link ends with the clip"
+
