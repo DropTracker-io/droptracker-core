@@ -142,7 +142,9 @@ def _share_secret() -> bytes:
         part = f"{path}.{os.getpid()}.part"
         with open(part, "wb") as f:
             f.write(secrets.token_bytes(32))
-        os.chmod(part, 0o660)
+        # The bots make it and the Web API reads it, and they share no group.
+        # CLIP_ROOT keeps other accounts out.
+        os.chmod(part, 0o644)
         try:
             os.link(part, path)  # Never over one that another process just made.
         except FileExistsError:

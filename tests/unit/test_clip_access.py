@@ -172,6 +172,7 @@ async def test_a_discord_link_opens_one_clip_without_names(root, s, web):  # noq
     key = ca.share_key(clip_id)
     assert len(key) == 22 and key == ca.share_key(clip_id) != ca.share_key(other)
     assert (root / "share.key").stat().st_size == 32
+    assert (root / "share.key").stat().st_mode & 0o004, "the other service account reads it too"
     url = f"/api/v1/clips/shared/{clip_id}/{key}"
 
     body = await (await client.get(url)).get_json()
