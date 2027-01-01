@@ -11,6 +11,9 @@ it. Where the message cannot be changed at all (it was a Components V2 message
 already, or Discord refuses the edit) the video is sent as a reply that pings
 nobody.
 
+Every way of adding it also adds a button that opens the clip in the website's
+3D viewer (``post["viewer"]``); a message that takes no buttons goes without.
+
 A screenshot shown inside the embed is an uploaded file that Discord leaves
 out of the message's ``attachments``, so an edit cannot name it to keep it. It
 is fetched and uploaded again in the same edit instead.
@@ -106,7 +109,7 @@ async def _take_screenshot(message, embeds: list, files: dict) -> str | None:
     return f"attachment://{clip_card.SHOT}{ending}"
 
 
-async def _arranged(message, layout: str, locale: str) -> tuple[dict, dict] | None:
+async def _arranged(message, layout: str, locale: str, viewer: str | None = None) -> tuple[dict, dict] | None:
     """``(payload, files)`` of the edit for the clan's layout.
 
     None when that is no different from the video above the post, or it cannot
@@ -127,7 +130,7 @@ async def _arranged(message, layout: str, locale: str) -> tuple[dict, dict] | No
     if layout == "switch_button" and not shot.startswith("attachment://"):
         return None
     try:
-        return clip_card.build(message, embeds, shot, layout, locale), files
+        return clip_card.build(message, embeds, shot, layout, locale, viewer), files
     except clip_card.DoesNotFit:
         return None
 
@@ -170,6 +173,12 @@ def _outdated(message, path: str) -> bool:
     there = [a.get("size") for a in message.get("attachments") or [] if a.get("filename") == FILE_NAME]
     return (not int(message.get("flags") or 0) & _COMPONENTS_V2
             and any(size and size != os.path.getsize(path) for size in there))
+
+
+def _buttons(message, post: dict, locale: str) -> dict:
+    """The part of an edit that adds the viewer's button to a post that is not a card."""
+    rows = clip_card.with_viewer(message, post.get("viewer"), locale)
+    return {} if rows is None else {"components": rows}
 
 
 def _size(url: str) -> int:
@@ -227,14 +236,22 @@ async def add_video(http, post: dict) -> None:
 
     if not int(message.get("flags") or 0) & _COMPONENTS_V2:
         try:
-            arranged = await _arranged(message, post.get("layout"), post.get("locale") or "en")
+            locale = post.get("locale") or "en"
+            arranged = await _arranged(message, post.get("layout"), locale, post.get("viewer"))
             embeds, pictures = await _own_pictures(message)
         except (OSError, ValueError) as exc:  # Never risk the screenshot: reply.
             print(f"clip videos: screenshot of message {message_id} not read: {exc}")
         else:
             attached = [{"id": a["id"]} for a in message.get("attachments") or []]
-            edits = [(*arranged, ())] if arranged else []
-            edits.append(({"embeds": embeds} if pictures else {}, pictures, attached))
+            buttons = _buttons(message, post, locale)
+            plain = {"embeds": embeds} if pictures else {}
+            edits = []
+            if arranged:  # A card has the button in it already.
+                payload, files = arranged
+                edits.append((payload if "components" in payload else {**payload, **buttons}, files, ()))
+            edits.append(({**plain, **buttons}, pictures, attached))
+            if buttons:  # A message that takes no buttons still gets its video.
+                edits.append((plain, pictures, attached))
             for payload, files, keep in edits:
                 edited, status = await _status_of(_upload(
                     lambda payload, files: http.edit_message(payload, channel, message_id, files=files),
@@ -252,7 +269,9 @@ async def add_video(http, post: dict) -> None:
         lambda payload, files: http.create_message(payload, channel, files=files),
         {"message_reference": {"message_id": message_id, "fail_if_not_exists": True},
          "allowed_mentions": {"parse": [], "replied_user": False},
-         "nonce": f"clip-{post['id']}", "enforce_nonce": True}, post["path"]))
+         "nonce": f"clip-{post['id']}", "enforce_nonce": True,
+         **({"components": [clip_card.viewer_row(post["viewer"], post.get("locale") or "en")]}
+            if post.get("viewer") else {})}, post["path"]))
     if not sent:
         raise RuntimeError(f"Discord refused the video (HTTP {status})")
 

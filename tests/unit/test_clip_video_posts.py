@@ -410,3 +410,50 @@ async def test_a_remade_video_shows_itself_on_a_card_showing_the_screenshot(post
     await posts.add_video(http, {**post, "replace": True})
     assert [c[0] for c in http.calls] == ["edit"]
     assert shown(http.calls[0][1]["components"]) == ["clip.mp4"]
+
+
+# -- the button that opens the website's viewer ------------------------------ #
+VIEWER = "https://www.droptracker.io/clips/shared/20261231134112-9a70fa6b/" + "k" * 22
+
+
+def links(payload):
+    return [c.get("url") for c in posts.clip_card._walk(payload.get("components") or []) if c.get("type") == 2]
+
+
+@pytest.mark.parametrize("layout", ["video_above", "both_above", "video_inside", "switch_button"])
+async def test_every_layout_gets_the_viewer_button(post, png, layout):
+    http = Http({"id": "20", "embeds": [EMBED]})
+    await posts.add_video(http, {**post, "layout": layout, "locale": "nl", "viewer": VIEWER})
+    (kind, payload, names, video), = http.calls
+    assert kind == "edit" and links(payload)[-1] == VIEWER
+    labels = [c["label"] for c in posts.clip_card._walk(payload["components"]) if c.get("type") == 2]
+    assert labels == (["Toon screenshot"] if layout == "switch_button" else []) + ["Openen in 3D-viewer"]
+
+
+async def test_the_viewer_button_stays_through_a_swap(post, png, button):
+    payload, names = await _edit_with(post, {"id": "20", "embeds": [EMBED]}, "switch_button", viewer=VIEWER)
+    http = Clicked(payload, names)
+    for label in ("Show video", "Show screenshot"):
+        await button.answer(http, 1, CLICK)
+        row = [c for c in posts.clip_card._walk(http.payload["components"]) if c["type"] == 2]
+        assert [(b["label"], b.get("url")) for b in row] == [(label, None), ("Open in 3D viewer", VIEWER)]
+
+
+async def test_a_message_that_takes_no_buttons_still_gets_its_video(post):
+    class NoButtons(Http):
+        async def edit_message(self, payload, channel, message_id, files=None):
+            self.edit = 400 if "components" in payload else None
+            return await super().edit_message(payload, channel, message_id, files)
+
+    http = NoButtons({"id": "20", "content": "hi", "components": [
+        {"type": 1, "components": [{"type": 2, "style": 5, "label": "Site", "url": "https://x"}]}]})
+    await posts.add_video(http, {**post, "viewer": VIEWER})
+    first, second = http.calls
+    assert links(first[1]) == ["https://x", VIEWER] and "components" not in second[1]
+
+
+async def _edit_with(post, message, layout, **more):
+    http = Http(message)
+    await posts.add_video(http, {**post, "layout": layout, "locale": "en", **more})
+    (kind, payload, names, video), = http.calls
+    return payload, names

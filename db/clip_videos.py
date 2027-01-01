@@ -383,6 +383,19 @@ def job_failed(s, render_id: int, reason: str, now: datetime | None = None) -> N
 # --------------------------------------------------------------------------- #
 # 4. Delivery bookkeeping (the Discord calls are in services/clip_video_posts)
 # --------------------------------------------------------------------------- #
+def _viewer_link(clip_id: str) -> str | None:
+    """The link that opens the clip in the website's viewer, for the post's
+    button. A post does without rather than fail."""
+    from db import clip_access
+    from utils.site_urls import shared_clip_url
+
+    try:
+        return shared_clip_url(clip_id, clip_access.share_key(clip_id))
+    except (OSError, ValueError) as exc:
+        print(f"clip videos: no viewer link for {clip_id}: {exc}")
+        return None
+
+
 def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
     """Messages whose video is ready. Settles the ones that will not get one."""
     from db.models import ClipPost, PlayerClip
@@ -407,6 +420,7 @@ def deliverable(s, now: datetime, limit: int = 5) -> list[dict]:
                 out.append({"id": post.id, "channel_id": post.channel_id,
                             "message_id": post.message_id, "path": video_path(render),
                             "replace": post.status == "remake",
+                            "viewer": _viewer_link(post.clip_id),
                             "layout": group_config.get(s, post.group_id, LAYOUT_SETTING),
                             "locale": group_locale(s, post.group_id)})
         elif now - post.created_at > VIDEO_WAIT + CLIP_WAIT:

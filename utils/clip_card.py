@@ -8,6 +8,9 @@ the finished post into one that looks like its embed:
 * ``video_inside``: the screenshot above, the video in the post;
 * ``switch_button``: one of the two in the post, and a button that swaps them.
 
+Every post with a video also gets a button that opens the clip in the
+website's 3D viewer (:func:`viewer_row`), next to the swap button if it has one.
+
 This cannot be undone on Discord's side, so whatever edits a post afterwards
 has to come through here too (:func:`with_embed`, :func:`with_note`). Nothing
 in this file talks to Discord or the database.
@@ -35,6 +38,7 @@ BUTTON = "clip_view"
 HISTORY = frozenset(tr("History", locale) for locale in LOCALES)
 
 V2 = 1 << 15
+LINK, MAX_ROWS = 5, 5
 ROW, BUTTON_TYPE, SECTION, TEXT, THUMBNAIL, GALLERY, CONTAINER = 1, 2, 9, 10, 11, 12, 17
 MAX_COMPONENTS = 40
 MAX_TEXT = 4000
@@ -143,18 +147,43 @@ def _switch(showing_video: bool, locale: str, shot: str) -> dict:
         {"type": BUTTON_TYPE, "style": 2, "label": label, "custom_id": f"{BUTTON}:{locale}:{shot}"}]}
 
 
-def build(message: dict, embeds: list, shot: str, layout: str, locale: str = "en") -> dict:
+def _viewer(url: str, locale: str) -> dict:
+    return {"type": BUTTON_TYPE, "style": LINK, "label": tr("Open in 3D viewer", locale), "url": url}
+
+
+def viewer_row(url: str, locale: str = "en") -> dict:
+    """A row with the button that opens the clip in the website's viewer."""
+    return {"type": ROW, "components": [_viewer(url, locale)]}
+
+
+def with_viewer(message: dict, url: str | None, locale: str = "en") -> list | None:
+    """The buttons of a post that is not a card, with the viewer's added.
+    None if there is no link, no room, or it has one already."""
+    rows = _clean(message.get("components") or [])
+    if (not url or len(rows) >= MAX_ROWS or any(r.get("type") != ROW for r in rows)
+            or any(c.get("url") == url for c in _walk(rows))):
+        return None
+    return [*rows, viewer_row(url, locale)]
+
+
+def build(message: dict, embeds: list, shot: str, layout: str, locale: str = "en",
+          viewer: str | None = None) -> dict:
     """The edit that turns ``message`` into a card.
 
     ``embeds`` without the screenshot; ``shot`` is its URL (``attachment://``
-    for an upload). Raises :class:`DoesNotFit`.
+    for an upload); ``viewer`` the link for the viewer's button. Raises
+    :class:`DoesNotFit`.
     """
     video = _gallery(f"attachment://{VIDEO}")
     above, media = [], [video]
     if layout == "switch_button":
         media.append(_switch(True, locale, _file_name(shot)))
+        if viewer:
+            media[-1]["components"].append(_viewer(viewer, locale))
     else:
         above = [_gallery(shot)]
+        if viewer:
+            media.append(viewer_row(viewer, locale))
     parts = [_text(message["content"])] if (message.get("content") or "").strip() else []
     parts += above
     if embeds:
@@ -294,7 +323,9 @@ def swapped(message: dict) -> list:
     for shot in shots:
         to_video = shown != VIDEO
         gallery["items"] = [{"media": {"url": f"attachment://{VIDEO if to_video else shot}"}}]
-        part["components"] = _switch(to_video, locale, shot)["components"]
+        # Only the swap button is new: the viewer's stays beside it.
+        part["components"] = [_switch(to_video, locale, shot)["components"][0] if button_locale(b.get("custom_id"))
+                              else b for b in part["components"]]
         edits.append(copy.deepcopy(_payload(parts)))
     return edits
 
