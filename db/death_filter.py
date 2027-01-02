@@ -12,13 +12,20 @@ Like ``db.notification_blacklist``, this is **one rule read by two gates** —
 setting also affects deaths already sitting in the queue, and the two gates
 cannot drift apart.
 
-**Default: safe deaths are NOT announced.** A group turns them back on with
-``notify_deaths_safe``. This matches Dink's default and is a deliberate change
-from the old behaviour of announcing every death.
+**Default: safe deaths are NOT announced.** Each sort has a switch
+(``SAFE_KIND_CONFIG_KEYS``, suggestion #313): raids, entry mode raids, the
+Gauntlet, minigames, and ``notify_deaths_safe`` for the rest. Last Man Standing
+and the PK tutor have theirs too (``ACTIVITY_CONFIG_KEYS``), matched by region
+and checked first.
 
-Some activities have a switch of their own (``ACTIVITY_CONFIG_KEYS``: Last Man
-Standing, the PK tutor), matched by region and checked first. One switch for
-every safe death made a group choose between raid wipes and an LMS flood.
+**A death that costs a hardcore account its status or a group life is always
+announced**, wherever it happened and whatever gear was worn, unless the group
+turns ``notify_deaths_hardcore`` off; it then follows the same rules as anyone
+else's.
+
+**The minimum value lost only judges deaths that put items at risk.** A safe
+death always loses 0 GP, so a minimum used to cancel the group's own "post
+these" switch (suggestion #289).
 
 Only group notifications are filtered. ``dm_death`` — the supporter's personal
 submission DM — is out of scope for the same reason it escapes the blacklist:
@@ -29,11 +36,35 @@ from __future__ import annotations
 
 from utils import death_regions
 
-#: Group config key. Truthy means "yes, still announce safe deaths".
+#: Group config key for safe deaths that are none of the sorts below (your own
+#: house, the clan hall, a place only the client knew was safe).
 SAFE_DEATH_CONFIG_KEY = "notify_deaths_safe"
 
-#: Group config key: deaths that lost less than this much GP are not
-#: announced (suggestion #289, Dink's "Min Lost Value"). 0 / unset = all.
+#: Sort of safe death -> the switch that announces it. Absent means off.
+SAFE_KIND_CONFIG_KEYS = {
+    death_regions.KIND_RAID: "notify_deaths_raids",
+    death_regions.KIND_RAID_ENTRY: "notify_deaths_raids_entry",
+    death_regions.KIND_GAUNTLET: "notify_deaths_gauntlet",
+    death_regions.KIND_MINIGAME: "notify_deaths_minigames",
+    death_regions.KIND_OTHER: SAFE_DEATH_CONFIG_KEY,
+}
+
+#: How each sort reads in a skip reason.
+SAFE_KIND_LABELS = {
+    death_regions.KIND_RAID: "raid death",
+    death_regions.KIND_RAID_ENTRY: "entry mode raid death",
+    death_regions.KIND_GAUNTLET: "Gauntlet death",
+    death_regions.KIND_MINIGAME: "minigame death",
+    death_regions.KIND_OTHER: "safe death",
+}
+
+#: Deaths that cost a hardcore account its status or a group life. Absent
+#: means ON (utils/group_config.ABSENT_DEFAULTS).
+HARDCORE_CONFIG_KEY = "notify_deaths_hardcore"
+
+#: Group config key: deaths that put items at risk but lost less than this
+#: much GP are not announced (suggestion #289, Dink's "Min Lost Value").
+#: 0 / unset = all.
 MIN_VALUE_CONFIG_KEY = "death_minimum_value"
 
 #: Per-activity switches, checked before the safe-death rule and instead of it:
@@ -106,21 +137,47 @@ def is_safe_death(data) -> bool:
     return death_regions.is_safe_region(data.get("region_id"))
 
 
-def announces_safe_deaths(db_session, group_id, world_type=None) -> bool:
-    """Whether this group asked to keep seeing safe deaths.
+def costs_hardcore(data) -> bool:
+    """Whether this death took a hardcore account's status or a group life.
+
+    The processor works it out (``costs_hardcore``). Without that, a client
+    calling a safe place dangerous is saying the account is hardcore."""
+    flag = parse_flag(data.get("costs_hardcore"))
+    if flag is not None:
+        return flag
+    return (parse_flag(data.get("is_safe_death")) is False
+            and death_regions.is_safe_region(data.get("region_id")))
+
+
+def safe_kind(data) -> str | None:
+    """Which sort of safe death this is, or ``None`` when items were at risk."""
+    kind = data.get("death_kind")
+    if kind in SAFE_KIND_CONFIG_KEYS:
+        return kind
+    return death_regions.safe_kind(data.get("region_id")) or (
+        death_regions.KIND_OTHER if is_safe_death(data) else None)
+
+
+def announces_kind(db_session, group_id, kind, world_type=None) -> bool:
+    """Whether this group asked to see this sort of safe death.
 
     A missing row means the default, which is *no*. A config read that fails
     is treated the same way rather than failing open: the alternative is that a
     transient database fault floods every group's feed with exactly the deaths
     they configured away.
     """
-    return _config_flag(db_session, group_id, SAFE_DEATH_CONFIG_KEY, world_type)
+    return _config_flag(db_session, group_id, SAFE_KIND_CONFIG_KEYS[kind], world_type)
+
+
+def announces_hardcore(db_session, group_id, world_type=None) -> bool:
+    """Whether hardcore losses are always announced here; on unless turned off."""
+    return _config_flag(db_session, group_id, HARDCORE_CONFIG_KEY, world_type)
 
 
 def announces_activity(db_session, group_id, activity, world_type=None) -> bool:
     """Whether this group asked to see deaths in this activity (``"lms"``).
 
-    Same reading as :func:`announces_safe_deaths`: no row, or a failed read,
+    Same reading as :func:`announces_kind`: no row, or a failed read,
     is *no*.
     """
     key = ACTIVITY_CONFIG_KEYS.get(activity)
@@ -136,9 +193,10 @@ def _config_flag(db_session, group_id, key, world_type) -> bool:
     # with Hardcore Worlds is answered from the main keys by gc.get.
     prefix = f"{world_type}_" if world_type in (SEASONAL_WORLD_TYPE, "hardcore") else ""
     try:
-        return gc.is_truthy(gc.get(db_session, group_id, f"{prefix}{key}"))
+        value = gc.get(db_session, group_id, f"{prefix}{key}")
     except Exception:
-        return False
+        value = None
+    return gc.is_truthy(gc.absent_default(key) if value is None else value)
 
 
 def _config_int(db_session, group_id, key, world_type) -> int:
@@ -178,20 +236,24 @@ def death_skip_reason(db_session, group_id, notification_type, data) -> str | No
     if not isinstance(data, dict):
         return None
     # An activity with its own switch is decided by that switch alone, safe
-    # or not, so turning safe deaths on for raids does not bring LMS back.
+    # or not, so turning minigames on does not bring LMS back.
     activity = death_regions.activity_for_region(data.get("region_id"))
     if activity is not None:
         if announces_activity(db_session, group_id, activity, data.get("world_type")):
             return None
         return f"{ACTIVITY_LABELS[activity]} death"
-    # The group's minimum covers every other death, safe or not.
+    world_type = data.get("world_type")
+    if costs_hardcore(data) and announces_hardcore(db_session, group_id, world_type):
+        return None
+    kind = safe_kind(data)
+    if kind is not None:
+        if announces_kind(db_session, group_id, kind, world_type):
+            return None
+        where = data.get("region_name") or data.get("location")
+        label = SAFE_KIND_LABELS[kind]
+        return f"{label} ({where})" if where else label
     minimum = below_minimum_value(db_session, group_id, data)
-    if minimum is not None:
-        lost = int(float(data.get("value_lost")))
-        return f"lost {lost:,} GP, below the {minimum:,} minimum"
-    if not is_safe_death(data):
+    if minimum is None:
         return None
-    if announces_safe_deaths(db_session, group_id, data.get("world_type")):
-        return None
-    where = data.get("region_name") or data.get("location")
-    return f"safe death ({where})" if where else "safe death"
+    lost = int(float(data.get("value_lost")))
+    return f"lost {lost:,} GP, below the {minimum:,} minimum"

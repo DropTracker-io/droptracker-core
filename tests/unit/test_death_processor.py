@@ -159,6 +159,37 @@ class TestNotificationPayload:
         assert is_safe_death(data) is True
 
 
+class TestRuleFields:
+    """What the death switches are decided on is worked out once, here."""
+
+    @staticmethod
+    def _facts(**over):
+        return _payload(is_safe_death=_ABSENT, carried_inv="4151:5:1000000", carried_worn="",
+                        **over)
+
+    def test_an_entry_mode_raid_is_queued_as_one(self):
+        _, data = _run(self._facts(region_id="15186", account_type_id="0", toa_raid_level="50"))
+        assert (data["death_kind"], data["costs_hardcore"]) == ("raid_entry", False)
+        _, data = _run(self._facts(region_id="12611", account_type_id="0", killer_npc_id="10833"))
+        assert data["death_kind"] == "raid_entry"
+        _, data = _run(self._facts(region_id="12611", account_type_id="0", raid_npcs="1,10812"))
+        assert data["death_kind"] == "raid_entry"
+
+    def test_the_chambers_cost_a_hardcore_group_but_not_a_hardcore_ironman(self):
+        row, data = _run(self._facts(region_id="12889", account_type_id="5"))
+        assert data["costs_hardcore"] is True and row["is_safe_death"] is False
+        row, data = _run(self._facts(region_id="12889", account_type_id="3"))
+        assert data["costs_hardcore"] is False and row["is_safe_death"] is True
+
+    def test_an_older_client_leaves_the_account_unknown(self):
+        _, data = _run(_payload(region_id="12889"))
+        assert (data["death_kind"], data["costs_hardcore"]) == ("raid", None)
+
+    def test_a_dangerous_death_has_no_kind(self):
+        _, data = _run(_payload())
+        assert data["death_kind"] is None
+
+
 class TestParsing:
     def test_na_becomes_absent_not_a_literal_name(self):
         # addFields writes "N/A" for anything the plugin had no value for.

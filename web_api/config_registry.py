@@ -543,19 +543,49 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "default": False,
         "seasonal": True,
     },
+    # What each switch covers is decided in db/death_filter.py (suggestion #313).
     {
-        "key": "notify_deaths_safe",
-        "label": "Notify safe deaths",
+        "key": "notify_deaths_hardcore",
+        "label": "Always notify hardcore losses",
         "category": "deaths",
         "type": "boolean",
-        "help": (
-            "Also announce deaths that cost nothing: raid and Gauntlet wipes, "
-            "Castle Wars, Soul Wars, Barbarian Assault, Nightmare Zone, your own "
-            "house. Off by default so the deaths channel shows the ones that hurt, "
-            "which also hides raid and Gauntlet wipes. Last Man Standing and the PK "
-            "tutor have their own switches below. Inferno and Fight Caves always "
-            "count as real deaths; mute those by blacklisting the region instead."
-        ),
+        "help": "Post every death that costs a hardcore ironman their status or a hardcore group a life, wherever it happens and whatever it was worth. The Chambers of Xeric are safe for a hardcore ironman but cost a hardcore group a life. Off: hardcore members follow the same rules as everyone else.",
+        "default": True,
+        "seasonal": True,
+    },
+    {
+        "key": "notify_deaths_raids",
+        "label": "Notify raid deaths",
+        "category": "deaths",
+        "type": "boolean",
+        "help": "Announce deaths in the Chambers of Xeric, Theatre of Blood and Tombs of Amascut. They cost no items, so the minimum value lost doesn't apply.",
+        "default": False,
+        "seasonal": True,
+    },
+    {
+        "key": "notify_deaths_raids_entry",
+        "label": "Notify entry mode raid deaths",
+        "category": "deaths",
+        "type": "boolean",
+        "help": "Announce deaths in entry mode raids. In the Tombs of Amascut this needs a plugin newer than 6.1.53; from an older one, an entry mode death counts as a normal raid death.",
+        "default": False,
+        "seasonal": True,
+    },
+    {
+        "key": "notify_deaths_gauntlet",
+        "label": "Notify Gauntlet deaths",
+        "category": "deaths",
+        "type": "boolean",
+        "help": "Announce deaths in the Gauntlet and the Corrupted Gauntlet.",
+        "default": False,
+        "seasonal": True,
+    },
+    {
+        "key": "notify_deaths_minigames",
+        "label": "Notify minigame deaths",
+        "category": "deaths",
+        "type": "boolean",
+        "help": "Announce deaths in minigames that cost nothing: Castle Wars, Soul Wars, Clan Wars, Barbarian Assault, Pest Control, Nightmare Zone and the like. Last Man Standing and the PK tutor have their own switches.",
         "default": False,
         "seasonal": True,
     },
@@ -564,10 +594,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "label": "Notify Last Man Standing deaths",
         "category": "deaths",
         "type": "boolean",
-        "help": (
-            "Announce deaths in Last Man Standing. Decided by this switch alone, "
-            "so you can keep safe deaths on for raids and still leave LMS out."
-        ),
+        "help": "Announce deaths in Last Man Standing. Decided by this switch alone, so you can keep minigame deaths on and still leave LMS out.",
         "default": False,
         "seasonal": True,
     },
@@ -584,6 +611,15 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "seasonal": True,
     },
     {
+        "key": "notify_deaths_safe",
+        "label": "Notify other safe deaths",
+        "category": "deaths",
+        "type": "boolean",
+        "help": "Announce the remaining deaths that cost nothing, such as in a player-owned house or the clan hall. The Inferno and Fight Caves always count as real deaths; mute those by blacklisting the region instead.",
+        "default": False,
+        "seasonal": True,
+    },
+    {
         "key": "channel_id_to_post_deaths",
         "label": "Deaths channel",
         "category": "deaths",
@@ -596,7 +632,7 @@ GROUP_CONFIG_FIELDS: List[Dict[str, Any]] = [
         "label": "Minimum value lost",
         "category": "deaths",
         "type": "int",
-        "help": "Only post deaths that cost at least this much GP, so free deaths (dying on purpose at the Chaos altar, say) stay out of the channel. 0 posts them all. Deaths in LMS and at the PK tutor follow their own switches instead.",
+        "help": "Only post deaths that cost at least this much GP, so deaths with nothing to lose (dying on purpose at the Chaos altar, say) stay out of the channel. 0 posts them all. Safe deaths follow their own switches instead, and hardcore losses always post unless you turn that off.",
         "default": 0,
         "min": 0,
         "seasonal": True,

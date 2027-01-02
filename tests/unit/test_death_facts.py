@@ -39,15 +39,68 @@ def split(keep, *rows):
 # Safe or dangerous
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("hardcore", [3, 5])
-def test_hardcore_minigame_deaths_are_safe(hardcore):
-    for region in (13658, 10588, 9520, 7257):  # LMS, PK tutor, Castle Wars, POH
+def test_pvp_minigame_deaths_are_safe_for_every_hardcore(hardcore):
+    for region in (13658, 10588, 9520, 8493, 9552):  # LMS, PK tutor, Castle Wars, Soul Wars, Fight Pit
         assert dr.classify_safe(region, hardcore) is True
+        assert dr.costs_hardcore(region, hardcore) is False
 
 
-def test_hardcore_raid_and_gauntlet_deaths_are_dangerous():
-    assert dr.classify_safe(12889, 3) is False  # CoX
-    assert dr.classify_safe(7512, 3) is False   # Gauntlet
-    assert dr.classify_safe(9023, 3) is False   # Vorkath
+@pytest.mark.parametrize("hardcore", [3, 5])
+def test_raids_gauntlet_and_the_open_world_cost_every_hardcore(hardcore):
+    for region in (12611, 15186, 7512, 9023):  # ToB, ToA, Gauntlet, Vorkath
+        assert dr.classify_safe(region, hardcore) is False
+        assert dr.costs_hardcore(region, hardcore) is True
+
+
+def test_what_only_a_hardcore_group_loses_a_life_to():
+    # CoX, Barbarian Assault, Nightmare Zone, own house, Inferno, Fight Caves
+    for region in (12889, 7508, 9033, 7257, 9043, 9551):
+        assert dr.costs_hardcore(region, 3) is False
+        assert dr.costs_hardcore(region, 5) is True
+    assert dr.classify_safe(12889, 3) is True and dr.classify_safe(12889, 5) is False
+    assert dr.costs_hardcore(10537, 3, pest_control=True) is False
+    assert dr.costs_hardcore(10537, 5, pest_control=True) is True
+
+
+def test_other_accounts_have_no_hardcore_loss():
+    for account in (None, "N/A", 0, 1, 2, 4, 6, "1"):
+        assert dr.costs_hardcore(9023, account) is False
+    assert dr.costs_hardcore("9023", "3") is True  # the payload sends strings
+
+
+# --------------------------------------------------------------------------- #
+# Which sort of safe death
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("region, kind", [
+    (12889, "raid"), (12611, "raid"), (15186, "raid"), (7512, "gauntlet"), (12127, "gauntlet"),
+    (9520, "minigame"), (9033, "minigame"), (10536, "minigame"), (7257, "other"), (6997, "other"),
+    (9023, None), (9043, None), (None, None), ("N/A", None),
+])
+def test_safe_kind(region, kind):
+    assert dr.safe_kind(region) == kind
+
+
+def test_every_safe_region_has_a_kind_and_no_other_does():
+    assert all(dr.safe_kind(r) for r in dr.SAFE_REGIONS)
+    assert dr.safe_kind(10537, pest_control=True) == "minigame"
+
+
+def test_theatre_entry_mode_is_read_from_its_npcs():
+    assert dr.safe_kind(12611, npc_ids=["10833"]) == "raid_entry"       # Verzik, entry
+    assert dr.safe_kind(13122, npc_ids=[None, "1", "10812"]) == "raid_entry"  # no killer, Bloat in the room
+    for other in (8388, 10868, 10813, 10847, 10770, 10791, 10822):       # normal and hard mode
+        assert dr.safe_kind(12611, npc_ids=[other]) == "raid"
+    assert dr.safe_kind(12611, npc_ids=["", None, "N/A"]) == "raid"
+
+
+def test_tombs_entry_mode_is_read_from_the_raid_level():
+    assert dr.safe_kind(15186, toa_raid_level="149") == "raid_entry"
+    assert dr.safe_kind(15186, toa_raid_level=0) == "raid_entry"
+    assert dr.safe_kind(15186, toa_raid_level="150") == "raid"
+    assert dr.safe_kind(15186, toa_raid_level=None) == "raid"   # plugin 6.1.53 and older
+    # The level means nothing elsewhere; the Chambers have no entry mode.
+    assert dr.safe_kind(12611, toa_raid_level=0) == "raid"
+    assert dr.safe_kind(12889, toa_raid_level=0, npc_ids=[10833]) == "raid"
 
 
 def test_other_accounts_follow_the_region():
@@ -154,3 +207,8 @@ def test_expansion_leaves_older_plugins_alone(expand):
 
 def test_an_unlocated_death_is_dangerous(expand):
     assert expand({"carried_inv": "N/A"})["is_safe_death"] == "false"
+
+
+def test_a_hardcore_raid_death_costs_the_status_not_the_gear(expand):
+    out = expand({"region_id": "15186", "account_type_id": "3", "carried_inv": "4151:5:1000000", "carried_worn": ""})
+    assert (out["is_safe_death"], out["value_lost"]) == ("false", "0")

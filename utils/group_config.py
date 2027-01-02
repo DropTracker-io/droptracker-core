@@ -96,6 +96,7 @@ ABSENT_DEFAULTS: Dict[str, str] = {
     "level_minimum_for_notifications": "1",
     "post_clip_videos": "true",  # db/clip_videos.py; on for every clan since 2026-12-30
     "clip_viewer_button": "true",
+    "notify_deaths_hardcore": "true",  # db/death_filter.py
 }
 
 

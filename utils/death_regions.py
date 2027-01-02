@@ -13,11 +13,10 @@ in step.
 **This is strictly weaker than the plugin's answer, and is only ever a
 fallback.** Two inputs exist only on the client:
 
-* *account type* — a raid or Gauntlet death is dangerous for a hardcore
-  ironman, because the status is what is lost (minigames are safe for every
-  account since plugin 6.1.5). The server does not know an account's type at
-  submission time, so an HCIM's Gauntlet death from an old client classifies as
-  safe here and would be muted by a group that mutes safe deaths.
+* *account type* — what a death costs a hardcore account is its status or a
+  group life (:func:`costs_hardcore`). The server does not know an account's
+  type at submission time, so an HCIM's Gauntlet death from an old client
+  classifies as safe here and would be muted by a group that mutes safe deaths.
 * *Pest Control* — the islands are ordinary regions; only the live status
   overlay distinguishes a game in progress. Only the lander region is covered
   here.
@@ -98,33 +97,58 @@ SAFE_REGIONS: frozenset[int] = frozenset().union(
 )
 
 
-#: Safe for every account except a hardcore one, which loses its status there.
-_SAFE_INSTANCES: frozenset[int] = frozenset().union(
-    _GAUNTLET, _CHAMBERS_OF_XERIC, _THEATRE_OF_BLOOD, _TOMBS_OF_AMASCUT)
-
 #: Account-type varbit values (VarbitID.IRONMAN) of the hardcore modes.
-_HARDCORE_ACCOUNT_TYPES = frozenset({3, 5})
+HARDCORE_IRONMAN = 3
+HARDCORE_GROUP_IRONMAN = 5
+
+_INFERNO = 9043
+_FIGHT_CAVES = 9551
+
+#: Where a death costs a (solo) hardcore ironman nothing, and the shorter list
+#: for a hardcore group, which loses a life in the Chambers, the Inferno and
+#: most PvM minigames too. Both from the OSRS Wiki's "Hardcore Ironman Mode" and
+#: "Group Ironman Mode#Hardcore Group Ironman" (read 2027-01-02, suggestion
+#: #313). A place on neither list costs them the status or the life.
+_HCIM_SAFE: frozenset[int] = (
+    SAFE_REGIONS - _GAUNTLET - _THEATRE_OF_BLOOD - _TOMBS_OF_AMASCUT
+) | {_INFERNO, _FIGHT_CAVES}
+_HCGIM_SAFE: frozenset[int] = frozenset().union(
+    _CASTLE_WARS, _CLAN_WARS, _EMIRS_ARENA, _LAST_MAN_STANDING, _SOUL_WARS,
+    _PK_TUTOR, {_TZHAAR_FIGHT_PIT})
+
+
+def _int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def costs_hardcore(region_id, account_type, pest_control=False) -> bool:
+    """Whether this death takes a hardcore ironman's status, or a life from a
+    hardcore group. ``False`` for every other account type. A hardcore death in
+    an unknown place counts as costing it."""
+    kind = _int(account_type)
+    region = _int(region_id)
+    if kind == HARDCORE_IRONMAN:
+        return not pest_control and region not in _HCIM_SAFE
+    if kind == HARDCORE_GROUP_IRONMAN:
+        return region not in _HCGIM_SAFE
+    return False
+
+
+def keeps_items(region_id, pest_control=False) -> bool:
+    """Whether a death here leaves the player's items alone, whoever they are.
+    A hardcore account's raid death costs the status, not the gear."""
+    return bool(pest_control) or is_safe_region(region_id)
 
 
 def classify_safe(region_id, account_type=None, pest_control=False) -> bool:
-    """The plugin's full ``DeathRegions.isSafe``, for clients from 6.2 that
-    send the facts instead of the verdict: the account type
-    (VarbitID.IRONMAN) and whether a Pest Control game is on screen.
-
-    Minigames cost nobody anything, hardcore included; a raid or Gauntlet
-    death costs a hardcore account its status, so it is dangerous for them.
-    """
-    try:
-        region = int(region_id)
-    except (TypeError, ValueError):
-        return False
-    if pest_control or (region in SAFE_REGIONS and region not in _SAFE_INSTANCES):
-        return True
-    try:
-        hardcore = int(account_type) in _HARDCORE_ACCOUNT_TYPES
-    except (TypeError, ValueError):
-        hardcore = False
-    return region in _SAFE_INSTANCES and not hardcore
+    """Whether the death cost the player nothing, for clients from 6.2 that
+    send the facts instead of the verdict: the account type (VarbitID.IRONMAN)
+    and whether a Pest Control game is on screen."""
+    return (keeps_items(region_id, pest_control)
+            and not costs_hardcore(region_id, account_type, pest_control))
 
 
 def is_safe_region(region_id) -> bool:
@@ -207,4 +231,54 @@ def pvp_minigame_for_region(region_id) -> str | None:
             return name
     if is_instanced_region(region):
         return PVP_INSTANCED
+    return None
+
+
+#: What sort of safe death this is; each has a group switch of its own
+#: (db/death_filter.SAFE_KIND_CONFIG_KEYS, suggestion #313).
+KIND_RAID = "raid"
+KIND_RAID_ENTRY = "raid_entry"
+KIND_GAUNTLET = "gauntlet"
+KIND_MINIGAME = "minigame"
+KIND_OTHER = "other"
+
+_RAIDS = _CHAMBERS_OF_XERIC | _THEATRE_OF_BLOOD | _TOMBS_OF_AMASCUT
+#: Safe without being an activity: your own house and the clan hall.
+_SAFE_PLACES = _PLAYER_OWNED_HOUSE | {_CLAN_HALL}
+
+#: The Theatre's entry ("story") mode has NPCs of its own, so the killer, or
+#: any NPC in the room, tells the mode (RuneLite ``NpcID.*_STORY``).
+_TOB_ENTRY_NPCS: frozenset[int] = frozenset().union(
+    range(10766, 10770), range(10774, 10791), {10812}, range(10814, 10822),
+    range(10830, 10847), range(10864, 10867))
+
+#: A Tombs raid below this level is entry mode.
+TOA_NORMAL_RAID_LEVEL = 150
+
+
+def is_entry_mode(region_id, npc_ids=(), toa_raid_level=None) -> bool:
+    """Whether a raid death was in entry mode. ``False`` when nothing says so:
+    the Tombs need ``toa_raid_level``, which plugins up to 6.1.53 don't send.
+    The Chambers have no entry mode."""
+    region = _int(region_id)
+    if region in _THEATRE_OF_BLOOD:
+        return any(_int(n) in _TOB_ENTRY_NPCS for n in npc_ids)
+    if region in _TOMBS_OF_AMASCUT:
+        level = _int(toa_raid_level)
+        return level is not None and 0 <= level < TOA_NORMAL_RAID_LEVEL
+    return False
+
+
+def safe_kind(region_id, pest_control=False, npc_ids=(), toa_raid_level=None) -> str | None:
+    """The sort of safe death this place makes it, or ``None`` where items are
+    at risk. Ignores the account type: see :func:`costs_hardcore`."""
+    region = _int(region_id)
+    if region in _RAIDS:
+        return KIND_RAID_ENTRY if is_entry_mode(region, npc_ids, toa_raid_level) else KIND_RAID
+    if region in _GAUNTLET:
+        return KIND_GAUNTLET
+    if region in _SAFE_PLACES:
+        return KIND_OTHER
+    if pest_control or is_safe_region(region):
+        return KIND_MINIGAME
     return None

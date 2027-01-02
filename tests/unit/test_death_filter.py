@@ -8,8 +8,8 @@ to hold, and all three are asserted here:
 1. "is this death safe?" prefers the client's verdict and falls back to the
    region — but never guesses "safe" when it has neither, because that would
    silently swallow a real death;
-2. the default is to withhold safe deaths, and ``notify_deaths_safe`` turns
-   them back on;
+2. the default is to withhold safe deaths, and each sort (raids, entry mode
+   raids, Gauntlet, minigames, the rest) has a switch that turns it back on;
 3. nothing here can reach a member's own submission DM.
 """
 
@@ -20,8 +20,11 @@ import pytest
 from db.death_filter import (
     ACTIVITY_CONFIG_KEYS,
     ACTIVITY_LABELS,
+    HARDCORE_CONFIG_KEY,
     MIN_VALUE_CONFIG_KEY,
     SAFE_DEATH_CONFIG_KEY,
+    SAFE_KIND_CONFIG_KEYS,
+    SAFE_KIND_LABELS,
     death_skip_reason,
     is_safe_death,
     parse_flag,
@@ -36,6 +39,12 @@ FIGHT_CAVES = 9551
 VORKATH = 9023
 LMS_DESERTED_ISLAND = 13659
 PK_TUTOR_ARENA = 10588
+TOMBS = 15186
+GAUNTLET = 7512
+OWN_HOUSE = 7257
+
+RAIDS_KEY = SAFE_KIND_CONFIG_KEYS["raid"]
+MINIGAMES_KEY = SAFE_KIND_CONFIG_KEYS["minigame"]
 
 
 @pytest.fixture
@@ -105,10 +114,10 @@ class TestDeathSkipReason:
 
     def test_safe_deaths_are_withheld_by_default(self, group_config):
         reason = death_skip_reason(None, 303, "death", self.SAFE)
-        assert reason == "safe death (Castle Wars)"
+        assert reason == "minigame death (Castle Wars)"
 
     def test_a_group_can_turn_them_back_on(self, group_config):
-        group_config[(303, SAFE_DEATH_CONFIG_KEY)] = "true"
+        group_config[(303, MINIGAMES_KEY)] = "true"
         assert death_skip_reason(None, 303, "death", self.SAFE) is None
 
     def test_dangerous_deaths_are_never_withheld(self, group_config):
@@ -116,7 +125,7 @@ class TestDeathSkipReason:
 
     def test_seasonal_deaths_read_the_seasonal_key(self, group_config):
         # A group can want safe deaths on Leagues and not on the main game.
-        group_config[(303, f"seasonal_{SAFE_DEATH_CONFIG_KEY}")] = "true"
+        group_config[(303, f"seasonal_{MINIGAMES_KEY}")] = "true"
         seasonal = {**self.SAFE, "world_type": "seasonal"}
         assert death_skip_reason(None, 303, "death", seasonal) is None
         # …and the main-game key is untouched by that.
@@ -173,9 +182,10 @@ class TestActivitySwitches:
         assert death_skip_reason(None, 303, "death", self.LMS_HARDCORE) is not None
         assert death_skip_reason(None, 303, "death", {"region_id": str(PK_TUTOR_ARENA)}) is not None
 
-    def test_safe_deaths_on_does_not_bring_lms_back(self, group_config):
+    def test_the_other_switches_do_not_bring_lms_back(self, group_config):
         # The case that prompted this: raid wipes wanted, LMS not.
-        group_config[(303, SAFE_DEATH_CONFIG_KEY)] = "1"
+        for key in SAFE_KIND_CONFIG_KEYS.values():
+            group_config[(303, key)] = "1"
         assert death_skip_reason(None, 303, "death", self.LMS) is not None
         assert death_skip_reason(None, 303, "death", self.PK_TUTOR) is not None
         raid_wipe = {"is_safe_death": "true", "region_id": CHAMBERS_OF_XERIC}
@@ -295,11 +305,15 @@ class TestMinimumValueLost:
             group_config[(463, MIN_VALUE_CONFIG_KEY)] = raw
             assert death_skip_reason(None, 463, "death", self.WILDY) is None
 
-    def test_safe_deaths_switched_on_still_respect_it(self, group_config):
-        group_config[(463, SAFE_DEATH_CONFIG_KEY)] = "true"
-        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "1000"
-        safe = {"is_safe_death": "true", "region_id": CASTLE_WARS, "value_lost": "0"}
-        assert death_skip_reason(None, 463, "death", safe) == "lost 0 GP, below the 1,000 minimum"
+    def test_it_never_judges_a_safe_death(self, group_config):
+        # They always lose 0 GP, so any minimum used to cancel the switch.
+        group_config[(463, MIN_VALUE_CONFIG_KEY)] = "25000"
+        raid = {"is_safe_death": "true", "region_id": CHAMBERS_OF_XERIC, "value_lost": "0"}
+        assert death_skip_reason(None, 463, "death", raid) == "raid death"
+        group_config[(463, RAIDS_KEY)] = "1"
+        assert death_skip_reason(None, 463, "death", raid) is None
+        # A free death in the open world is still what it is for.
+        assert death_skip_reason(None, 463, "death", self.WILDY) is not None
 
     def test_activity_switches_decide_alone(self, group_config):
         group_config[(463, ACTIVITY_CONFIG_KEYS["lms"])] = "true"
@@ -313,3 +327,66 @@ class TestMinimumValueLost:
         assert death_skip_reason(None, 463, "death", seasonal) is None
         group_config[(463, f"seasonal_{MIN_VALUE_CONFIG_KEY}")] = "5"
         assert death_skip_reason(None, 463, "death", seasonal) is not None
+
+
+class TestSafeKindSwitches:
+    """Suggestion #313: one switch per sort of safe death."""
+
+    KINDS = {
+        "raid": {"region_id": TOMBS},
+        "raid_entry": {"region_id": TOMBS, "death_kind": "raid_entry"},
+        "gauntlet": {"region_id": GAUNTLET},
+        "minigame": {"region_id": CASTLE_WARS},
+        "other": {"region_id": OWN_HOUSE},
+    }
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_each_switch_opens_its_own_sort_and_nothing_else(self, group_config, kind):
+        group_config[(303, SAFE_KIND_CONFIG_KEYS[kind])] = "1"
+        posted = {k for k, d in self.KINDS.items()
+                  if death_skip_reason(None, 303, "death", {"is_safe_death": "true", **d}) is None}
+        assert posted == {kind}
+
+    def test_a_place_only_the_client_knew_was_safe_is_other(self, group_config):
+        death = {"is_safe_death": "true", "region_id": VORKATH}
+        assert death_skip_reason(None, 303, "death", death) == "safe death"
+        group_config[(303, SAFE_DEATH_CONFIG_KEY)] = "1"
+        assert death_skip_reason(None, 303, "death", death) is None
+
+    def test_every_kind_has_a_key_and_a_label(self):
+        assert set(SAFE_KIND_CONFIG_KEYS) == set(SAFE_KIND_LABELS) == set(self.KINDS)
+
+
+class TestHardcoreLosses:
+    """A lost status or group life posts whatever the other settings say."""
+
+    LOSS = {"is_safe_death": "false", "costs_hardcore": True, "death_kind": "raid",
+            "region_id": TOMBS, "value_lost": "0"}
+
+    def test_posted_by_default_even_below_the_minimum(self, group_config):
+        group_config[(303, MIN_VALUE_CONFIG_KEY)] = "1000000"
+        assert death_skip_reason(None, 303, "death", self.LOSS) is None
+        assert death_skip_reason(None, 303, "death", {
+            "costs_hardcore": True, "region_id": VORKATH, "value_lost": "5"}) is None
+
+    def test_switched_off_it_follows_everyone_elses_rules(self, group_config):
+        group_config[(303, HARDCORE_CONFIG_KEY)] = "0"
+        assert death_skip_reason(None, 303, "death", self.LOSS) == "raid death"
+        group_config[(303, RAIDS_KEY)] = "1"
+        assert death_skip_reason(None, 303, "death", self.LOSS) is None
+
+    def test_an_older_client_calling_a_raid_dangerous_means_hardcore(self, group_config):
+        old = {"is_safe_death": "false", "region_id": TOMBS, "value_lost": "9"}
+        group_config[(303, MIN_VALUE_CONFIG_KEY)] = "1000"
+        assert death_skip_reason(None, 303, "death", old) is None
+        group_config[(303, HARDCORE_CONFIG_KEY)] = "0"
+        assert death_skip_reason(None, 303, "death", old) == "raid death"
+
+    def test_an_ordinary_dangerous_death_is_not_a_hardcore_loss(self, group_config):
+        group_config[(303, MIN_VALUE_CONFIG_KEY)] = "1000"
+        death = {"is_safe_death": "false", "costs_hardcore": False, "region_id": VORKATH, "value_lost": "5"}
+        assert death_skip_reason(None, 303, "death", death) is not None
+
+    def test_lms_keeps_its_own_switch(self, group_config):
+        assert death_skip_reason(None, 303, "death", {
+            "is_safe_death": "false", "region_id": LMS_DESERTED_ISLAND}) is not None

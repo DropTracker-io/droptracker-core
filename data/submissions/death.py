@@ -6,6 +6,7 @@ from db import PlayerDeath
 from db.death_filter import parse_flag
 from db.models import Group
 from utils import region_names
+from utils import death_regions
 from utils.death_regions import is_safe_region
 
 from .common import (
@@ -60,21 +61,44 @@ def expand_death_facts(death_data):
     if "carried_inv" not in death_data and "carried_worn" not in death_data:
         return death_data
     from utils import death_valuation
-    from utils.death_regions import classify_safe
+    from utils.death_regions import classify_safe, keeps_items
 
     out = dict(death_data)
     region_id = death_data.get("region_id")
+    pest_control = parse_flag(death_data.get("pest_control")) is True
     # An unknown location is treated as dangerous, as the plugin did.
     safe = region_id not in (None, "", "N/A") and classify_safe(
-        region_id, death_data.get("account_type_id"), parse_flag(death_data.get("pest_control")) is True)
+        region_id, death_data.get("account_type_id"), pest_control)
     out["is_safe_death"] = "true" if safe else "false"
+    # A hardcore raid death costs the status, not the gear: price it as kept.
+    keeps = keeps_items(region_id, pest_control)
     items = death_valuation.parse_items(death_data.get("carried_inv"), death_data.get("carried_worn"))
     keep = death_valuation.keep_count(death_data.get("account_type_id"),
                                       parse_flag(death_data.get("skulled")) is True,
                                       parse_flag(death_data.get("protect_item")) is True)
-    lost, kept, stacks = death_valuation.value(items, safe, keep)
+    lost, kept, stacks = death_valuation.value(items, keeps, keep)
     out["value_lost"], out["value_kept"], out["items_lost"] = str(lost), str(kept), str(stacks)
     return out
+
+
+def death_rule_fields(death_data, region_id, is_safe_death):
+    """What the group's death switches are decided on (db/death_filter.py):
+    the sort of safe death, and whether it cost a hardcore account.
+    ``costs_hardcore`` is ``None`` when the plugin did not say what the
+    account is; the filter then reads it from the safe/dangerous verdict."""
+    pest_control = parse_flag(death_data.get("pest_control")) is True
+    npc_ids = [death_data.get("killer_npc_id"),
+               *str(death_data.get("raid_npcs") or "").split(",")]
+    kind = death_regions.safe_kind(
+        region_id, pest_control, npc_ids, death_data.get("toa_raid_level"))
+    if kind is None and is_safe_death:
+        kind = death_regions.KIND_OTHER
+    account_type = _safe_int(death_data.get("account_type_id"))
+    return {
+        "death_kind": kind,
+        "costs_hardcore": None if account_type is None else
+        death_regions.costs_hardcore(region_id, account_type, pest_control),
+    }
 
 
 async def death_processor(death_data, external_session=None, world_type="main"):
@@ -87,6 +111,7 @@ async def death_processor(death_data, external_session=None, world_type="main"):
       - killer_type ("npc" | "player" | "unknown"), is_pvp
       - is_safe_death (whether the location costs items; plugin 6.0+)
       - value_lost, value_kept, items_lost (plugin 6.0.4+)
+      - killer_npc_id, raid_npcs, toa_raid_level (which raid mode it was)
       - timestamp (unix seconds)
 
     Everything above arrives as a STRING: the plugin builds embed fields with
@@ -172,6 +197,8 @@ async def death_processor(death_data, external_session=None, world_type="main"):
         f"[DEATH] source={source} unique_id={unique_id} timestamp={timestamp} "
         f"safe={is_safe_death} value_lost={value_lost}"
     )
+
+    rule_fields = death_rule_fields(death_data, region_id, is_safe_death)
 
     notice = ""
 
@@ -281,6 +308,7 @@ async def death_processor(death_data, external_session=None, world_type="main"):
             "value_lost": value_lost,
             "value_kept": value_kept,
             "items_lost": items_lost,
+            **rule_fields,
         }
         print(f"Notification data: {notification_data}")
 
