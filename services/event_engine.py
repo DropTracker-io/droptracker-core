@@ -719,6 +719,27 @@ def _pet_counts(task: dict, data: dict) -> bool:
                                                      task.get("config"))
 
 
+def pet_task_accepts(task: dict, pet_name) -> bool:
+    """Whether ``pet_name`` is one of the pets a ``pet_collection`` task takes.
+    Shared by the matcher and the manual award."""
+    name = _norm(pet_name)
+    if not name:
+        return False
+    target = task.get("target")
+    if target:
+        # Specific pet: exact name match (any category, incl. misc).
+        return name == _norm(target)
+    config = task.get("config") or {}
+    if config.get("pets"):
+        # Explicit pet list (category preset the builder customized): name
+        # membership, like N specific pets. Misc pets count when listed —
+        # listing one is as deliberate as targeting it.
+        return name in {_norm(p) for p in config["pets"]}
+    # Category / any-pet: membership resolved from the live taxonomy.
+    from utils.osrs_pets import pet_matches
+    return pet_matches(pet_name, config.get("categories"))
+
+
 def _legacy_npc_names() -> dict:
     """``{old normalized name -> current normalized name}`` for npc_list rows
     that were renamed (utils.npc_names.LEGACY_NAME_FIXES). A task saved before
@@ -1425,24 +1446,8 @@ def match_task(task: dict, envelope: dict) -> Optional[dict]:
         pet_name = data.get("pet_name") or data.get("item_name")
         if not pet_name:
             return None
-        target = task.get("target")
-        if target:
-            # Specific pet: exact name match (any category, incl. misc).
-            if _norm(pet_name) != _norm(target):
-                return None
-        elif (task.get("config") or {}).get("pets"):
-            # Explicit pet list (category preset the builder customized):
-            # name membership, like N specific pets. Misc pets count when
-            # listed — listing one is as deliberate as targeting it.
-            listed = (task.get("config") or {}).get("pets")
-            if _norm(pet_name) not in {_norm(p) for p in listed}:
-                return None
-        else:
-            # Category / any-pet: membership resolved from the live taxonomy.
-            from utils.osrs_pets import pet_matches
-            categories = (task.get("config") or {}).get("categories")
-            if not pet_matches(pet_name, categories):
-                return None
+        if not pet_task_accepts(task, pet_name):
+            return None
         return {"mode": "count", "quantity": 1,
                 "matched_target": str(pet_name).strip()[:120] or None}
 

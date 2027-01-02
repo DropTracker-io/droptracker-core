@@ -50,6 +50,8 @@ def _wire(monkeypatch, session):
         # A point-weighted item: 3 credit per unit; anything else isn't listed.
         item_match_quantity=lambda task, target, qty: (
             qty * 3 if target == "Odium shard 1" else None),
+        pet_task_accepts=lambda task, name: name.lower() in ("moxi", "vorki"),
+        _once_each=lambda task: False,
         apply_completion=lambda s, c: applied.append(c),
         parse_task_config=lambda raw: json.loads(raw) if raw else {},
     )
@@ -163,6 +165,63 @@ class TestOrdinaryAward:
         assert r.status_code == 422
         assert (await r.get_json())["title"] == "Invalid credit"
         assert not applied
+
+
+PETS = SimpleNamespace(id=12, event_id=1, type="pet_collection", config="{}")
+
+
+class TestNamedPetAward:
+    """An "any of these pets" award names the pet, so a task where each pet
+    counts once per team recognises another copy of it."""
+
+    def _wire_once_each(self, monkeypatch, s, *, counted):
+        applied = _wire(monkeypatch, s)
+        engine = ea._engine()
+        engine._once_each = lambda task: True
+        engine.already_counted = lambda s_, task, team, row: (
+            row.matched_target.lower() in counted)
+        return applied
+
+    async def test_the_pet_is_stored(self, client, monkeypatch):
+        s = _session(PETS, roster=[(5,)])
+        applied = _wire(monkeypatch, s)
+        r = await client.post(URL, json={
+            "task_id": 12, "team_id": 3, "player_id": 5, "matched_target": "moxi"})
+        assert r.status_code == 200, await r.get_json()
+        assert (applied[0].matched_target, applied[0].quantity) == ("Moxi", 1)
+
+    async def test_a_pet_the_task_does_not_take_is_refused(self, client, monkeypatch):
+        s = _session(PETS)
+        applied = _wire(monkeypatch, s)
+        r = await client.post(URL, json={
+            "task_id": 12, "team_id": 3, "matched_target": "Chompy chick"})
+        assert r.status_code == 422
+        assert (await r.get_json())["title"] == "Pet not part of task"
+        assert not applied and not s.committed
+
+    async def test_a_second_copy_is_refused(self, client, monkeypatch):
+        s = _session(PETS)
+        applied = self._wire_once_each(monkeypatch, s, counted={"moxi"})
+        r = await client.post(URL, json={
+            "task_id": 12, "team_id": 3, "matched_target": "Moxi"})
+        assert r.status_code == 409
+        assert (await r.get_json())["title"] == "Already counted"
+        assert not applied and not s.committed
+
+    async def test_a_different_pet_counts_as_one(self, client, monkeypatch):
+        s = _session(PETS)
+        applied = self._wire_once_each(monkeypatch, s, counted={"moxi"})
+        r = await client.post(URL, json={
+            "task_id": 12, "team_id": 3, "matched_target": "Vorki", "quantity": 3})
+        assert r.status_code == 200, await r.get_json()
+        assert (applied[0].matched_target, applied[0].quantity) == ("Vorki", 1)
+
+    async def test_an_unnamed_award_still_works(self, client, monkeypatch):
+        s = _session(PETS)
+        applied = self._wire_once_each(monkeypatch, s, counted={"moxi"})
+        r = await client.post(URL, json={"task_id": 12, "team_id": 3})
+        assert r.status_code == 200, await r.get_json()
+        assert applied[0].matched_target is None
 
 
 ORIGINAL = SimpleNamespace(id=20, event_id=1, type="item_collection", config="{}")

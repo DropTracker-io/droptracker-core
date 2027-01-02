@@ -697,6 +697,16 @@ async def award_completion(event_id: int):
             elif credit is not None:
                 abort_problem(422, "Invalid credit",
                               "'credit' only applies to a Skill/Boss of the Week race.")
+            elif matched_target is not None and task.type == "pet_collection":
+                # Which pet it was, stored like an automatic pet row, so "each
+                # pet counts once per team" can recognise a second copy.
+                if not eng.pet_task_accepts(eng._task_to_dict(task), matched_target):
+                    abort_problem(
+                        422, "Pet not part of task",
+                        f"'{matched_target}' is not one of the pets this task accepts.")
+                from utils.osrs_pets import canonical_pet_name
+
+                matched_target = canonical_pet_name(matched_target) or matched_target
             elif matched_target is not None:
                 # Validate against the task's config exactly like an automatic
                 # submission would match — this also converts quantity into
@@ -788,6 +798,17 @@ async def award_completion(event_id: int):
                 matched_target=matched_target,
                 matched_npc=matched_npc,
             )
+            # "Each one counts once per team": a named repeat would add
+            # nothing, so refuse it like the review queue does.
+            if (matched_target is not None
+                    and (getattr(ev, "kind", None) or "standard") != "conquest"
+                    and eng._once_each(receipt_task)):
+                if eng.already_counted(s, receipt_task, team_id, comp):
+                    abort_problem(
+                        409, "Already counted",
+                        f"This team already has credit for {matched_target} on this "
+                        "task, and each one counts once per team.")
+                comp.quantity = 1  # a stack is still one of that item
             s.add(comp)
             try:
                 s.flush()
