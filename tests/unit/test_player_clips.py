@@ -247,6 +247,8 @@ def test_a_clip_deleted_while_it_waits_is_skipped(root, s):
     pc.request_conversion(s, b)
     (root / "1" / f"{a.id}.json.gz").unlink()
     assert pc.take_conversion()["id"] == b.id
+    # Two clips queued at the same instant come out in either order.
+    assert pc.take_conversion() is None
     pc.delete_files(1, b.id)
     with pytest.raises(pc.ClipError):
         pc.finish_conversion(b.id, PLAY, 0)
